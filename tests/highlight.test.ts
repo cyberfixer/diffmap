@@ -96,3 +96,27 @@ describe("renderHtml with a highlighter", () => {
     expect(html).not.toContain('<span class="tk-');
   });
 });
+
+describe("syntax node types named like built-ins", () => {
+  it("colours a Kotlin constructor (its keyword node is called `constructor`)", async () => {
+    const { loadLanguageSupport } = await import("../src/infrastructure/language-support.js");
+    const langs = await loadLanguageSupport();
+    const hl = langs.highlighters.find((h) => h.supportedExtensions.includes(".kt"))!;
+    const lines = ["class Repo @Inject constructor(private val db: Db) {", "  constructor(name: String) : this(Db(name))", "  fun find() = db.load()", "}"];
+    const tokens = hl.highlight("app/Repo.kt", lines)!;
+    expect(tokens).toHaveLength(4);
+    expect(tokens[0].map((t) => t.text).join("")).toBe(lines[0]);
+    expect(langs.treeSitter.outline("app/Repo.kt", lines.join("\n")).symbols.map((s) => s.name)).toContain("Repo.find");
+  });
+
+  it("finds no rule for a type named like a property of every object", async () => {
+    const { LANGUAGES, callRule, defRule, useRule } = await import("../src/infrastructure/parsers/tree-sitter/languages.js");
+    for (const lang of LANGUAGES) {
+      for (const type of ["constructor", "toString", "valueOf", "hasOwnProperty", "__proto__"]) {
+        expect(defRule(lang, type), `${lang.id} ${type}`).toBeUndefined();
+        expect(callRule(lang, type), `${lang.id} ${type}`).toBeUndefined();
+        expect(useRule(lang, type), `${lang.id} ${type}`).toBeUndefined();
+      }
+    }
+  });
+});

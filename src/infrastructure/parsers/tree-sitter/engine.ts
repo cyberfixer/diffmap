@@ -5,7 +5,7 @@ import { basename, dirname, extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Language, Parser } from "web-tree-sitter";
 import type { SymbolInfo, SymbolKind } from "../../../domain/symbol.js";
-import { LANGUAGES, firstIdent, type CallShape, type DefRule, type LanguageSpec, type Param, type UseNames } from "./languages.js";
+import { LANGUAGES, callRule, defRule, firstIdent, useRule, type CallShape, type DefRule, type LanguageSpec, type Param, type UseNames } from "./languages.js";
 import type { Node } from "./node.js";
 import { outlineKey, type OutlineCache } from "./outline-cache.js";
 
@@ -280,7 +280,7 @@ function listSymbols(
   const walk = (node: Node, prefix: string[], inType: boolean): void => {
     let nextPrefix = prefix;
     let nextInType = inType;
-    const rule = spec.defs[node.type];
+    const rule = defRule(spec, node.type);
     if (rule && (!rule.when || rule.when(node))) {
       const name = definedName(node, rule);
       if (name) {
@@ -472,7 +472,7 @@ function listTypeRefs(root: Node, spec: LanguageSpec, symbols: Found[]): { from:
 /** True when `node` is the name a definition gives itself (`class Order`), not a use of the type. */
 function namesItsParent(node: Node, name: string, spec: LanguageSpec): boolean {
   const parent = node.parent;
-  const rule = parent ? spec.defs[parent.type] : undefined;
+  const rule = parent ? defRule(spec, parent.type) : undefined;
   if (!parent || !rule || rule.when?.(parent) === false) return false;
   const own = rule.name ? rule.name(parent) : (parent.childForFieldName("name")?.text ?? firstIdent(parent));
   return !!own && (own.split(".").pop() ?? own).replace(/[(<].*$/, "") === name;
@@ -481,7 +481,7 @@ function namesItsParent(node: Node, name: string, spec: LanguageSpec): boolean {
 function listCalls(root: Node, spec: LanguageSpec, symbols: Found[], names?: UseNames): FoundCall[] {
   const out: FoundCall[] = [];
   const walk = (node: Node): void => {
-    const rule = names ? spec.uses?.[node.type] : spec.calls[node.type];
+    const rule = names ? useRule(spec, node.type) : callRule(spec, node.type);
     const answer = rule ? (rule as (n: Node, names?: UseNames) => string | CallShape | null)(node, names) : null;
     if (answer) {
       const shape: CallShape = typeof answer === "string" ? { name: answer } : answer;

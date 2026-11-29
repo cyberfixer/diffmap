@@ -5,7 +5,7 @@ import type {
   HighlightToken,
   SyntaxHighlighterPort,
 } from "../../../application/ports/syntax-highlighter.port.js";
-import { calledName, type LanguageSpec } from "./languages.js";
+import { callRule, calledName, defRule, type LanguageSpec } from "./languages.js";
 import { definedName, nameNode, type TreeSitterEngine } from "./engine.js";
 
 
@@ -111,7 +111,7 @@ function mark(node: Node, spec: LanguageSpec, kinds: (Paint | undefined)[], defi
   if (DIRECTIVE.test(t) && MARK.test(node.text)) return paint(kinds, node, p("plain", "mark"));
 
   // The name of something diffmap lists as a symbol, where it is defined.
-  const rule = spec.defs[t];
+  const rule = defRule(spec, t);
   if (rule && (!rule.when || rule.when(node))) {
     const containerOnly = typeof rule.containerOnly === "function" ? rule.containerOnly(node) : !!rule.containerOnly;
     const name = containerOnly ? null : definedName(node, rule);
@@ -153,18 +153,19 @@ const same = (a: Node | null | undefined, b: Node): boolean =>
 function isFunctionName(node: Node, spec: LanguageSpec): boolean {
   const p = node.parent;
   if (!p) return false;
-  const def = spec.defs[p.type];
+  const def = defRule(spec, p.type);
   if (def && /function|method|arrow/.test(def.kind) && (same(p.childForFieldName("name"), node) || same(p.namedChildren.find((c) => IDENT.test(c.type)), node))) {
     return true;
   }
-  const call = spec.calls[p.type];
+  const call = callRule(spec, p.type);
   if (call && calledName(call(p)) === node.text) return true;
   // A rule that points at the name itself (Swift: call > navigation_expression > navigation_suffix > name).
   for (let a: Node | null = p, depth = 0; a && depth < 3; a = a.parent, depth++) {
-    const answer = spec.calls[a.type]?.(a);
+    const answer = callRule(spec, a.type)?.(a);
     if (answer && typeof answer !== "string" && answer.at) return same(answer.at, node);
   }
   // a.b.update(...): the last part of a member access that is being called
   const g = p.parent;
-  return !!g && !!spec.calls[g.type] && calledName(spec.calls[g.type](g)) === node.text && same(p.namedChildren[p.namedChildren.length - 1], node);
+  const outer = g ? callRule(spec, g.type) : undefined;
+  return !!g && !!outer && calledName(outer(g)) === node.text && same(p.namedChildren[p.namedChildren.length - 1], node);
 }

@@ -168,3 +168,13 @@ export interface LanguageSpec {
    */
   callsByObjcName?: boolean;
 }
+
+const own = Object.prototype.hasOwnProperty;
+/**
+ * A language's rule for a syntax node type, or undefined. The rules are plain objects, so a
+ * plain lookup of a node type named like a built-in (Kotlin's `constructor` keyword, `toString`)
+ * would find Object's own function instead of nothing.
+ */
+export const defRule = (spec: LanguageSpec, type: string): DefRule | undefined => (own.call(spec.defs, type) ? spec.defs[type] : undefined);
+export const callRule = (spec: LanguageSpec, type: string): CallRule | undefined => (own.call(spec.calls, type) ? spec.calls[type] : undefined);
+export const useRule = (spec: LanguageSpec, type: string): UseRule | undefined => (spec.uses && own.call(spec.uses, type) ? spec.uses[type] : undefined);
