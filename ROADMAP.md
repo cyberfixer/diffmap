@@ -8,6 +8,10 @@
 
 ## Done
 
+### 43. Review page: files and folded lines easy to tell apart — DONE
+- Each file is a card with its own border and rounded corners, on a clearly darker background, with a gap before the next file (as in a merge request's Changes tab). The file's header has a stronger shade and border.
+- Folded lines are a tinted band across the file, with an expand marker (↕) where the line numbers are; the count of hidden lines reads as text, "Show 20 from ..." as links.
+
 ### 42. Review page: where a file ends, names to click, jumps you can follow — DONE
 - Files sit on the page's background as separate cards, each closed by an "End of <file>" line, so where one file ends and the next starts is plain.
 - Only a symbol's name is clickable, not its whole line: on `price(n) + tax(n)` each name goes to its own definition, and a click elsewhere on the line does nothing. A row whose name could not be found in its text stays clickable as a whole.
