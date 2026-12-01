@@ -121,7 +121,10 @@ export const STYLE = `
 
   main.main { position:relative; min-width:0; min-height:0; display:flex; flex-direction:column; background:var(--panel); }
   /* Files sit on the page's background as separate cards, so where one ends and the next starts is plain. */
-  .ed { flex:1; min-height:0; overflow-y:auto; overflow-x:hidden; background:var(--ed-bg); padding:12px 12px 40vh; }
+  .ed { flex:1; min-height:0; overflow-y:auto; overflow-x:hidden; background:var(--ed-bg); padding:0 12px 40vh; }
+  /* The space above the first file is its margin, not the editor's padding: a sticky header stops below
+     the scroll area's padding, which would leave a strip above it where the code scrolls through. */
+  .ed > .fsec:first-of-type { margin-top:12px; }
   .empty { padding:40px; text-align:center; color:var(--muted); }
 
   /* ── one changed file ── */
