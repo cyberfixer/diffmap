@@ -120,15 +120,22 @@ export const STYLE = `
   .wn.st-added { color:var(--add-fg); }
 
   main.main { position:relative; min-width:0; min-height:0; display:flex; flex-direction:column; background:var(--panel); }
-  .ed { flex:1; min-height:0; overflow-y:auto; overflow-x:hidden; }
+  /* Files sit on the page's background as separate cards, so where one ends and the next starts is plain. */
+  .ed { flex:1; min-height:0; overflow-y:auto; overflow-x:hidden; background:var(--bg); padding-bottom:40vh; }
   .empty { padding:40px; text-align:center; color:var(--muted); }
 
   /* ── one changed file ── */
   /* A file far from the screen is not laid out or painted until it comes near, which keeps big changes quick. */
-  .fsec { content-visibility:auto; contain-intrinsic-size:auto 500px; }
+  .fsec { content-visibility:auto; contain-intrinsic-size:auto 500px; background:var(--panel);
+          border-top:1px solid var(--line-strong); border-bottom:1px solid var(--line-strong); margin-bottom:18px; }
+  /* The end of a file: a labelled rule, then the gap before the next file's header. */
+  .fend { display:flex; align-items:center; gap:10px; padding:4px 16px 8px; color:var(--faint); font:11px var(--mono); user-select:none; }
+  .fend-line { flex:1; height:1px; background:var(--line); }
+  .fsec.shut .fend, .fsec.big .fend { display:none; }
   .fh { position:sticky; top:0; z-index:2; display:flex; align-items:center; gap:10px; min-height:34px; padding:3px 12px 3px 8px;
         background:var(--side); border-bottom:1px solid var(--line); font-size:12px; }
-  .fsec + .fsec .fh { border-top:1px solid var(--line); }
+  .fh.arrive { animation:arrive 1s ease-out; }
+  @keyframes arrive { 0% { background:var(--accent-bg); } 100% { } }
   .fold { flex:none; display:inline-flex; align-items:center; justify-content:center; width:24px; height:24px; border:0; border-radius:4px;
           background:transparent; color:var(--muted); cursor:pointer; }
   .fold:hover { background:var(--hover); color:var(--fg); }
@@ -169,19 +176,26 @@ export const STYLE = `
   /* On an edited line, the letters that changed: a stronger shade of the line's colour. */
   .dl.add .chg { background:var(--add-hl); border-radius:2px; }
   .dl.del .chg { background:var(--del-hl); border-radius:2px; }
-  .dl.def, .dl.call { cursor:pointer; }
+  /* Only a symbol's name is clickable, so a line with two names is never ambiguous.
+     A row whose name could not be marked stays clickable as a whole (nosym). */
+  .dl.def.nosym, .dl.call.nosym { cursor:pointer; }
   .dl.sel { box-shadow:inset 3px 0 0 var(--fg); }
   .dl.hit { box-shadow:inset 3px 0 0 var(--accent); }
   .dl.ctx.hit { background:var(--use-bg); } .dl.ctx.hit .lo, .dl.ctx.hit .ln { background:var(--use-gut); color:var(--accent); }
   .dl.hit.bad { box-shadow:inset 3px 0 0 var(--del-fg); }
   .dl.ctx.hit.bad { background:var(--del-bg); } .dl.ctx.hit.bad .lo, .dl.ctx.hit.bad .ln { background:var(--del-gut); color:var(--del-fg); }
-  .dl.flash .tx { animation:flash 1.2s ease-out; }
+  /* Where a jump lands: the line glows and fades, and the name itself pulses once. */
+  .dl.flash .tx { animation:flash 1.4s ease-out; }
+  .dl.flash .lo, .dl.flash .ln { animation:flashgut 1.4s ease-out; }
   @keyframes flash { 0% { background:var(--accent-bg); } 100% { } }
-  @media (prefers-reduced-motion: reduce) { .dl.flash .tx { animation:none; } }
+  @keyframes flashgut { 0% { background:var(--accent); color:var(--panel); } 100% { } }
+  .sym.land { animation:land .9s ease-out; }
+  @keyframes land { 0% { box-shadow:0 0 0 0 var(--accent); background:var(--accent-bg); } 70% { box-shadow:0 0 0 7px transparent; } 100% { box-shadow:0 0 0 0 transparent; } }
+  @media (prefers-reduced-motion: reduce) { .dl.flash .tx, .dl.flash .lo, .dl.flash .ln, .sym.land, .fh.arrive { animation:none; } }
   /* The name of a changed symbol: click it like in an editor (definition <-> usages). */
   .sym { border-radius:3px; text-decoration:underline; text-decoration-color:var(--line-strong); text-underline-offset:3px; }
-  .dl:hover .sym { text-decoration-color:var(--accent); }
-  .sym:hover { background:var(--accent-bg); }
+  .sym { cursor:pointer; }
+  .sym:hover { background:var(--accent-bg); text-decoration-color:var(--accent); }
   .sym.cur { background:var(--accent-bg); text-decoration-color:var(--accent); font-weight:600; }
   .fsec:not(.whole) .dl.far:not(.shown) { display:none; }
   .fsec.whole .gap { display:none; }

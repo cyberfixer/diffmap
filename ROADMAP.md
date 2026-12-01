@@ -8,6 +8,11 @@
 
 ## Done
 
+### 42. Review page: where a file ends, names to click, jumps you can follow — DONE
+- Files sit on the page's background as separate cards, each closed by an "End of <file>" line, so where one file ends and the next starts is plain.
+- Only a symbol's name is clickable, not its whole line: on `price(n) + tax(n)` each name goes to its own definition, and a click elsewhere on the line does nothing. A row whose name could not be found in its text stays clickable as a whole.
+- A jump to a definition or usage scrolls with a short eased motion (a far jump starts a screen short, so it stays quick); where it lands, the line glows, the name pulses once, and a different file's header glows. Scrolling by hand stops a jump still moving; with reduced motion asked for, it goes straight there.
+
 ### 41. Where a type is used, in every language — DONE
 - What #40 did for TypeScript, for the languages read with tree-sitter: a changed class, struct, enum, interface, protocol or trait shows who writes it (a field, a parameter or return type, inside a generic, a parent type, an enum through its members such as `Kind.ONLINE` / `Kind::Online`). The same `uses-type` link, followed from the type to its users only.
 - Each language says where its code writes a type's name (`typeName` in its file): `type_identifier` in Java, Kotlin, Swift, Rust, Go, Scala, C, C++ and Objective-C; type positions in C# and Python. A definition's own name, a member naming its own type (Go's receiver `(p *Pay)`) and `std::` / `core::` names are left out. Linked like calls: the same file, then what the file can see, else a name the repo has once; at most five.
