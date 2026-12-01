@@ -528,6 +528,7 @@ export function renderHtml(
       return `<section class="fsec${large ? " big" : ""}" id="c${fi}" data-path="${esc(view.path)}" data-rev="${changeVersion(view)}">
   <header class="fh"><button class="fold" type="button" aria-expanded="true" title="Collapse or open this file" aria-label="Collapse or open ${esc(view.path)}"><span class="chev" aria-hidden="true"></span></button>${pathHtml(view.path)}${copyButton(view.path)}${fileComment}${expand}<span class="cmeta"><span class="add">+${add}</span><span class="del">−${del}</span></span><label class="vf" title="Mark this file as viewed and collapse it"><input type="checkbox" class="fv"> Viewed</label></header>
   ${bigBar}<div class="code">${rows.join("")}</div>
+  <footer class="fend"><span class="fend-line" aria-hidden="true"></span><span>End of ${esc(view.path.split("/").pop() ?? view.path)}</span><span class="fend-line" aria-hidden="true"></span></footer>
 </section>`;
     })
     .join("\n");

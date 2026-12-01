@@ -94,6 +94,8 @@ export const CLIENT_SCRIPT = `
   Object.keys(callsOn).forEach(function (id) {
     callsOn[id].forEach(function (k) { markName(byId(id), k, false); });
   });
+  // A definition or usage row whose name could not be found in its text stays clickable as a whole.
+  qa('.dl.def, .dl.call').forEach(function (r) { if (!r.querySelector('.sym')) r.classList.add('nosym'); });
 
   // ── moving around the code ──
   function setShut(sec, on) {
@@ -121,18 +123,62 @@ export const CLIENT_SCRIPT = `
     if (hist.length > 50) hist.shift();
     fwd = [];
     navButtons();
-    function place() {
-      var top = el.getBoundingClientRect().top - ed.getBoundingClientRect().top;
-      ed.scrollTop += top - (sec === el ? 0 : ed.clientHeight / 3);
+    // Where the code should be: the row a third of the way down (a file, at the top).
+    function want() {
+      return ed.scrollTop + el.getBoundingClientRect().top - ed.getBoundingClientRect().top - (sec === el ? 0 : ed.clientHeight / 3);
     }
-    place();
-    // Files off screen are not laid out until they are near (content-visibility), so
-    // the first jump lands by estimate. Once they are measured, land exactly.
-    requestAnimationFrame(place);
-    if (el.classList.contains('dl')) {
-      el.classList.remove('flash'); void el.offsetWidth; el.classList.add('flash');
-    }
+    var fromSec = sectionAtTop();
+    glide(want, function () {
+      if (el.classList.contains('dl')) {
+        el.classList.remove('flash'); void el.offsetWidth; el.classList.add('flash');
+        // The name the jump was for pulses once, so the eye finds it on the line.
+        var name = sel !== null && el.querySelector('.sym[data-k="' + sel + '"]');
+        if (name) { name.classList.remove('land'); void name.offsetWidth; name.classList.add('land'); }
+      }
+      // Into another file: its header glows too, so it is clear the jump left the file.
+      if (sec && sec !== fromSec) {
+        var fh = sec.querySelector('.fh');
+        if (fh) { fh.classList.remove('arrive'); void fh.offsetWidth; fh.classList.add('arrive'); }
+      }
+    });
   }
+  /** The file whose code is at the top of the editor now. */
+  function sectionAtTop() {
+    var top = ed.getBoundingClientRect().top + 40, secs = qa('.fsec');
+    for (var i = 0; i < secs.length; i++) { var r = secs[i].getBoundingClientRect(); if (r.bottom > top) return secs[i]; }
+    return null;
+  }
+  /**
+   * Scroll the code to want() with a short eased motion, so a jump shows which way it went and
+   * where it lands. A far jump starts a screen short of the target: quick, but still seen moving.
+   * want() is asked again on every frame, because files off screen are only laid out as they come
+   * near (content-visibility) and the target moves as they are measured; the motion still lands exactly.
+   * With reduced motion asked for, it goes straight there.
+   */
+  var glideId = 0;
+  var reduceMotion = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+  function glide(want, done) {
+    var id = ++glideId;
+    if (reduceMotion) {
+      ed.scrollTop = want();
+      requestAnimationFrame(function () { if (id === glideId) { ed.scrollTop = want(); done(); } });
+      return;
+    }
+    var start = ed.scrollTop, dist = want() - start, span = ed.clientHeight * 1.2;
+    if (Math.abs(dist) > span) { start = want() - (dist > 0 ? span : -span); ed.scrollTop = start; start = ed.scrollTop; }
+    var t0 = 0, dur = Math.abs(dist) < 4 ? 0 : 420;
+    function frame(now) {
+      if (id !== glideId) return;
+      if (!t0) t0 = now;
+      var p = dur ? Math.min(1, (now - t0) / dur) : 1, e = 1 - Math.pow(1 - p, 3);
+      ed.scrollTop = start + (want() - start) * e;
+      if (p < 1) requestAnimationFrame(frame);
+      else requestAnimationFrame(function () { if (id === glideId) { ed.scrollTop = want(); done(); } });
+    }
+    requestAnimationFrame(frame);
+  }
+  // The reader scrolling (wheel, keys, touch) takes over from a jump still moving.
+  ['wheel', 'touchstart', 'keydown'].forEach(function (ev) { ed.addEventListener(ev, function () { glideId++; }, { passive: true }); });
 
   // ── back and forward, like a browser: where the code was and what was selected ──
   function here() { return { top: ed.scrollTop, sel: sel, at: refAt }; }
@@ -271,9 +317,10 @@ export const CLIENT_SCRIPT = `
       if (name.dataset.def) goToRefs(k); else select(k, true);
       return;
     }
-    var call = t.closest('.dl.call');
+    // Only a row whose name could not be marked is clickable as a whole.
+    var call = t.closest('.dl.call.nosym');
     if (call) { goToDef(call); return; }
-    var row = t.closest('.dl.def');
+    var row = t.closest('.dl.def.nosym');
     if (row) goToRefs(Number(row.dataset.sel));
   });
   qa('.sf-sym').forEach(function (b) {

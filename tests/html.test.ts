@@ -650,3 +650,23 @@ describe("a usage written with the name Objective-C sees (roadmap 39)", () => {
     expect(page).toContain("syms[k].written");
   });
 });
+
+describe("where one file ends and the next starts", () => {
+  it("closes every file with its own end line", () => {
+    const lines = (p: string): DiffLine[] => [row("ctx", 1, `// ${p}`), row("add", 2, "x();")];
+    const html = renderHtml({
+      base: sha("a"),
+      head: sha("b"),
+      symbols: [],
+      nodes: [],
+      edges: [],
+      files: [
+        { path: "src/a.ts", status: "modified", lines: lines("a") },
+        { path: "src/b.ts", status: "modified", lines: lines("b") },
+      ],
+    });
+    // Each section ends with its own marker, before the next one opens.
+    const sections = html.split('<section class="fsec').slice(1).map((s) => s.slice(0, s.indexOf("</section>")));
+    expect(sections.map((s) => /<footer class="fend">[\s\S]*End of (\S+?)</.exec(s)?.[1])).toEqual(["a.ts", "b.ts"]);
+  });
+});
