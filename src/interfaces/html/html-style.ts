@@ -6,7 +6,7 @@ const DARK_TOKENS = `
 --fg:#ECEBE6; --fg2:#D3D2CC; --muted:#A3A199; --faint:#7D7B74; --chip:#232220; --hover:#282724;
 --mod-fg:#E5C07B; --add-bg:#10291A; --add-gut:#173823; --add-fg:#6FD08C; --add-edge:#2F6B43; --add-hl:#236B3C;
 --del-bg:#33161A; --del-gut:#4A1E22; --del-fg:#F28B82; --del-edge:#7A3A3A; --del-hl:#8A2F36;
---use-bg:#15233D; --use-gut:#1D3157; --accent:#7AA2F7; --accent-bg:#1A2A4A;
+--use-bg:#15233D; --use-gut:#1D3157; --ed-bg:#0B0B0A; --gap-bg:#16202F; --gap-gut:#1F2C42; --gap-edge:#2C3B57; --accent:#7AA2F7; --accent-bg:#1A2A4A;
 --tk-keyword:#ff7b72; --tk-string:#a5d6ff; --tk-comment:#8b949e; --tk-number:#79c0ff;
 --tk-function:#d2a8ff; --tk-type:#ffa657; --tk-decorator:#7ee787;
 `;
@@ -22,7 +22,7 @@ export const STYLE = `
     --fg:#1C1C1A; --fg2:#3A3935; --muted:#66655F; --faint:#8F8D85; --chip:#F2F1EC; --hover:#EDECE7;
     --mod-fg:#8A5A00; --add-bg:#E6F4EA; --add-gut:#D3ECDB; --add-fg:#14532D; --add-edge:#8CC79E; --add-hl:#A3DDB6;
     --del-bg:#FDECEC; --del-gut:#F8D8D8; --del-fg:#8E1B12; --del-edge:#E7A9A3; --del-hl:#F5B5B0;
-    --use-bg:#EAF0FC; --use-gut:#D9E4F8; --accent:#2457C5; --accent-bg:#E8F0FE;
+    --use-bg:#EAF0FC; --use-gut:#D9E4F8; --ed-bg:#E6E5DF; --gap-bg:#EEF3FC; --gap-gut:#DCE6F8; --gap-edge:#C6D4EF; --accent:#2457C5; --accent-bg:#E8F0FE;
     --tk-keyword:#cf222e; --tk-string:#0a3069; --tk-comment:#6e7781; --tk-number:#0550ae;
     --tk-function:#8250df; --tk-type:#953800; --tk-decorator:#116329;
     --sans:'IBM Plex Sans', system-ui, sans-serif; --mono:'IBM Plex Mono', ui-monospace, monospace;
@@ -121,19 +121,23 @@ export const STYLE = `
 
   main.main { position:relative; min-width:0; min-height:0; display:flex; flex-direction:column; background:var(--panel); }
   /* Files sit on the page's background as separate cards, so where one ends and the next starts is plain. */
-  .ed { flex:1; min-height:0; overflow-y:auto; overflow-x:hidden; background:var(--bg); padding-bottom:40vh; }
+  .ed { flex:1; min-height:0; overflow-y:auto; overflow-x:hidden; background:var(--ed-bg); padding:12px 12px 40vh; }
   .empty { padding:40px; text-align:center; color:var(--muted); }
 
   /* ── one changed file ── */
   /* A file far from the screen is not laid out or painted until it comes near, which keeps big changes quick. */
+  /* Each file is a card with its own border, like a merge request's Changes tab. */
   .fsec { content-visibility:auto; contain-intrinsic-size:auto 500px; background:var(--panel);
-          border-top:1px solid var(--line-strong); border-bottom:1px solid var(--line-strong); margin-bottom:18px; }
+          border:1px solid var(--line-strong); border-radius:6px; margin-bottom:16px; box-shadow:0 1px 2px rgba(0,0,0,.06); }
   /* The end of a file: a labelled rule, then the gap before the next file's header. */
   .fend { display:flex; align-items:center; gap:10px; padding:4px 16px 8px; color:var(--faint); font:11px var(--mono); user-select:none; }
   .fend-line { flex:1; height:1px; background:var(--line); }
   .fsec.shut .fend, .fsec.big .fend { display:none; }
-  .fh { position:sticky; top:0; z-index:2; display:flex; align-items:center; gap:10px; min-height:34px; padding:3px 12px 3px 8px;
-        background:var(--side); border-bottom:1px solid var(--line); font-size:12px; }
+  .fh { position:sticky; top:0; z-index:2; display:flex; align-items:center; gap:10px; min-height:38px; padding:3px 12px 3px 8px;
+        background:var(--chip); border-bottom:1px solid var(--line-strong); border-radius:6px 6px 0 0; font-size:12px; }
+  .fsec.shut .fh, .fsec.big .fh { border-radius:6px; }
+  .fsec.shut .fh { border-bottom:0; }
+  .fsec .fname { font-size:12.5px; }
   .fh.arrive { animation:arrive 1s ease-out; }
   @keyframes arrive { 0% { background:var(--accent-bg); } 100% { } }
   .fold { flex:none; display:inline-flex; align-items:center; justify-content:center; width:24px; height:24px; border:0; border-radius:4px;
@@ -200,11 +204,16 @@ export const STYLE = `
   .fsec:not(.whole) .dl.far:not(.shown) { display:none; }
   .fsec.whole .gap { display:none; }
   /* Folded unchanged lines: open some from the top, some from the bottom, or all. */
-  .gap { display:flex; flex-wrap:wrap; align-items:center; gap:2px 6px; padding:1px 12px 1px 90px; background:var(--side);
-         color:var(--muted); font:12px/20px var(--sans); }
-  .gap button { border:0; border-radius:4px; padding:0 6px; background:transparent; color:var(--muted); font:inherit; cursor:pointer; }
-  .gap button:hover { color:var(--fg); background:var(--hover); }
-  .gap .ga { color:var(--accent); }
+  /* A tinted band across the file, with an "expand" marker where the line numbers are, so hidden lines are plain to see. */
+  .gap { position:relative; display:flex; flex-wrap:wrap; align-items:center; gap:2px 6px; min-height:30px; padding:4px 12px 4px 104px;
+         background:var(--gap-bg); border-top:1px solid var(--gap-edge); border-bottom:1px solid var(--gap-edge);
+         color:var(--fg2, var(--fg)); font:12px/20px var(--sans); }
+  .gap::before { content:"↕"; position:absolute; left:0; top:0; bottom:0; width:96px; display:flex; align-items:center; justify-content:center;
+                 background:var(--gap-gut); color:var(--accent); font:600 14px var(--sans); }
+  .gap button { border:0; border-radius:4px; padding:1px 7px; background:transparent; color:var(--accent); font:inherit; cursor:pointer; }
+  .gap button:hover { background:var(--gap-gut); text-decoration:underline; }
+  /* The count of hidden lines (opens them all) reads as text; "Show 20 from ..." as links. */
+  .gap button:not(.ga) { color:var(--fg); font-weight:500; }
   .deco { color:var(--muted); font:11px var(--mono); padding:2px 12px 0 96px; }
   .tk-keyword { color:var(--tk-keyword); } .tk-string { color:var(--tk-string); }
   .tk-comment { color:var(--tk-comment); font-style:italic; } .tk-number { color:var(--tk-number); }
@@ -321,7 +330,8 @@ export const STYLE = `
     .ulist { border-right:0; border-bottom:1px solid var(--line); }
     .what .wl, .what .wf { display:none; }
     .thread, .composer { margin-left:16px; }
-    .gap { padding-left:16px; }
+    .gap { padding-left:44px; }
+    .gap::before { width:36px; }
     .keys { display:none; }
   }
 ${XCODE_STYLE}`;
