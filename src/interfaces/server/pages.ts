@@ -45,6 +45,7 @@ export function shell(title: string, body: string, maxWidth = 520, align: "cente
   .brand { display:flex; align-items:center; gap:8px; min-height:44px; padding:6px 10px 6px 16px; font-weight:600; font-size:14px;
            background:var(--side); border-bottom:1px solid var(--line); }
   .brand svg { width:20px; height:20px; }
+  .brand .home { display:inline-flex; align-items:center; gap:8px; color:inherit; text-decoration:none; }
   .brand .theme { margin-left:auto; display:inline-flex; align-items:center; gap:6px; min-height:30px; padding:0 9px;
                   border:1px solid var(--line-strong); border-radius:6px; background:var(--panel); color:var(--muted);
                   font:13px 'IBM Plex Sans', system-ui, sans-serif; font-weight:400; cursor:pointer; }
@@ -71,7 +72,7 @@ export function shell(title: string, body: string, maxWidth = 520, align: "cente
 ${align === "top" ? LIST_STYLE : ""}
 </style>
 </head>
-<body><main><div class="brand">${LOGO}<span>diffmap</span>${THEME_BUTTON}</div><div class="body">${body}</div></main></body>
+<body><main><div class="brand"><a class="home" href="/" title="All projects">${LOGO}<span>diffmap</span></a>${THEME_BUTTON}</div><div class="body">${body}</div></main></body>
 </html>`;
 }
 
@@ -109,7 +110,13 @@ const LIST_STYLE = `
   .search { display:flex; gap:8px; margin:0 0 16px; }
   .search .btn { margin-top:0; flex:none; }
   .search input { font:14px 'IBM Plex Sans', system-ui, sans-serif; }
-  .crumbs { font-size:13px; color:var(--muted); margin:0 0 6px; overflow-wrap:anywhere; }
+  .crumbs { font-size:13px; color:var(--muted); overflow-wrap:anywhere; }
+  .nav { display:flex; align-items:center; gap:6px 12px; flex-wrap:wrap; margin:0 0 10px; }
+  .back { display:inline-flex; align-items:center; gap:2px; min-height:28px; padding:0 10px 0 6px; border:1px solid var(--line-strong);
+          border-radius:6px; color:var(--fg); text-decoration:none; font-size:13px; }
+  .back:hover { background:var(--hover); }
+  .back:focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
+  .back svg { width:14px; height:14px; fill:none; stroke:currentColor; stroke-width:2; stroke-linecap:round; stroke-linejoin:round; }
   .crumbs a { text-decoration:none; }
   .crumbs a:hover { text-decoration:underline; }
   .list { list-style:none; margin:0; padding:0; border:1px solid var(--line); border-radius:6px; overflow:hidden; }
@@ -189,11 +196,17 @@ function footer(user: Person, admin: boolean, extra = ""): string {
 const FOLDER_ICON = `<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 7.5A1.5 1.5 0 0 1 4.5 6h4.4l2 2h8.6A1.5 1.5 0 0 1 21 9.5v8a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z"></path></svg>`;
 const PROJECT_ICON = `<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 4.5A1.5 1.5 0 0 1 6.5 3H19v15H6.5A1.5 1.5 0 0 0 5 19.5z"></path><path d="M5 19.5A1.5 1.5 0 0 0 6.5 21H19v-3"></path><path d="M9 7h6"></path></svg>`;
 
-/** The breadcrumb links of a group or project path: Projects / Team / Backend. */
+/**
+ * A back button to the level above, then the breadcrumb links of a group or
+ * project path: [‹ Backend]  Projects / Team / Backend / API.
+ */
 function crumbs(host: HostProfile, parents: { path: string; name: string }[], last?: string): string {
   const links = [`<a href="/">Projects</a>`, ...parents.map((p) => `<a href="${esc(host.groupPathFor(p.path))}"><bdi>${esc(p.name)}</bdi></a>`)];
   if (last) links.push(`<span><bdi>${esc(last)}</bdi></span>`);
-  return `<nav class="crumbs" aria-label="Breadcrumb">${links.join(" / ")}</nav>`;
+  const up = parents.at(-1);
+  const [href, label] = up ? [host.groupPathFor(up.path), up.name] : ["/", "Projects"];
+  const back = `<a class="back" href="${esc(href)}" title="Back to ${esc(label)}"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"></path></svg><bdi>${esc(label)}</bdi></a>`;
+  return `<div class="nav">${back}<nav class="crumbs" aria-label="Breadcrumb">${links.join(" / ")}</nav></div>`;
 }
 
 /** The groups above a project, with GitLab's names for them when its full name has them. */

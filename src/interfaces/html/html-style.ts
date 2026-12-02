@@ -52,6 +52,8 @@ export const STYLE = `
                background:var(--panel); border-bottom:1px solid var(--line); }
   .brand { display:flex; align-items:center; gap:7px; font-weight:600; font-size:14px; }
   .brand svg { stroke:var(--fg); }
+  a.brand { color:inherit; text-decoration:none; }
+  .hbtn.back { padding:0 10px 0 6px; gap:2px; text-decoration:none; }
   .title { flex:1 1 280px; min-width:0; display:flex; flex-wrap:wrap; align-items:baseline; gap:2px 12px; }
   .title .t { font-size:14px; font-weight:600; overflow-wrap:anywhere; }
   .title .s { font-size:12px; color:var(--muted); overflow-wrap:anywhere; }

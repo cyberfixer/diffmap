@@ -191,8 +191,12 @@ subgroups, then its projects, each with the size of its code; the path at the to
 leads back up. Its address mirrors GitLab's (`/groups/team/backend`). Type in the
 box to search all your projects at once. Click a project to see its **merge
 requests** (Open, Merged, Closed or All, most recently updated first), and click one
-to open it as a map. On the map, the project's name above the title leads back to
-that list.
+to open it as a map.
+
+Every page has a **back button** at the top left to the level above: from a map to
+its project's merge requests, from there to the project's group, from a group to
+the group above it, and up to the list of projects. The breadcrumbs next to it
+jump to any level, and the diffmap logo goes straight to the list of projects.
 
 Projects bigger than `MAX_REPO_GB` (10 GB by default) are marked **Too big** and
 can't be opened; their merge requests link to GitLab instead.

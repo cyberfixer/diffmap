@@ -211,6 +211,9 @@ describe("diffmap service", () => {
     expect(html).toContain("Sara K · feature/creds → main · 1 commit");
     // The project's name leads back to its list of merge requests.
     expect(html).toContain('<a href="/team/api/-/merge_requests" title="All merge requests of team/api">team/api</a>');
+    // A back button to the project's merge requests, and the logo to all projects.
+    expect(html).toContain('<a class="hbtn back" href="/team/api/-/merge_requests" title="Back to the merge requests of team/api">');
+    expect(html).toContain('<a href="/" title="All projects" class="brand">');
     expect(html).toContain('<button class="cbtn fcomment" type="button" title="Comment on this file as a whole">Comment</button>');
     expect(html).toContain('id="approve"');
     expect(html).toContain("Click a line number to comment on that line");
@@ -313,6 +316,7 @@ describe("diffmap service", () => {
     expect(asked.projects.length).toBe(before);
     expect(t).toContain('<nav class="crumbs" aria-label="Breadcrumb"><a href="/">Projects</a> / <span><bdi>Team</bdi></span></nav>');
     expect(t).toContain('href="https://gitlab.test/team">Open in GitLab');
+    expect(t).toContain('<a class="back" href="/" title="Back to Projects">');
     expect(t).toContain("Subgroups · 1");
     expect(t).toContain('href="/groups/team/backend"');
     expect(t).toContain("Projects · 3");
@@ -329,6 +333,7 @@ describe("diffmap service", () => {
     const sub = await (await get("/groups/team/backend", cookie)).text();
     expect(sub).toContain('<a href="/">Projects</a> / <a href="/groups/team"><bdi>Team</bdi></a> / <span><bdi>Backend</bdi></span>');
     expect(sub).toContain('href="/team/backend/auth/-/merge_requests"');
+    expect(sub).toContain('<a class="back" href="/groups/team" title="Back to Team">');
 
     // Other spellings go to the real one; a group with none of your projects is not found.
     expect((await get("/groups/TEAM/Backend", cookie)).headers.get("location")).toBe("/groups/team/backend");
@@ -341,6 +346,7 @@ describe("diffmap service", () => {
     const s = await (await get("/?q=api&page=2", cookie)).text();
     expect(asked.projects.at(-1)).toEqual({ search: "api", page: 2 });
     expect(s).toContain("Projects matching “api”");
+    expect(s).toContain('<a class="back" href="/" title="Back to Projects">');
     expect(s).toContain('value="api"');
     expect(s).toContain('href="/team/api/-/merge_requests"');
     expect(s).toContain('href="/?q=api&amp;page=1" rel="prev"');
@@ -353,6 +359,8 @@ describe("diffmap service", () => {
     const html = await r.text();
     expect(r.status).toBe(200);
     expect(html).toContain('<a href="/">Projects</a> / <a href="/groups/team"><bdi>Team</bdi></a> / <span><bdi>Api</bdi></span>');
+    // Back goes to the project's group.
+    expect(html).toContain('<a class="back" href="/groups/team" title="Back to Team">');
     expect(html).toContain('href="/team/api/-/merge_requests/42"');
     expect(html).toContain("Trim emails on login");
     expect(html).toContain('<span class="pill">Draft</span>');
