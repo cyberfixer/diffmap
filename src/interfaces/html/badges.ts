@@ -1,4 +1,4 @@
-import type { Label, Pipeline } from "../../application/ports/merge-request.port.js";
+import type { Label, Person, Pipeline } from "../../application/ports/merge-request.port.js";
 
 /**
  * Labels in GitLab's colours and pipeline status badges, for the service's pages
@@ -7,6 +7,24 @@ import type { Label, Pipeline } from "../../application/ports/merge-request.port
 
 const esc = (s: string): string =>
   s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+
+/** Where the page loads a profile picture from: diffmap fetches it from GitLab (see /avatar). */
+export const avatarSrc = (url: string): string => `/avatar?src=${encodeURIComponent(url)}`;
+
+/** "Sara K" -> "SK". */
+export function initials(p: Pick<Person, "name" | "username">): string {
+  const parts = (p.name || p.username || "?").trim().split(/\s+/);
+  return ((parts[0] ?? "").charAt(0) + (parts.length > 1 ? parts[parts.length - 1].charAt(0) : "")).toUpperCase();
+}
+
+/**
+ * A round profile picture, with the person's initials under it: they show when
+ * there is no picture or it can't be loaded (the picture removes itself).
+ */
+export function avatarHtml(p: Person, extraClass = ""): string {
+  const img = p.avatarUrl ? `<img src="${esc(avatarSrc(p.avatarUrl))}" alt="" loading="lazy" onerror="this.remove()">` : "";
+  return `<span class="av${extraClass ? ` ${extraClass}` : ""}" title="${esc(`${p.name} (@${p.username})`)}" aria-hidden="true">${esc(initials(p))}${img}</span>`;
+}
 
 /** Only plain hex colours go into a style attribute. */
 export const safeColor = (c: string, fallback: string): string => (/^#[0-9a-f]{3,8}$/i.test(c) ? c : fallback);
@@ -87,7 +105,15 @@ export const BADGE_STYLE = `
   .pipe.t-ok { color:var(--pipe-ok); } .pipe.t-bad { color:var(--pipe-bad); } .pipe.t-run { color:var(--pipe-run); }
   .pipe.t-wait { color:var(--pipe-wait); } .pipe.t-neutral { color:var(--pipe-neutral); }
   .pipe.t-run svg circle { stroke-dasharray:42 15; }
-  .sr { position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0 0 0 0); white-space:nowrap; }`;
+  .sr { position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0 0 0 0); white-space:nowrap; }
+  .av { position:relative; flex:none; display:inline-flex; align-items:center; justify-content:center; width:22px; height:22px;
+        border-radius:50%; overflow:hidden; background:var(--chip, var(--hover)); color:var(--fg2, var(--muted));
+        font-size:10px; font-weight:600; line-height:1; vertical-align:middle; }
+  .av img { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; background:var(--panel); }
+  .av.sm { width:18px; height:18px; font-size:8.5px; }
+  .avstack { display:inline-flex; vertical-align:middle; }
+  .avstack .av { box-shadow:0 0 0 2px var(--panel); }
+  .avstack .av + .av { margin-left:-5px; }`;
 
 /**
  * Browser versions of labelPill and pipelineBadge (window.diffmapBadges), for
@@ -107,7 +133,24 @@ export const BADGE_SCRIPT = `
     return 'neutral';
   }
   function text(s) { return TEXT[s] || (s.charAt(0).toUpperCase() + s.slice(1)).replace(/_/g, ' '); }
+  function initials(u) {
+    var p = (u.name || u.username || '?').trim().split(/\\s+/);
+    return ((p[0] || '').charAt(0) + (p.length > 1 ? p[p.length - 1].charAt(0) : '')).toUpperCase();
+  }
   window.diffmapBadges = {
+    /** A round profile picture over the person's initials (shown when there is no picture). */
+    avatar: function (u, cls) {
+      var e = el('span', 'av' + (cls ? ' ' + cls : ''), initials(u));
+      e.title = u.name + ' (@' + u.username + ')';
+      if (u.avatarUrl) {
+        var i = document.createElement('img');
+        i.alt = ''; i.loading = 'lazy';
+        i.onerror = function () { i.remove(); };
+        i.src = '/avatar?src=' + encodeURIComponent(u.avatarUrl);
+        e.appendChild(i);
+      }
+      return e;
+    },
     label: function (l) {
       var bg = color(l.color, '#6699cc'), fg = color(l.textColor, '#FFFFFF'), cut = l.name.lastIndexOf('::'), e;
       if (cut > 0) {

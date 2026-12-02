@@ -49,6 +49,8 @@ export interface AppDeps {
   workers?: () => { running: number; waiting: number; max: number; memoryMb: number };
   /** For the dashboard: the room the projects' code takes on disk. */
   storage?: () => Promise<RepoCacheUsage>;
+  /** How profile pictures are fetched (tests pass a fake). */
+  fetchImpl?: typeof fetch;
 }
 
 const COOKIE = "diffmap_session";
@@ -118,6 +120,35 @@ const PROJECTS_FRESH_MS = 2 * 60_000;
 const PROJECTS_STALE_MS = 30 * 60_000;
 /** Sizes and labels are kept this long per session. */
 const DETAILS_TTL_MS = 10 * 60_000;
+
+/** Profile pictures: how many are kept in memory, for how long, and how big one may be. */
+const AVATAR_MAX = 1000;
+const AVATAR_TTL_MS = 24 * 3600_000;
+const AVATAR_FAIL_TTL_MS = 10 * 60_000;
+const AVATAR_MAX_BYTES = 1024 * 1024;
+/** Picture types served; SVG is left out, as it can carry script. */
+const AVATAR_TYPES = /^image\/(png|jpeg|gif|webp)$/;
+
+/**
+ * Where to fetch a profile picture GitLab gave, or null when diffmap won't. Only
+ * two kinds: pictures uploaded to GitLab (always fetched from GITLAB_URL, whatever
+ * host GitLab wrote, so it also works when GitLab knows itself by another name)
+ * and Gravatar's.
+ */
+export function avatarFetchUrl(src: string, gitlabUrl: string): string | null {
+  let u: URL;
+  try {
+    u = new URL(src, gitlabUrl);
+  } catch {
+    return null;
+  }
+  if (u.protocol !== "https:" && u.protocol !== "http:") return null;
+  if (/^(www\.|secure\.)?gravatar\.com$/i.test(u.hostname) && u.pathname.startsWith("/avatar/")) {
+    return `https://secure.gravatar.com${u.pathname}${u.search}`;
+  }
+  if (!u.pathname.startsWith("/uploads/") || u.pathname.includes("..")) return null;
+  return `${gitlabUrl.replace(/\/$/, "")}${u.pathname}${u.search}`;
+}
 
 const PROJECT_ORDERS: ProjectOrder[] = ["name", "activity"];
 const MR_ORDERS: MergeRequestOrder[] = ["updated", "created", "title"];
@@ -308,6 +339,34 @@ export function createApp(deps: AppDeps): Server {
     return names.map((n) => known.find((l) => l.name === n) ?? { name: n, color: "#737278", textColor: "#FFFFFF", description: "" });
   };
 
+  /** Profile pictures fetched for the pages, kept for a day (failures for a few minutes). */
+  const avatars = new Map<string, { at: number; ok: boolean; type?: string; body?: Buffer; pending?: Promise<void> }>();
+  const fetchAvatar = (target: string) => {
+    let a = avatars.get(target);
+    const ttl = a?.ok ? AVATAR_TTL_MS : AVATAR_FAIL_TTL_MS;
+    if (a && (a.pending || Date.now() - a.at < ttl)) return a;
+    const entry: { at: number; ok: boolean; type?: string; body?: Buffer; pending?: Promise<void> } = { at: Date.now(), ok: false };
+    entry.pending = (async () => {
+      try {
+        const res = await (deps.fetchImpl ?? fetch)(target, { redirect: "follow", signal: AbortSignal.timeout(5000) });
+        const type = (res.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();
+        if (!res.ok || !AVATAR_TYPES.test(type)) return;
+        const body = Buffer.from(await res.arrayBuffer());
+        if (body.length > AVATAR_MAX_BYTES) return;
+        Object.assign(entry, { ok: true, type, body });
+      } catch {
+        /* unreachable or too slow: the page shows initials */
+      } finally {
+        entry.at = Date.now();
+        entry.pending = undefined;
+      }
+    })();
+    avatars.delete(target);
+    avatars.set(target, entry);
+    if (avatars.size > AVATAR_MAX) avatars.delete(avatars.keys().next().value!);
+    return entry;
+  };
+
   /** The order a list is sorted in: from the link, else the last one picked (kept in a cookie). */
   const sortOf = <T extends string>(req: IncomingMessage, url: URL, kind: keyof typeof SORT_COOKIES, allowed: T[]): { order: T; cookie?: string } => {
     const asked = url.searchParams.get("sort");
@@ -444,6 +503,22 @@ export function createApp(deps: AppDeps): Server {
       const { items, truncated } = await allProjects(session);
       const folder = folderView(items, "", order)!;
       return send(res, 200, projectsPage({ ...common, folder, folderPage: pageOf(url.searchParams.get("page")), truncated }), undefined, extra);
+    }
+    if (method === "GET" && path === "/avatar") {
+      if (!session) return send(res, 401, "", "text/plain");
+      const target = avatarFetchUrl(url.searchParams.get("src") ?? "", config.hostUrl);
+      if (!target) return send(res, 400, "", "text/plain");
+      const a = fetchAvatar(target);
+      if (a.pending) await a.pending;
+      if (!a.ok || !a.body) return send(res, 404, "", "text/plain");
+      res.writeHead(200, {
+        "Content-Type": a.type!,
+        "Content-Length": String(a.body.length),
+        "Cache-Control": "private, max-age=86400",
+        "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": "default-src 'none'; sandbox",
+      });
+      return void res.end(a.body);
     }
     if (method === "GET" && path === "/api/projects/sizes") {
       if (!session) return json(res, 401, { error: "Not signed in." });

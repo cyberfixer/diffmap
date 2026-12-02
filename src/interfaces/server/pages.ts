@@ -4,6 +4,7 @@ import {
   type MergeRequestState,
   type MergeRequestSummary,
   type ProjectOrder,
+  type UserRef,
   type Page,
   type Person,
   type ProjectSummary,
@@ -11,7 +12,7 @@ import {
 import type { PreparingStatus } from "../../application/use-cases/review-merge-request.js";
 import type { FolderSummary, FolderView } from "../../application/project-tree.js";
 import { THEME_BOOT, THEME_BUTTON } from "../html/theme.js";
-import { BADGE_SCRIPT, BADGE_STYLE, labelPill } from "../html/badges.js";
+import { BADGE_SCRIPT, BADGE_STYLE, avatarHtml, labelPill } from "../html/badges.js";
 import type { HostProfile } from "./host-profile.js";
 
 const esc = (s: string): string =>
@@ -149,6 +150,12 @@ const LIST_STYLE = `
   .notice { padding:10px 12px; border:1px solid var(--err); border-radius:6px; color:var(--err); }
   .tabbar { display:flex; align-items:flex-end; justify-content:space-between; gap:8px 16px; flex-wrap:wrap; margin:0 0 12px; border-bottom:1px solid var(--line); }
   .tabbar .sort { margin-bottom:6px; }
+  .foot .me { display:inline-flex; align-items:center; gap:8px; }
+  .row .sub .av { margin-right:2px; vertical-align:-4px; }
+  .people { display:inline-flex; align-items:center; gap:6px; }
+  .people .sep { color:var(--muted); }
+  .people .avstack .av { box-shadow:0 0 0 2px var(--panel); }
+  a.row:hover .avstack .av { box-shadow:0 0 0 2px var(--hover); }
   .tabs { display:flex; gap:4px; }
   .bar { display:flex; justify-content:flex-end; margin:-6px 0 10px; }
   .sort { display:flex; align-items:center; gap:8px; margin:0; font-size:13px; color:var(--muted); }
@@ -204,7 +211,7 @@ function pager(page: Page<unknown>, href: (page: number) => string): string {
 }
 
 function footer(user: Person, admin: boolean, extra = ""): string {
-  return `<div class="foot"><span>Signed in as <b>${esc(user.name)}</b> (@${esc(user.username)})${extra}${admin ? ` · <a href="/dashboard">Dashboard</a>` : ""}</span>
+  return `<div class="foot"><span class="me">${avatarHtml(user)}<span>Signed in as <b>${esc(user.name)}</b> (@${esc(user.username)})${extra}${admin ? ` · <a href="/dashboard">Dashboard</a>` : ""}</span></span>
 <form method="post" action="/auth/logout"><button type="submit">Sign out</button></form></div>`;
 }
 
@@ -250,6 +257,9 @@ export interface ProjectsView {
   truncated?: boolean;
   admin?: boolean;
 }
+
+/** How wide the list pages are, in pixels. */
+const LIST_WIDTH = 1200;
 
 /** Entries of a folder shown on one page. */
 export const FOLDER_PAGE_SIZE = 50;
@@ -343,7 +353,7 @@ ${searchBox}
 ${body}
 ${footer(v.user, v.admin ?? false)}
 ${sizesScript(v.maxRepoBytes)}`,
-    760,
+    LIST_WIDTH,
     "top",
   );
 }
@@ -398,6 +408,20 @@ export interface MergeRequestsView {
 
 const STATES: [MergeRequestState, string][] = [["opened", "Open"], ["merged", "Merged"], ["closed", "Closed"], ["all", "All"]];
 
+/** Assignees and reviewers as small overlapping pictures, like GitLab's list. */
+function people(m: MergeRequestSummary): string {
+  const stack = (label: string, list: UserRef[] = []) =>
+    list.length
+      ? `<span class="avstack" title="${esc(`${label}: ${list.map((u) => u.name).join(", ")}`)}" aria-label="${esc(`${label}: ${list.map((u) => u.name).join(", ")}`)}">${list
+          .slice(0, 4)
+          .map((u) => avatarHtml(u, "sm"))
+          .join("")}</span>`
+      : "";
+  const a = stack("Assignees", m.assignees);
+  const r = stack("Reviewers", m.reviewers);
+  return a || r ? `<span class="people">${a}${a && r ? `<span class="sep" aria-hidden="true">·</span>` : ""}${r}</span>` : "";
+}
+
 /** A project's merge requests, each opening as a map, with labels, approvals and pipeline like GitLab's list. */
 export function mergeRequestsPage(v: MergeRequestsView): string {
   const { host, project } = v;
@@ -408,8 +432,8 @@ export function mergeRequestsPage(v: MergeRequestsView): string {
     const pills = `${m.draft ? `<span class="pill">Draft</span>` : ""}${v.state === "all" && stateLabel(m.state) ? `<span class="pill">${stateLabel(m.state)}</span>` : ""}`;
     const labels = m.labels?.length ? `<span class="labels">${m.labels.map(labelPill).join("")}</span>` : "";
     const inner = `<span class="main"><span class="name"><span class="ref">${esc(host.refPrefix)}${m.iid}</span> <bdi>${esc(m.title)}</bdi>${pills}</span>
-<span class="sub">by ${esc(m.author.name)} · <span class="mono">${esc(m.sourceBranch)} → ${esc(m.targetBranch)}</span></span>${labels}</span>
-<span class="meta"><span class="status" data-iid="${m.iid}"></span><span>${esc(ago(m.updatedAt))}</span>${m.comments ? `<span>${m.comments} comment${m.comments === 1 ? "" : "s"}</span>` : ""}</span>`;
+<span class="sub">${avatarHtml(m.author, "sm")} by ${esc(m.author.name)} · <span class="mono">${esc(m.sourceBranch)} → ${esc(m.targetBranch)}</span></span>${labels}</span>
+<span class="meta"><span class="status" data-iid="${m.iid}"></span>${people(m)}<span>${esc(ago(m.updatedAt))}</span>${m.comments ? `<span>${m.comments} comment${m.comments === 1 ? "" : "s"}</span>` : ""}</span>`;
     // A project too big to download: the merge requests open in GitLab instead.
     return tooBig
       ? `<li><a class="row" href="${esc(m.webUrl)}" title="Opens in ${host.name}">${inner}</a></li>`
@@ -468,7 +492,7 @@ ${footer(v.user, v.admin ?? false, ` · <a href="${esc(project.webUrl)}">Open in
     }).catch(function () {});
 })();
 </script>`,
-    760,
+    LIST_WIDTH,
     "top",
   );
 }

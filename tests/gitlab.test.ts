@@ -207,8 +207,27 @@ describe("GitLabClient lists", () => {
         sourceBranch: "feature/tokens", targetBranch: "main", updatedAt: "2026-12-01T09:00:00Z",
         webUrl: "https://gitlab.test/team/api/-/merge_requests/42", comments: 3,
         labels: [{ name: "priority::high", color: "#dc143c", textColor: "#FFFFFF", description: "Soon" }],
+        assignees: [], reviewers: [],
       },
     ]);
+  });
+
+  it("keeps people's profile pictures: authors, assignees and reviewers", async () => {
+    const f = fakeFetch({
+      "GET /api/v4/projects/team%2Fapi/merge_requests?state=opened&order_by=updated_at&sort=desc&per_page=20&with_labels_details=true&page=1": () => [200, [{
+        ...MR_JSON,
+        author: { name: "Sara K", username: "sara", avatar_url: "https://gitlab.test/uploads/a.png" },
+        assignees: [{ id: 5, name: "Sara K", username: "sara", avatar_url: "https://gitlab.test/uploads/a.png" }],
+        reviewers: [{ id: 7, name: "Omar", username: "omar", avatar_url: null }],
+      }]],
+      "GET /api/v4/user": () => [200, { name: "Me", username: "me", avatar_url: "https://secure.gravatar.com/avatar/x" }],
+    });
+    const c = new GitLabClient("https://gitlab.test", async () => "tok", f.impl);
+    const [m] = (await c.listMergeRequests("team/api", {})).items;
+    expect(m.author).toEqual({ name: "Sara K", username: "sara", avatarUrl: "https://gitlab.test/uploads/a.png" });
+    expect(m.assignees).toEqual([{ id: 5, name: "Sara K", username: "sara", avatarUrl: "https://gitlab.test/uploads/a.png" }]);
+    expect(m.reviewers).toEqual([{ id: 7, name: "Omar", username: "omar", avatarUrl: null }]);
+    expect(await c.currentUser()).toEqual({ name: "Me", username: "me", avatarUrl: "https://secure.gravatar.com/avatar/x" });
   });
 
   it("lists projects without sizes, by name, quicker for GitLab; says how many pages there are", async () => {

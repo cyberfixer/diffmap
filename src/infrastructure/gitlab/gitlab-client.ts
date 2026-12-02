@@ -61,6 +61,8 @@ interface GlMergeRequest {
   user_notes_count?: number;
   /** With `with_labels_details=true`: objects; otherwise names. */
   labels?: (GlLabel | string)[];
+  assignees?: GlUser[];
+  reviewers?: GlUser[];
 }
 interface GlMergeRequestFull {
   iid: number;
@@ -78,7 +80,7 @@ interface GlMergeRequestFull {
   head_pipeline?: GlPipeline | null;
 }
 
-const person = (u: GlUser): Person => ({ name: u.name, username: u.username });
+const person = (u: GlUser): Person => ({ name: u.name, username: u.username, ...(u.avatar_url ? { avatarUrl: u.avatar_url } : {}) });
 const userRef = (u: GlUser): UserRef => ({ id: u.id ?? 0, name: u.name, username: u.username, avatarUrl: u.avatar_url ?? null });
 
 /** GitLab's colours, with black or white text when GitLab doesn't say which reads best. */
@@ -130,6 +132,8 @@ const toMergeRequestSummary = (m: GlMergeRequest): MergeRequestSummary => ({
   webUrl: m.web_url,
   comments: m.user_notes_count ?? 0,
   labels: (m.labels ?? []).map(toLabel),
+  assignees: (m.assignees ?? []).map(userRef),
+  reviewers: (m.reviewers ?? []).map(userRef),
 });
 
 function toDiscussion(d: GlDiscussion): ReviewDiscussion | null {

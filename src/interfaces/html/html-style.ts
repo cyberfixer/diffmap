@@ -316,6 +316,7 @@ export const STYLE = `
   .composer textarea, .nb { unicode-bidi:plaintext; }
   .note { padding:8px 10px; } .note + .note { border-top:1px solid var(--line); }
   .nh { font-size:12px; color:var(--muted); margin-bottom:2px; } .nh b { color:var(--fg); font-weight:600; }
+  .nh .av { margin-right:6px; vertical-align:-4px; }
   .nb { white-space:pre-wrap; overflow-wrap:anywhere; }
   .thread > .link { margin:0 10px 8px; }
   .composer { padding:8px; display:flex; flex-direction:column; gap:6px; }
@@ -346,8 +347,7 @@ export const STYLE = `
   .mrside .nil { color:var(--muted); }
   .mrside .ppl { display:flex; flex-direction:column; align-items:stretch; gap:6px; }
   .mrside .u { display:flex; align-items:center; gap:8px; min-width:0; }
-  .mrside .av { width:22px; height:22px; border-radius:50%; flex:none; background:var(--chip); object-fit:cover;
-                   display:inline-flex; align-items:center; justify-content:center; font-size:11px; font-weight:600; color:var(--fg2); }
+  .mrside .av { width:24px; height:24px; font-size:10.5px; }
   .mrside .u .nm { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .mrside .u .un { color:var(--muted); font-family:var(--mono); font-size:11.5px; }
   .mrside .avs { display:flex; flex-wrap:wrap; gap:4px; }

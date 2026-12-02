@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import type { AddressInfo } from "node:net";
 import type { Server } from "node:http";
-import { createApp, parseProjectLink, parseReviewLink } from "../src/interfaces/server/server.js";
+import { avatarFetchUrl, createApp, parseProjectLink, parseReviewLink } from "../src/interfaces/server/server.js";
 import { configFromEnv } from "../src/interfaces/server/config.js";
 import { gitlabProfile } from "../src/interfaces/server/host-profile.js";
 import { ReviewMergeRequestUseCase } from "../src/application/use-cases/review-merge-request.js";
@@ -32,6 +32,8 @@ let mr: MergeRequestInfo;
 const posted: NewComment[] = [];
 let approved = false;
 const logs: string[] = [];
+const avatarFetches: string[] = [];
+const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]);
 const asked: { projects: unknown[]; mergeRequests: unknown[]; updates: unknown[] } = { projects: [], mergeRequests: [], updates: [] };
 const LABELS = [
   { name: "bug", color: "#d9534f", textColor: "#FFFFFF", description: "Something is broken" },
@@ -71,7 +73,7 @@ beforeAll(async () => {
       asked.updates.push(edit);
       return { labels: edit.labels ?? ["bug"], assignees: [], reviewers: (edit.reviewerIds ?? []).map((id) => ({ id, name: "Omar H", username: "omar", avatarUrl: null })) };
     },
-    currentUser: async () => ({ name: "Ali R", username: "ali" }),
+    currentUser: async () => ({ name: "Ali R", username: "ali", avatarUrl: "https://gitlab.example.com/uploads/-/system/user/avatar/1/avatar.png" }),
     getMergeRequest: async (path) => {
       if (path === "team/huge") return { ...mr, projectPath: "team/huge", repositoryBytes: 12 * GB };
       if (path !== "team/api") throw new HostError("nope", 404);
@@ -99,6 +101,8 @@ beforeAll(async () => {
           iid: 42, title: "Trim emails on login", state: "opened", draft: true, author: { name: "Sara K", username: "sara" },
           sourceBranch: "feature/creds", targetBranch: "main", updatedAt: new Date().toISOString(),
           webUrl: `https://gitlab.test/${path}/-/merge_requests/42`, comments: 2, labels: [LABELS[1]],
+          assignees: [{ id: 5, name: "Sara K", username: "sara", avatarUrl: null }],
+          reviewers: [{ id: 7, name: "Omar H", username: "omar", avatarUrl: "https://secure.gravatar.com/avatar/abc?s=80&d=identicon" }],
         }],
         page: 1,
         hasMore: false,
@@ -143,6 +147,13 @@ beforeAll(async () => {
       { maxRepoBytes: 10 * GB },
     ),
     log: (m) => void logs.push(m),
+    fetchImpl: (async (input: string | URL) => {
+      const u = String(input);
+      avatarFetches.push(u);
+      if (u.includes("/avatar/1/")) return new Response(PNG, { headers: { "Content-Type": "image/png" } });
+      if (u.includes("/evil/")) return new Response("<svg onload=alert(1)>", { headers: { "Content-Type": "image/svg+xml" } });
+      return new Response("nope", { status: 404 });
+    }) as typeof fetch,
   });
   await new Promise<void>((r) => server.listen(0, r));
   base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -309,6 +320,50 @@ describe("diffmap service", () => {
     expect((await postJson(`${api}/details`, cookie, { labels: ["a,b"] })).status).toBe(400);
     expect((await postJson(`${api}/details`, cookie, { assigneeIds: ["5"] })).status).toBe(400);
     expect((await get(`${api}/labels`)).status).toBe(401);
+  });
+
+  it("shows profile pictures through diffmap, and only from GitLab or Gravatar", async () => {
+    const cookie = await signIn();
+    // The signed-in person, on the list pages and the map.
+    const home = await (await get("/", cookie)).text();
+    const src = "/avatar?src=" + encodeURIComponent("https://gitlab.example.com/uploads/-/system/user/avatar/1/avatar.png");
+    expect(home).toContain(`<span class="av" title="Ali R (@ali)" aria-hidden="true">AR<img src="${src.replace(/&/g, "&amp;")}" alt="" loading="lazy" onerror="this.remove()"></span>`);
+    expect((await openMap(cookie)).html).toContain(`<img src="${src}"`);
+    // Merge request rows: the author, and assignees and reviewers stacked.
+    const list = await (await get("/team/api/-/merge_requests", cookie)).text();
+    expect(list).toContain('<span class="av sm" title="Sara K (@sara)" aria-hidden="true">SK</span> by Sara K');
+    expect(list).toContain('<span class="avstack" title="Assignees: Sara K"');
+    expect(list).toContain('<span class="avstack" title="Reviewers: Omar H"');
+    expect(list).toContain(encodeURIComponent("https://secure.gravatar.com/avatar/abc?s=80&d=identicon"));
+
+    // GitLab's picture is fetched from GITLAB_URL, whatever host GitLab wrote, and kept.
+    const r = await get(src, cookie);
+    expect(r.status).toBe(200);
+    expect(r.headers.get("content-type")).toBe("image/png");
+    expect(r.headers.get("cache-control")).toBe("private, max-age=86400");
+    expect(new Uint8Array(await r.arrayBuffer())).toEqual(PNG);
+    const before = avatarFetches.length;
+    await get(src, cookie);
+    expect(avatarFetches.length).toBe(before);
+    expect(avatarFetches).toContain("https://gitlab.test/uploads/-/system/user/avatar/1/avatar.png");
+
+    // Not signed in, anything else, or not a plain picture: no.
+    expect((await get(src)).status).toBe(401);
+    expect((await get("/avatar?src=" + encodeURIComponent("https://intranet.example/secret"), cookie)).status).toBe(400);
+    expect((await get("/avatar?src=" + encodeURIComponent("https://gitlab.test/uploads/evil/x.svg"), cookie)).status).toBe(404);
+    expect((await get("/avatar?src=" + encodeURIComponent("https://gitlab.test/uploads/missing.png"), cookie)).status).toBe(404);
+  });
+
+  it("knows where a profile picture may come from", () => {
+    expect(avatarFetchUrl("https://gitlab.company.com/uploads/-/system/user/avatar/3/a.png?width=48", "http://gitlab.internal")).toBe(
+      "http://gitlab.internal/uploads/-/system/user/avatar/3/a.png?width=48",
+    );
+    expect(avatarFetchUrl("/uploads/-/system/user/avatar/3/a.png", "https://gitlab.test")).toBe("https://gitlab.test/uploads/-/system/user/avatar/3/a.png");
+    expect(avatarFetchUrl("https://www.gravatar.com/avatar/abc?s=80", "https://gitlab.test")).toBe("https://secure.gravatar.com/avatar/abc?s=80");
+    expect(avatarFetchUrl("https://evil.example/uploads/x.png", "https://gitlab.test")).toBe("https://gitlab.test/uploads/x.png");
+    expect(avatarFetchUrl("https://gravatar.com/other", "https://gitlab.test")).toBeNull();
+    expect(avatarFetchUrl("https://gitlab.test/api/v4/user", "https://gitlab.test")).toBeNull();
+    expect(avatarFetchUrl("javascript:alert(1)", "https://gitlab.test")).toBeNull();
   });
 
   it("approves and revokes", async () => {

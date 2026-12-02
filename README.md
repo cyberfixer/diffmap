@@ -243,6 +243,12 @@ In full mode you can also:
 
 In view-only mode the Details panel shows the same, without Edit.
 
+People show with their GitLab profile pictures (in the lists, the Details panel,
+comments and the top bar). diffmap fetches each picture from your GitLab (or from
+Gravatar, if GitLab uses it) and passes it on, so pages only load from diffmap
+itself; someone without a picture, or whose picture can't be fetched, shows as
+their initials.
+
 In both modes, the **Viewed** tick on each file tracks your progress. It is
 saved on the server for your user, so it stays after closing the browser. If a
 later push changes a file you already viewed, its tick is cleared and the file

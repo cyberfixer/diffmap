@@ -10,7 +10,7 @@ import { STYLE } from "./html-style.js";
 import { CLIENT_SCRIPT } from "./html-client.js";
 import { STYLE_BUTTON, THEME_BOOT, THEME_BUTTON } from "./theme.js";
 import { MR_CLIENT_SCRIPT } from "./html-client-mr.js";
-import { BADGE_SCRIPT, BADGE_STYLE, labelPill, pipelineBadge } from "./badges.js";
+import { BADGE_SCRIPT, BADGE_STYLE, avatarHtml, labelPill, pipelineBadge } from "./badges.js";
 import type {
   Approvals,
   Label,
@@ -726,7 +726,7 @@ function mrActions(p: MrPage): string {
     <button class="hbtn" id="detailsbtn" type="button" aria-expanded="false" aria-controls="mrside">Details</button>
     <a class="hbtn" href="${esc(p.mr.webUrl)}">Open in ${esc(p.hostName ?? "GitLab")}</a>
     ${p.readOnly ? `<span class="pill" title="This diffmap is view-only: comment and approve in ${esc(p.hostName ?? "GitLab")}">View only</span>` : `<button class="hbtn ${a.userHasApproved ? "" : "primary"}" id="approve" type="button" aria-pressed="${a.userHasApproved}"${disabled}>${label}</button>`}
-    <form method="post" action="/auth/logout" class="who"><span title="Signed in as @${esc(p.user.username)}">${esc(p.user.name)}</span><button type="submit" class="link">Sign out</button></form>`;
+    <form method="post" action="/auth/logout" class="who">${avatarHtml(p.user)}<span title="Signed in as @${esc(p.user.username)}">${esc(p.user.name)}</span><button type="submit" class="link">Sign out</button></form>`;
 }
 
 /** Whether usages come from a compiler (exact) or from matching names. */
