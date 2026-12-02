@@ -31,6 +31,7 @@ async function start(adminUsers: string) {
     getMergeRequest: async (_p: string, iid: number) => mrOf("team/api", iid, iid === 2 ? "<img src=x onerror=alert(1)>" : "Trim emails"),
     listDiscussions: async () => [],
     getApprovals: async () => ({ userHasApproved: false, userCanApprove: true, approvedBy: [] }),
+    listProjects: async () => ({ items: [], page: 1, hasMore: false }),
   } as unknown as MergeRequestHostPort;
   const server = createApp({
     config: configFromEnv({ GITLAB_URL: "https://gitlab.test", GITLAB_CLIENT_ID: "c", GITLAB_CLIENT_SECRET: "s", PUBLIC_URL: "http://map.test", ADMIN_USERS: adminUsers }),

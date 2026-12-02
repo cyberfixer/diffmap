@@ -18,10 +18,12 @@ import type {
   ViewedMarks,
 } from "../../application/ports/merge-request.port.js";
 
-/** Extra data when the page shows a merge/pull request from the service. */
+/** Extra data when the page shows a merge request from the service. */
 export interface MrPage {
-  hostName?: string; // "GitLab" or "GitHub" (default GitLab)
-  refPrefix?: string; // "!" or "#" (default "!")
+  hostName?: string; // default "GitLab"
+  refPrefix?: string; // default "!"
+  /** The project's list of merge requests on diffmap, linked from the header. */
+  projectUrl?: string;
   /** View mode: show comments and approvals, but no way to add or change them. */
   readOnly?: boolean;
   mr: MergeRequestInfo;
@@ -622,7 +624,7 @@ export function renderHtml(
 <body class="${mrPage ? "mr" : ""}${mrPage && !mrPage.readOnly ? " mr-write" : ""}">
 <header class="top">
   <div class="brand"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="5" cy="6" r="2.5"></circle><circle cx="19" cy="6" r="2.5"></circle><circle cx="12" cy="18" r="2.5"></circle><path d="M7.5 6h9M6.5 8.2l4.2 7.6M17.5 8.2l-4.2 7.6"></path></svg><span>diffmap</span></div>
-  <div class="title"><div class="t">${mrPage ? `<a href="${esc(mrPage.mr.webUrl)}" title="Open in ${esc(mrPage.hostName ?? "GitLab")}">${esc(`${mrPage.refPrefix ?? "!"}${mrPage.mr.iid}`)} · <bdi>${esc(mrPage.mr.title)}</bdi></a>` : `<bdi>${esc(title)}</bdi>`}</div><div class="s mono">${esc(sub)}</div></div>
+  <div class="title"><div class="t">${mrPage ? `<a href="${esc(mrPage.mr.webUrl)}" title="Open in ${esc(mrPage.hostName ?? "GitLab")}">${esc(`${mrPage.refPrefix ?? "!"}${mrPage.mr.iid}`)} · <bdi>${esc(mrPage.mr.title)}</bdi></a>` : `<bdi>${esc(title)}</bdi>`}</div><div class="s mono">${mrPage?.projectUrl ? `<a href="${esc(mrPage.projectUrl)}" title="All merge requests of ${esc(mrPage.mr.projectPath)}">${esc(mrPage.mr.projectPath)}</a> · ` : ""}${esc(sub)}</div></div>
   <div class="acts">
     ${warnPill}
     ${mrPage ? mrActions(mrPage) : ""}

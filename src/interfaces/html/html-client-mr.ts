@@ -3,7 +3,7 @@
  * shows existing comment threads on their lines and files, lets the reviewer comment on
  * any line (click its line number) or on a file as a whole (Comment, by its name),
  * reply, and approve. Talks to the diffmap
- * server, which calls the code host (GitLab or GitHub) as the signed-in user.
+ * server, which calls GitLab as the signed-in user.
  * Kept free of template-literal syntax so it can live in a TS string.
  */
 export const MR_CLIENT_SCRIPT = `
@@ -199,7 +199,7 @@ export const MR_CLIENT_SCRIPT = `
     onLines.hidden = !n;
   }
   var gen = h('div');
-  gen.appendChild(h('h3', '', 'On the whole ' + (M.hostName === 'GitHub' ? 'pull request' : 'merge request')));
+  gen.appendChild(h('h3', '', 'On the whole merge request'));
   var genList = h('div');
   gen.appendChild(genList);
   var newGen = h('button', 'hbtn', 'Write a comment');

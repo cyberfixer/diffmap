@@ -29,7 +29,7 @@ export interface DashboardData {
  * every five seconds. Everything is put on the page as text, never as HTML:
  * titles and project names are written by other people.
  */
-export function dashboardPage(data: DashboardData, refPrefix = "#"): string {
+export function dashboardPage(data: DashboardData, refPrefix = "!"): string {
   return shell(
     "Dashboard · diffmap",
     `<style>

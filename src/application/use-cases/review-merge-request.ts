@@ -1,5 +1,6 @@
 import {
   PositionRejectedError,
+  RepoTooBigError,
   type Approvals,
   type IndexLookup,
   type LinePosition,
@@ -104,11 +105,32 @@ export class ReviewMergeRequestUseCase {
   private recent: FinishedAnalysis[] = [];
   private totals = { analysed: 0, failed: 0, servedFromMemory: 0 };
 
+  private readonly cache = new Map<string, Cached>();
+  private readonly maxRepoBytes: number;
+
   constructor(
     private readonly repos: RepoCachePort,
     private readonly analyze: Analyze,
-    private readonly cache = new Map<string, Cached>(),
-  ) {}
+    /** `maxRepoBytes`: projects whose code GitLab says is bigger are refused (default: no limit). */
+    options: { maxRepoBytes?: number } = {},
+  ) {
+    this.maxRepoBytes = options.maxRepoBytes ?? Infinity;
+  }
+
+  /** Refuse a project that is too big to download, before any of it is downloaded. */
+  checkSize(projectPath: string, bytes: number | null | undefined): void {
+    if (typeof bytes === "number" && bytes > this.maxRepoBytes) throw new RepoTooBigError(projectPath, bytes, this.maxRepoBytes);
+  }
+
+  /** Whether a project of this size can be opened. */
+  fits(bytes: number | null | undefined): boolean {
+    return !(typeof bytes === "number" && bytes > this.maxRepoBytes);
+  }
+
+  /** The size limit, or null for none. */
+  get sizeLimit(): number | null {
+    return Number.isFinite(this.maxRepoBytes) ? this.maxRepoBytes : null;
+  }
 
   /**
    * Open an MR. If its analysis is not ready yet, start it and return its
@@ -178,6 +200,7 @@ export class ReviewMergeRequestUseCase {
     const key = keyOf(mr);
     const existing = this.jobs.get(key);
     if (existing) return existing;
+    this.checkSize(mr.projectPath, mr.repositoryBytes);
 
     const status: PreparingStatus = { state: "downloading", step: "Getting the code", percent: null, detail: "", startedAt: Date.now() };
     let codeReadyAt = 0;
