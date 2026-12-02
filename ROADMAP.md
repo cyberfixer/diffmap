@@ -8,6 +8,12 @@
 
 ## Done
 
+### 44. GitLab only: pick a project, then a merge request — DONE
+- GitHub support removed (client, OAuth, Actions index, `CODE_HOST`); one diffmap serves one GitLab.
+- The start page lists the projects you are a member of, most recently active first, with each one's size, a search box (that also takes a pasted GitLab link) and pages.
+- A project's page lists its merge requests (Open, Merged, Closed, All), each opening as a map; the map links back to it.
+- Projects bigger than `MAX_REPO_GB` (default 10 GB) are marked "Too big" and refused before any download; where GitLab doesn't report the size, a download that grows past it is stopped and removed.
+
 ### 43. Review page: files and folded lines easy to tell apart — DONE
 - Each file is a card with its own border and rounded corners, on a clearly darker background, with a gap before the next file (as in a merge request's Changes tab). The file's header has a stronger shade and border.
 - Folded lines are a tinted band across the file, with an expand marker (↕) where the line numbers are; the count of hidden lines reads as text, "Show 20 from ..." as links.
@@ -128,7 +134,7 @@
 - Other languages, checked on ten repos (Java, Kotlin, Python, Go, JS, Ruby, PHP, Rust, C#, C++): the matching rules link every call as before; only the lines of chained calls changed. The newer web-tree-sitter recovers differently from code a grammar cannot read: one Kotlin file of 350 lost two methods of a class, and macro-heavy C++ headers (nlohmann/json, 49 of 666 files) come out differently, neither better nor worse.
 
 ### 25. File comments, right-to-left text, changed letters, collapse without losing your place — DONE
-- "Comment" next to a file's name: a comment on the file as a whole (GitHub `subject_type: file`, GitLab `position_type: file`, with a general comment naming the file as the fallback). Shown under the file name and in the Comments tab.
+- "Comment" next to a file's name: a comment on the file as a whole (GitLab `position_type: file`, with a general comment naming the file as the fallback). Shown under the file name and in the Comments tab.
 - Arabic and Hebrew: runs inside code are isolated so they read correctly and don't move the code around them; in plain-text files a line that starts right-to-left is laid out right to left; comments and titles follow their text.
 - Edited lines: the letters that changed are shaded stronger (word by word, then letter by letter inside a changed word; Arabic words stay whole). Lines with too little in common are left plain.
 - Fix: ticking Viewed (or collapsing) from deep inside a long file no longer skips the files after it; the code stays on the collapsed file's header.
@@ -157,8 +163,8 @@
 - Return types and chains: `var o = repo.find(id); o.total()`, `repo.find(id).total()`, `-> Self`, globals like `let AF = Session.default`.
 - Overloads by argument count; of same-named classes, the one the file imports.
 
-### 21. GitHub pull requests — DONE
-- One service per code host (`CODE_HOST`); run two copies for both. GitHub: pull requests incl. forks, review and conversation comments, line comments, replies, Approve (an APPROVE review), exact index from an Actions artifact, GitHub Enterprise. Full mode with a GitHub OAuth App, or view-only with personal tokens.
+### 21. GitHub pull requests — DONE, later removed (44)
+- One service per code host (`CODE_HOST`). Dropped in 44 to focus on GitLab.
 
 ### 3. Arrow functions as class properties — DONE
 - `handler = () => {...}` (and `= function () {}`) inside a class is a symbol in TypeScript and JavaScript; `this.handler()` links to it inside its class.

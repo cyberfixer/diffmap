@@ -1,6 +1,7 @@
 /**
- * What diffmap needs from a code host (GitLab or GitHub) to review a merge request:
- * its details, its comment threads, and approvals. Language- and host-neutral.
+ * What diffmap needs from GitLab to review a merge request: the projects and
+ * merge requests a person can see, a merge request's details, its comment
+ * threads, and approvals. Language-neutral.
  */
 
 export interface Person {
@@ -19,11 +20,47 @@ export interface MergeRequestInfo {
   targetBranch: string;
   diffRefs: { baseSha: string; headSha: string; startSha: string };
   cloneUrl: string; // HTTP(S) git URL of the project
-  /** Git ref holding the review's head commit, e.g. refs/merge-requests/42/head or refs/pull/42/head. */
+  /** Git ref holding the review's head commit, e.g. refs/merge-requests/42/head. */
   fetchRef: string;
-  /** User name git sends with the token (GitLab: oauth2, GitHub: x-access-token). */
+  /** User name git sends with the token (oauth2 on GitLab). */
   gitUser: string;
+  /** Size of the project's git repository in bytes, when GitLab tells (null when it doesn't). */
+  repositoryBytes?: number | null;
 }
+
+/** A project in the list of projects a person can open. */
+export interface ProjectSummary {
+  path: string; // e.g. "team/api"
+  name: string; // e.g. "Team / API"
+  description: string;
+  webUrl: string;
+  lastActivityAt: string;
+  /** Size of the git repository in bytes; null when GitLab doesn't say (e.g. for guests). */
+  repositoryBytes: number | null;
+}
+
+/** A merge request in a project's list. */
+export interface MergeRequestSummary {
+  iid: number;
+  title: string;
+  state: string; // opened | merged | closed | locked
+  draft: boolean;
+  author: Person;
+  sourceBranch: string;
+  targetBranch: string;
+  updatedAt: string;
+  webUrl: string;
+  comments: number;
+}
+
+/** One page of a longer list. */
+export interface Page<T> {
+  items: T[];
+  page: number;
+  hasMore: boolean;
+}
+
+export type MergeRequestState = "opened" | "merged" | "closed" | "all";
 
 /**
  * Where a comment sits in the diff: on a line (one of the two lines may be null),
@@ -71,6 +108,29 @@ export class HostError extends Error {
   }
 }
 
+/** Raised for a project whose code is bigger than diffmap downloads. */
+export class RepoTooBigError extends Error {
+  /** `stopped`: found while downloading (the download was stopped), not from GitLab's numbers. */
+  constructor(readonly projectPath: string, readonly bytes: number, readonly maxBytes: number, stopped = false) {
+    super(
+      `${projectPath} is too big for diffmap: ${stopped ? "its download passed" : "its code is"} ${formatBytes(bytes)}, ` +
+        `and diffmap opens projects up to ${formatBytes(maxBytes)}.`,
+    );
+  }
+}
+
+/** "12.3 GB", "850 MB": sizes for people. */
+export function formatBytes(bytes: number): string {
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let n = bytes;
+  let i = 0;
+  while (n >= 1024 && i < units.length - 1) {
+    n /= 1024;
+    i++;
+  }
+  return `${i === 0 ? n : n >= 100 ? Math.round(n) : Number(n.toFixed(1))} ${units[i]}`;
+}
+
 /** Result of looking for an exact index (SCIP) made by CI for the MR's head commit. */
 export type IndexLookup =
   | { state: "found"; data: Uint8Array }
@@ -83,6 +143,14 @@ export interface MergeRequestHostPort {
   /** Optional: find the CI-built index for the MR's head commit. */
   findIndex?(mr: MergeRequestInfo): Promise<IndexLookup>;
   currentUser(): Promise<Person>;
+  /** Projects the user is a member of, most recently active first; `search` narrows them by name or path. */
+  listProjects(opts: { search?: string; page?: number; perPage?: number }): Promise<Page<ProjectSummary>>;
+  getProject(projectPath: string): Promise<ProjectSummary>;
+  /** A project's merge requests, most recently updated first. */
+  listMergeRequests(
+    projectPath: string,
+    opts: { state?: MergeRequestState; search?: string; page?: number; perPage?: number },
+  ): Promise<Page<MergeRequestSummary>>;
   getMergeRequest(projectPath: string, iid: number): Promise<MergeRequestInfo>;
   listDiscussions(projectPath: string, iid: number): Promise<ReviewDiscussion[]>;
   createDiscussion(mr: MergeRequestInfo, comment: NewComment): Promise<ReviewDiscussion>;

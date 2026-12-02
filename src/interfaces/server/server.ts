@@ -1,7 +1,9 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import {
   HostError,
+  RepoTooBigError,
   type LinePosition,
+  type MergeRequestState,
   type MergeRequestHostPort,
   type ReviewProgressPort,
 } from "../../application/ports/merge-request.port.js";
@@ -10,7 +12,7 @@ import type { SyntaxHighlighterPort } from "../../application/ports/syntax-highl
 import { pkcePair, type OAuthTokens } from "../../infrastructure/gitlab/gitlab-oauth.js";
 import { renderHtml } from "../html/render-html.js";
 import type { ServerConfig } from "./config.js";
-import { errorPage, homePage, loadingPage, signInPage } from "./pages.js";
+import { errorPage, loadingPage, mergeRequestsPage, projectsPage, signInPage } from "./pages.js";
 import { dashboardPage, type DashboardData } from "./dashboard-page.js";
 import type { RepoCacheUsage } from "../../infrastructure/git/git-repo-cache.js";
 import { SessionStore, type Session } from "./sessions.js";
@@ -25,9 +27,9 @@ export interface OAuthPort {
 
 export interface AppDeps {
   config: ServerConfig;
-  /** Sign-in through the host's OAuth application; absent in view mode (personal tokens instead). */
+  /** Sign-in through a GitLab OAuth application; absent in view mode (personal tokens instead). */
   oauth?: OAuthPort;
-  /** A code-host client acting with the given (refreshing) token. */
+  /** A GitLab client acting with the given (refreshing) token. */
   hostFor: (token: () => Promise<string>) => MergeRequestHostPort;
   review: ReviewMergeRequestUseCase;
   /** Where each user's "viewed" marks are kept. */
@@ -57,7 +59,7 @@ const encodePath = (p: string): string => p.split("/").map(encodeURIComponent).j
 /** Only same-site paths may be used as a place to return to after sign-in. */
 const safeReturn = (p: string | null): string => (p && p.startsWith("/") && !p.startsWith("//") ? p : "/");
 
-/** Find the project and number of a review in a pasted link or path (e.g. ".../-/merge_requests/42", ".../pull/42"). */
+/** Find the project and number of a merge request in a pasted link or path (e.g. ".../-/merge_requests/42"). */
 export function parseReviewLink(input: string, host: HostProfile): { projectPath: string; number: number } | null {
   let path = input.trim();
   try {
@@ -67,6 +69,36 @@ export function parseReviewLink(input: string, host: HostProfile): { projectPath
   }
   return host.parsePath(path.replace(/^\/?/, "/"));
 }
+
+/**
+ * Find the project in a pasted link to any of its pages on GitLab, e.g.
+ * "https://gitlab.company.com/team/api" or ".../team/api/-/tree/main". Only full
+ * links count, so plain words stay a search.
+ */
+export function parseProjectLink(input: string): string | null {
+  let url: URL;
+  try {
+    url = new URL(input.trim());
+  } catch {
+    return null;
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+  const path = url.pathname.split("/-/")[0].replace(/^\/+|\/+$/g, "").replace(/\.git$/, "");
+  if (!path.includes("/")) return null; // a project is always group/project
+  try {
+    return path.split("/").map(decodeURIComponent).join("/");
+  } catch {
+    return null;
+  }
+}
+
+/** A positive page number from the query (1 when missing or wrong). */
+const pageOf = (v: string | null): number => {
+  const n = Number(v);
+  return Number.isInteger(n) && n >= 1 && n <= 10_000 ? n : 1;
+};
+
+const STATES: MergeRequestState[] = ["opened", "merged", "closed", "all"];
 
 function cookies(req: IncomingMessage): Record<string, string> {
   const out: Record<string, string> = {};
@@ -278,7 +310,19 @@ export function createApp(deps: AppDeps): Server {
 
     // ── pages ──
     if (method === "GET" && path === "/") {
-      return send(res, 200, session ? homePage(session.user, host, "", isAdmin(session)) : signInPage(host, "/", viewOnly ? "view" : "full"));
+      if (!session) return send(res, 200, signInPage(host, "/", viewOnly ? "view" : "full"));
+      const q = (url.searchParams.get("q") ?? "").trim().slice(0, 200);
+      // One box for both: a pasted link opens it, anything else searches the projects.
+      const link = q ? parseReviewLink(q, host) : null;
+      if (link) return redirect(res, host.pathFor(link.projectPath, link.number));
+      const project = q ? parseProjectLink(q) : null;
+      if (project) return redirect(res, host.projectPathFor(project));
+      const projects = await deps.hostFor(tokenFor(session)).listProjects({ search: q, page: pageOf(url.searchParams.get("page")) });
+      return send(
+        res,
+        200,
+        projectsPage({ user: session.user, host, projects, search: q, maxRepoBytes: deps.review.sizeLimit, admin: isAdmin(session) }),
+      );
     }
     if (method === "GET" && (path === "/dashboard" || path === "/api/dashboard")) {
       const isApi = path === "/api/dashboard";
@@ -291,10 +335,9 @@ export function createApp(deps: AppDeps): Server {
       return isApi ? json(res, 200, data) : send(res, 200, dashboardPage(data, host.refPrefix));
     }
     if (method === "GET" && path === "/go") {
-      if (!session) return redirect(res, loginUrl(path + url.search));
-      const link = parseReviewLink(url.searchParams.get("url") ?? "", host);
-      if (!link) return send(res, 400, homePage(session.user, host, `That doesn't look like a ${host.reviewName} link.`, isAdmin(session)));
-      return redirect(res, host.pathFor(link.projectPath, link.number));
+      // Older links to the start page's form: the start page now takes links and searches alike.
+      const q = url.searchParams.get("url") ?? "";
+      return redirect(res, q ? `/?${new URLSearchParams({ q })}` : "/");
     }
 
     const api = path.match(MR_API);
@@ -335,6 +378,24 @@ export function createApp(deps: AppDeps): Server {
       return json(res, 201, await deps.review.comment(host, projectPath, iid, { body: text, position, code, general }));
     }
 
+    const listOf = method === "GET" && !path.startsWith("/api/") ? host.parseProjectPath(path) : null;
+    if (listOf) {
+      if (!session) return redirect(res, loginUrl(path + url.search));
+      const state = STATES.find((s) => s === url.searchParams.get("state")) ?? "opened";
+      const client = deps.hostFor(tokenFor(session));
+      const [project, mergeRequests] = await Promise.all([
+        client.getProject(listOf),
+        client.listMergeRequests(listOf, { state, page: pageOf(url.searchParams.get("page")) }),
+      ]);
+      // GitLab also finds a project by an old path or other letter case; show the real one.
+      if (project.path !== listOf) return redirect(res, host.projectPathFor(project.path) + url.search);
+      return send(
+        res,
+        200,
+        mergeRequestsPage({ user: session.user, host, project, state, mergeRequests, maxRepoBytes: deps.review.sizeLimit, admin: isAdmin(session) }),
+      );
+    }
+
     const page = method === "GET" && !path.startsWith("/api/") ? host.parsePath(path) : null;
     if (page) {
       if (!session) return redirect(res, loginUrl(path));
@@ -354,6 +415,7 @@ export function createApp(deps: AppDeps): Server {
           readOnly: viewOnly,
           hostName: host.name,
           refPrefix: host.refPrefix,
+          projectUrl: host.projectPathFor(review.mr.projectPath),
           mr: review.mr,
           discussions: review.discussions,
           approvals: review.approvals,
@@ -374,7 +436,12 @@ export function createApp(deps: AppDeps): Server {
       const isApi = (req.url ?? "").startsWith("/api/");
       let status = 500;
       let message = "Something went wrong. Check the service logs.";
-      if (err instanceof HttpError) {
+      let title = "Could not open the map";
+      if (err instanceof RepoTooBigError) {
+        status = 413;
+        message = err.message;
+        title = "Project too big";
+      } else if (err instanceof HttpError) {
         status = err.status;
         message = err.message;
       } else if (err instanceof HostError && err.userMessage) {
@@ -386,7 +453,7 @@ export function createApp(deps: AppDeps): Server {
           status === 401
             ? `Your ${host.name} sign-in is no longer valid.`
             : status === 404
-              ? `That ${host.reviewName} doesn't exist, or your ${host.name} account can't see it.`
+              ? `That project or ${host.reviewName} doesn't exist, or your ${host.name} account can't see it.`
               : `${host.name} returned an error.`;
       }
       if (status >= 500) {
@@ -396,7 +463,7 @@ export function createApp(deps: AppDeps): Server {
       if (res.headersSent) return res.end();
       if (isApi) return json(res, status, { error: message });
       if (status === 401) return redirect(res, `/auth/login?returnTo=${encodeURIComponent(safeReturn(req.url ?? "/"))}`);
-      send(res, status, errorPage(status === 404 ? "Not found" : "Could not open the map", message));
+      send(res, status, errorPage(status === 404 ? "Not found" : title, message));
     });
   });
 }

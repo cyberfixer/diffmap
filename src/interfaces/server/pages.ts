@@ -1,4 +1,11 @@
-import type { Person } from "../../application/ports/merge-request.port.js";
+import {
+  formatBytes,
+  type MergeRequestState,
+  type MergeRequestSummary,
+  type Page,
+  type Person,
+  type ProjectSummary,
+} from "../../application/ports/merge-request.port.js";
 import type { PreparingStatus } from "../../application/use-cases/review-merge-request.js";
 import { THEME_BOOT, THEME_BUTTON } from "../html/theme.js";
 import type { HostProfile } from "./host-profile.js";
@@ -11,7 +18,7 @@ const DARK = "--bg:#141413; --panel:#1B1B19; --side:#171715; --line:#2C2B28; --l
 const LOGO = `<svg aria-hidden="true" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="5" cy="6" r="2.5"></circle><circle cx="19" cy="6" r="2.5"></circle><circle cx="12" cy="18" r="2.5"></circle><path d="M7.5 6h9M6.5 8.2l4.2 7.6M17.5 8.2l-4.2 7.6"></path></svg>`;
 
 /** A small centred page in the same look as the report. */
-export function shell(title: string, body: string, maxWidth = 520): string {
+export function shell(title: string, body: string, maxWidth = 520, align: "center" | "top" = "center"): string {
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -30,7 +37,7 @@ export function shell(title: string, body: string, maxWidth = 520): string {
   :root[data-theme="light"] { color-scheme: light; }
   :root[data-theme="dark"] { color-scheme: dark; }
   * { box-sizing:border-box; }
-  body { margin:0; min-height:100vh; display:flex; align-items:center; justify-content:center; padding:24px 16px;
+  body { margin:0; min-height:100vh; display:flex; align-items:${align === "top" ? "flex-start" : "center"}; justify-content:center; padding:24px 16px;
          background:var(--bg); color:var(--fg); font:14px/1.5 'IBM Plex Sans', system-ui, sans-serif; }
   /* The same window look as the review page: a title bar on top of a plain panel. */
   main { width:100%; max-width:${maxWidth}px; background:var(--panel); border:1px solid var(--line-strong); border-radius:8px; overflow:hidden; }
@@ -60,6 +67,7 @@ export function shell(title: string, body: string, maxWidth = 520): string {
   code { font-family:'IBM Plex Mono', ui-monospace, monospace; font-size:12.5px; overflow-wrap:anywhere; }
   .err { color:var(--err); }
   a { color:var(--accent); }
+${align === "top" ? LIST_STYLE : ""}
 </style>
 </head>
 <body><main><div class="brand">${LOGO}<span>diffmap</span>${THEME_BUTTON}</div><div class="body">${body}</div></main></body>
@@ -94,19 +102,181 @@ export function signInPage(host: HostProfile, returnTo: string, mode: "full" | "
   );
 }
 
-export function homePage(user: Person, host: HostProfile, error = "", admin = false): string {
+/** The style of the list pages (projects, merge requests). */
+const LIST_STYLE = `
+  .sr { position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0 0 0 0); white-space:nowrap; }
+  .search { display:flex; gap:8px; margin:0 0 16px; }
+  .search .btn { margin-top:0; flex:none; }
+  .search input { font:14px 'IBM Plex Sans', system-ui, sans-serif; }
+  .crumbs { font-size:13px; color:var(--muted); margin:0 0 6px; overflow-wrap:anywhere; }
+  .crumbs a { text-decoration:none; }
+  .crumbs a:hover { text-decoration:underline; }
+  .list { list-style:none; margin:0; padding:0; border:1px solid var(--line); border-radius:6px; overflow:hidden; }
+  .list li + li { border-top:1px solid var(--line); }
+  .row { display:flex; align-items:center; gap:16px; padding:10px 14px; color:inherit; text-decoration:none; min-height:56px; }
+  a.row:hover { background:var(--hover); }
+  a.row:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
+  .row.off { color:var(--muted); }
+  .row .main { display:flex; flex-direction:column; gap:2px; min-width:0; flex:1; }
+  .row .name { font-weight:500; overflow-wrap:anywhere; }
+  .row .sub, .row .desc { font-size:12.5px; color:var(--muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .row .meta { flex:none; font-size:12.5px; color:var(--muted); text-align:right; display:flex; flex-direction:column; align-items:flex-end; gap:2px; }
+  .ref { color:var(--muted); font-weight:400; font-family:'IBM Plex Mono', ui-monospace, monospace; font-size:12.5px; }
+  .pill { display:inline-block; padding:0 6px; margin-left:6px; border:1px solid var(--line-strong); border-radius:999px;
+          font-size:11.5px; font-weight:500; color:var(--muted); vertical-align:1px; white-space:nowrap; }
+  .pill.big { border-color:var(--err); color:var(--err); margin-left:0; }
+  .notice { padding:10px 12px; border:1px solid var(--err); border-radius:6px; color:var(--err); }
+  .tabs { display:flex; gap:4px; margin:0 0 12px; border-bottom:1px solid var(--line); }
+  .tabs a { padding:6px 10px; margin-bottom:-1px; color:var(--muted); text-decoration:none; border-bottom:2px solid transparent; }
+  .tabs a:hover { color:var(--fg); }
+  .tabs a[aria-current="page"] { color:var(--fg); font-weight:500; border-bottom-color:var(--accent); }
+  .empty { padding:24px 14px; text-align:center; color:var(--muted); border:1px dashed var(--line-strong); border-radius:6px; margin:0; }
+  .pager { display:flex; justify-content:space-between; align-items:center; margin-top:12px; font-size:13px; color:var(--muted); }
+  .pager a { text-decoration:none; }
+  .pager a:hover { text-decoration:underline; }
+  @media (max-width:560px) {
+    .row { flex-direction:column; align-items:stretch; gap:4px; }
+    .row .meta { flex-direction:row; justify-content:flex-start; gap:8px; text-align:left; }
+    .search { flex-direction:column; }
+  }`;
+
+/** "5 min ago", "3 days ago": how long ago a time was. */
+export function ago(iso: string, now = Date.now()): string {
+  const t = Date.parse(iso);
+  if (Number.isNaN(t)) return "";
+  const s = Math.max(0, Math.round((now - t) / 1000));
+  const steps: [number, string][] = [[60, "s"], [60, "min"], [24, "h"], [30, "day"], [12, "month"], [Infinity, "year"]];
+  let n = s;
+  for (const [size, unit] of steps) {
+    if (n < size) {
+      if (unit === "s") return "just now";
+      const plural = n !== 1 && (unit === "day" || unit === "month" || unit === "year") ? "s" : "";
+      return `${n} ${unit}${plural} ago`;
+    }
+    n = Math.floor(n / size);
+  }
+  return "";
+}
+
+/** "Previous" and "Next" links under a list; `href(page)` builds the link of a page. */
+function pager(page: Page<unknown>, href: (page: number) => string): string {
+  if (page.page <= 1 && !page.hasMore) return "";
+  return `<nav class="pager" aria-label="Pages">
+  <span>${page.page > 1 ? `<a href="${esc(href(page.page - 1))}" rel="prev">← Previous</a>` : ""}</span>
+  <span>Page ${page.page}</span>
+  <span>${page.hasMore ? `<a href="${esc(href(page.page + 1))}" rel="next">Next →</a>` : ""}</span>
+</nav>`;
+}
+
+function footer(user: Person, admin: boolean, extra = ""): string {
+  return `<div class="foot"><span>Signed in as <b>${esc(user.name)}</b> (@${esc(user.username)})${extra}${admin ? ` · <a href="/dashboard">Dashboard</a>` : ""}</span>
+<form method="post" action="/auth/logout"><button type="submit">Sign out</button></form></div>`;
+}
+
+export interface ProjectsView {
+  user: Person;
+  host: HostProfile;
+  projects: Page<ProjectSummary>;
+  search: string;
+  /** The size limit in bytes, or null for none; bigger projects are shown but can't be opened. */
+  maxRepoBytes: number | null;
+  admin?: boolean;
+  error?: string;
+}
+
+/** The start page: the GitLab projects the person is a member of. */
+export function projectsPage(v: ProjectsView): string {
+  const { host } = v;
+  const tooBig = (p: ProjectSummary) => v.maxRepoBytes !== null && p.repositoryBytes !== null && p.repositoryBytes > v.maxRepoBytes;
+  const row = (p: ProjectSummary): string => {
+    const main = `<span class="main"><span class="name"><bdi>${esc(p.name)}</bdi></span><span class="sub mono">${esc(p.path)}</span>${
+      p.description ? `<span class="desc"><bdi>${esc(p.description)}</bdi></span>` : ""
+    }</span>`;
+    const size = p.repositoryBytes !== null ? formatBytes(p.repositoryBytes) : "";
+    if (tooBig(p)) {
+      const why = `Its code is ${size}; diffmap opens projects up to ${formatBytes(v.maxRepoBytes!)}.`;
+      return `<li class="row off" title="${esc(why)}">${main}<span class="meta"><span class="pill big">Too big · ${esc(size)}</span><span>${esc(ago(p.lastActivityAt))}</span></span></li>`;
+    }
+    return `<li><a class="row" href="${esc(host.projectPathFor(p.path))}">${main}<span class="meta">${size ? `<span>${esc(size)}</span>` : ""}<span>${esc(ago(p.lastActivityAt))}</span></span></a></li>`;
+  };
+  const list = v.projects.items.length
+    ? `<ul class="list">${v.projects.items.map(row).join("")}</ul>`
+    : `<p class="empty">${
+        v.search ? `No projects match “${esc(v.search)}”.` : `You are not a member of any project in ${host.name} yet.`
+      }</p>`;
+  const href = (page: number) => `/?${new URLSearchParams({ ...(v.search ? { q: v.search } : {}), page: String(page) })}`;
   return shell(
-    "diffmap",
-    `<h1>Open a ${host.reviewName}</h1>
-<p>Paste a ${host.reviewName} link from ${host.name}. Tip: you can also replace <code>${esc(host.url.replace(/^https?:\/\//, ""))}</code> with this site's address in any ${host.reviewName} URL.</p>
-<form method="get" action="/go">
-  <label for="u">${host.name} ${host.reviewName} link</label>
-  <input id="u" name="url" required placeholder="${esc(host.example)}" autofocus>
-  ${error ? `<p class="err" style="margin:10px 0 0">${esc(error)}</p>` : ""}
-  <button class="btn" type="submit">Open map</button>
+    "Projects · diffmap",
+    `<h1>Projects</h1>
+<p>Your projects in ${host.name} at <code>${esc(host.url.replace(/^https?:\/\//, ""))}</code>, most recently active first. Open one to see its ${host.reviewName}s.${
+      v.maxRepoBytes !== null ? ` Projects bigger than ${formatBytes(v.maxRepoBytes)} can't be opened.` : ""
+    }</p>
+<form method="get" action="/" class="search" role="search">
+  <label for="q" class="sr">Search projects, or paste a ${host.reviewName} link</label>
+  <input id="q" name="q" value="${esc(v.search)}" placeholder="Search, or paste a ${host.name} link" autocomplete="off" spellcheck="false">
+  <button class="btn" type="submit">Search</button>
 </form>
-<div class="foot"><span>Signed in as <b>${esc(user.name)}</b> (@${esc(user.username)})${admin ? ` · <a href="/dashboard">Dashboard</a>` : ""}</span>
-<form method="post" action="/auth/logout"><button type="submit">Sign out</button></form></div>`
+${v.error ? `<p class="err">${esc(v.error)}</p>` : ""}
+${list}
+${pager(v.projects, href)}
+${footer(v.user, v.admin ?? false)}`,
+    760,
+    "top",
+  );
+}
+
+export interface MergeRequestsView {
+  user: Person;
+  host: HostProfile;
+  project: ProjectSummary;
+  state: MergeRequestState;
+  mergeRequests: Page<MergeRequestSummary>;
+  maxRepoBytes: number | null;
+  admin?: boolean;
+}
+
+const STATES: [MergeRequestState, string][] = [["opened", "Open"], ["merged", "Merged"], ["closed", "Closed"], ["all", "All"]];
+
+/** A project's merge requests, each opening as a map. */
+export function mergeRequestsPage(v: MergeRequestsView): string {
+  const { host, project } = v;
+  const base = host.projectPathFor(project.path);
+  const tooBig = v.maxRepoBytes !== null && project.repositoryBytes !== null && project.repositoryBytes > v.maxRepoBytes;
+  const stateLabel = (s: string) => (s === "merged" ? "Merged" : s === "closed" ? "Closed" : s === "locked" ? "Locked" : "");
+  const row = (m: MergeRequestSummary): string => {
+    const pills = `${m.draft ? `<span class="pill">Draft</span>` : ""}${v.state === "all" && stateLabel(m.state) ? `<span class="pill">${stateLabel(m.state)}</span>` : ""}`;
+    const inner = `<span class="main"><span class="name"><span class="ref">${esc(host.refPrefix)}${m.iid}</span> <bdi>${esc(m.title)}</bdi>${pills}</span>
+<span class="sub">by ${esc(m.author.name)} · <span class="mono">${esc(m.sourceBranch)} → ${esc(m.targetBranch)}</span></span></span>
+<span class="meta"><span>${esc(ago(m.updatedAt))}</span>${m.comments ? `<span>${m.comments} comment${m.comments === 1 ? "" : "s"}</span>` : ""}</span>`;
+    // A project too big to download: the merge requests open in GitLab instead.
+    return tooBig
+      ? `<li><a class="row" href="${esc(m.webUrl)}" title="Opens in ${host.name}">${inner}</a></li>`
+      : `<li><a class="row" href="${esc(host.pathFor(project.path, m.iid))}">${inner}</a></li>`;
+  };
+  const label = STATES.find(([s]) => s === v.state)?.[1].toLowerCase() ?? "";
+  const list = v.mergeRequests.items.length
+    ? `<ul class="list">${v.mergeRequests.items.map(row).join("")}</ul>`
+    : `<p class="empty">No ${v.state === "all" ? "" : `${label} `}${host.reviewName}s.</p>`;
+  const tabs = STATES.map(
+    ([s, name]) => `<a href="${esc(s === "opened" ? base : `${base}?state=${s}`)}"${s === v.state ? ` aria-current="page"` : ""}>${name}</a>`,
+  ).join("");
+  const href = (page: number) => `${base}?${new URLSearchParams({ ...(v.state !== "opened" ? { state: v.state } : {}), page: String(page) })}`;
+  return shell(
+    `${project.name} · diffmap`,
+    `<nav class="crumbs" aria-label="Breadcrumb"><a href="/">Projects</a> / <span class="mono">${esc(project.path)}</span></nav>
+<h1><bdi>${esc(project.name)}</bdi></h1>
+${project.description ? `<p><bdi>${esc(project.description)}</bdi></p>` : ""}
+${
+  tooBig
+    ? `<p class="notice">This project's code is ${formatBytes(project.repositoryBytes!)}, and diffmap opens projects up to ${formatBytes(v.maxRepoBytes!)}, so its ${host.reviewName}s can't be shown as a map. They open in ${host.name}.</p>`
+    : ""
+}
+<nav class="tabs" aria-label="${host.reviewName}s by state">${tabs}</nav>
+${list}
+${pager(v.mergeRequests, href)}
+${footer(v.user, v.admin ?? false, ` · <a href="${esc(project.webUrl)}">Open in ${host.name}</a>`)}`,
+    760,
+    "top",
   );
 }
 

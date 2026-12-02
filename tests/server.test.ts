@@ -1,9 +1,9 @@
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import type { AddressInfo } from "node:net";
 import type { Server } from "node:http";
-import { createApp, parseReviewLink } from "../src/interfaces/server/server.js";
+import { createApp, parseProjectLink, parseReviewLink } from "../src/interfaces/server/server.js";
 import { configFromEnv } from "../src/interfaces/server/config.js";
-import { githubProfile, gitlabProfile } from "../src/interfaces/server/host-profile.js";
+import { gitlabProfile } from "../src/interfaces/server/host-profile.js";
 import { ReviewMergeRequestUseCase } from "../src/application/use-cases/review-merge-request.js";
 import { AnalyzeRangeUseCase } from "../src/application/use-cases/analyze-range.js";
 import { GitDiffReader } from "../src/infrastructure/git/git-diff-reader.js";
@@ -32,6 +32,12 @@ let mr: MergeRequestInfo;
 const posted: NewComment[] = [];
 let approved = false;
 const logs: string[] = [];
+const asked: { projects: unknown[]; mergeRequests: unknown[] } = { projects: [], mergeRequests: [] };
+const GB = 1024 ** 3;
+const project = (path: string, bytes: number | null) => ({
+  path, name: path.replace("/", " / "), description: `About ${path}`, webUrl: `https://gitlab.test/${path}`,
+  lastActivityAt: new Date(Date.now() - 3 * 86400_000).toISOString(), repositoryBytes: bytes,
+});
 
 beforeAll(async () => {
   repo = createFixtureRepo();
@@ -53,8 +59,30 @@ beforeAll(async () => {
   const host: MergeRequestHostPort = {
     currentUser: async () => ({ name: "Ali R", username: "ali" }),
     getMergeRequest: async (path) => {
+      if (path === "team/huge") return { ...mr, projectPath: "team/huge", repositoryBytes: 12 * GB };
       if (path !== "team/api") throw new HostError("nope", 404);
       return mr;
+    },
+    listProjects: async (opts) => {
+      asked.projects.push(opts);
+      return { items: [project("team/api", 2 * 1024 ** 2), project("team/huge", 12 * GB), project("team/guest", null)], page: opts.page ?? 1, hasMore: true };
+    },
+    getProject: async (path) => {
+      if (path === "Team/API") return project("team/api", 1);
+      if (path !== "team/api" && path !== "team/huge") throw new HostError("nope", 404);
+      return project(path, path === "team/huge" ? 12 * GB : 2 * 1024 ** 2);
+    },
+    listMergeRequests: async (path, opts) => {
+      asked.mergeRequests.push(opts);
+      return {
+        items: [{
+          iid: 42, title: "Trim emails on login", state: "opened", draft: true, author: { name: "Sara K", username: "sara" },
+          sourceBranch: "feature/creds", targetBranch: "main", updatedAt: new Date().toISOString(),
+          webUrl: `https://gitlab.test/${path}/-/merge_requests/42`, comments: 2,
+        }],
+        page: 1,
+        hasMore: false,
+      };
     },
     listDiscussions: async () => [
       {
@@ -86,8 +114,11 @@ beforeAll(async () => {
     },
     hostFor: () => host,
     viewed: new FileViewedStore(join(dataDir, "viewed.json")),
-    review: new ReviewMergeRequestUseCase({ prepare: async () => repo.dir }, (dir, b, h) =>
-      new AnalyzeRangeUseCase(new GitDiffReader(dir), new GitSourceReader(dir), [new TsMorphAdapter()], [new TsMorphCallGraph()]).execute(b, h),
+    review: new ReviewMergeRequestUseCase(
+      { prepare: async () => repo.dir },
+      (dir, b, h) =>
+        new AnalyzeRangeUseCase(new GitDiffReader(dir), new GitSourceReader(dir), [new TsMorphAdapter()], [new TsMorphCallGraph()]).execute(b, h),
+      { maxRepoBytes: 10 * GB },
     ),
     log: (m) => void logs.push(m),
   });
@@ -174,6 +205,8 @@ describe("diffmap service", () => {
     expect(r.status).toBe(200);
     expect(html).toContain("!42 · Trim emails on login");
     expect(html).toContain("Sara K · feature/creds → main · 1 commit");
+    // The project's name leads back to its list of merge requests.
+    expect(html).toContain('<a href="/team/api/-/merge_requests" title="All merge requests of team/api">team/api</a>');
     expect(html).toContain('<button class="cbtn fcomment" type="button" title="Comment on this file as a whole">Comment</button>');
     expect(html).toContain('id="approve"');
     expect(html).toContain("Click a line number to comment on that line");
@@ -237,14 +270,85 @@ describe("diffmap service", () => {
 
   it("turns a pasted GitLab link into the map URL", async () => {
     const cookie = await signIn();
-    const r = await get("/go?url=" + encodeURIComponent("https://gitlab.test/team/api/-/merge_requests/42/diffs#abc"), cookie);
+    const r = await get("/?q=" + encodeURIComponent("https://gitlab.test/team/api/-/merge_requests/42/diffs#abc"), cookie);
     expect(r.headers.get("location")).toBe("/team/api/-/merge_requests/42");
+    // A link to any other page of a project opens its list of merge requests.
+    const p = await get("/?q=" + encodeURIComponent("https://gitlab.test/team/api/-/tree/main"), cookie);
+    expect(p.headers.get("location")).toBe("/team/api/-/merge_requests");
+    // The old form address still works.
+    expect((await get("/go?url=abc", cookie)).headers.get("location")).toBe("/?q=abc");
     const gl = gitlabProfile("https://gitlab.test");
     expect(parseReviewLink("group/sub/proj/-/merge_requests/7", gl)).toEqual({ projectPath: "group/sub/proj", number: 7 });
     expect(parseReviewLink("https://gitlab.test/team/api", gl)).toBeNull();
-    const gh = githubProfile("https://github.com");
-    expect(parseReviewLink("https://github.com/acme/api/pull/42/files", gh)).toEqual({ projectPath: "acme/api", number: 42 });
-    expect(gh.pathFor("acme/api", 42)).toBe("/acme/api/pull/42");
+    expect(parseProjectLink("https://gitlab.test/group/sub/proj.git")).toBe("group/sub/proj");
+    expect(parseProjectLink("https://gitlab.test/group")).toBeNull();
+    expect(parseProjectLink("team/api")).toBeNull(); // plain words are a search
+    expect(gl.parseProjectPath("/group/sub/proj/-/merge_requests")).toBe("group/sub/proj");
+    expect(gl.parseProjectPath("/group/sub/proj/-/merge_requests/7")).toBeNull();
+  });
+
+  it("starts on the list of your projects, with search and pages", async () => {
+    const cookie = await signIn();
+    const r = await get("/", cookie);
+    const html = await r.text();
+    expect(r.status).toBe(200);
+    expect(html).toContain("<h1>Projects</h1>");
+    expect(html).toContain('href="/team/api/-/merge_requests"');
+    expect(html).toContain("2 MB");
+    expect(html).toContain("3 days ago");
+    // Too big: shown, but not a link, and says why.
+    expect(html).not.toContain('href="/team/huge/-/merge_requests"');
+    expect(html).toContain("Too big · 12 GB");
+    expect(html).toContain("diffmap opens projects up to 10 GB");
+    // Unknown size: can be opened.
+    expect(html).toContain('href="/team/guest/-/merge_requests"');
+    expect(html).toContain('href="/?page=2" rel="next"');
+
+    const s = await (await get("/?q=api&page=2", cookie)).text();
+    expect(asked.projects.at(-1)).toEqual({ search: "api", page: 2 });
+    expect(s).toContain('value="api"');
+    expect(s).toContain('href="/?q=api&amp;page=1" rel="prev"');
+  });
+
+  it("lists a project's merge requests, by state", async () => {
+    const cookie = await signIn();
+    const r = await get("/team/api/-/merge_requests", cookie);
+    const html = await r.text();
+    expect(r.status).toBe(200);
+    expect(html).toContain('<a href="/">Projects</a>');
+    expect(html).toContain('href="/team/api/-/merge_requests/42"');
+    expect(html).toContain("Trim emails on login");
+    expect(html).toContain('<span class="pill">Draft</span>');
+    expect(html).toContain("feature/creds → main");
+    expect(html).toContain("2 comments");
+    expect(html).toContain('<a href="/team/api/-/merge_requests" aria-current="page">Open</a>');
+    expect(asked.mergeRequests.at(-1)).toEqual({ state: "opened", page: 1 });
+
+    const merged = await (await get("/team/api/-/merge_requests?state=merged&page=3", cookie)).text();
+    expect(asked.mergeRequests.at(-1)).toEqual({ state: "merged", page: 3 });
+    expect(merged).toContain('aria-current="page">Merged</a>');
+    // Unknown states fall back to open ones; other spellings of the path go to the real one.
+    await get("/team/api/-/merge_requests?state=nope", cookie);
+    expect(asked.mergeRequests.at(-1)).toEqual({ state: "opened", page: 1 });
+    expect((await get("/Team/API/-/merge_requests?state=merged", cookie)).headers.get("location")).toBe("/team/api/-/merge_requests?state=merged");
+    expect((await get("/team/nope/-/merge_requests", cookie)).status).toBe(404);
+  });
+
+  it("refuses projects bigger than 10 GB", async () => {
+    const cookie = await signIn();
+    // Their list says so, and sends the merge requests to GitLab instead.
+    const list = await (await get("/team/huge/-/merge_requests", cookie)).text();
+    expect(list).toContain("This project's code is 12 GB, and diffmap opens projects up to 10 GB");
+    expect(list).toContain('href="https://gitlab.test/team/huge/-/merge_requests/42"');
+    expect(list).not.toContain('href="/team/huge/-/merge_requests/42"');
+    // Opening one anyway is refused before anything is downloaded.
+    const r = await get("/team/huge/-/merge_requests/42", cookie);
+    expect(r.status).toBe(413);
+    const html = await r.text();
+    expect(html).toContain("Project too big");
+    expect(html).toContain("team/huge is too big for diffmap: its code is 12 GB, and diffmap opens projects up to 10 GB.");
+    const api = await get("/api/team/huge/-/merge_requests/42/status", cookie);
+    expect(api.status).toBe(413);
   });
 
   it("remembers what each user marked as viewed", async () => {

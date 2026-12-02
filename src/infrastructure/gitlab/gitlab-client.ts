@@ -5,8 +5,12 @@ import {
   type IndexLookup,
   type MergeRequestHostPort,
   type MergeRequestInfo,
+  type MergeRequestState,
+  type MergeRequestSummary,
   type NewComment,
+  type Page,
   type Person,
+  type ProjectSummary,
   type ReviewDiscussion,
   type ReviewNote,
 } from "../../application/ports/merge-request.port.js";
@@ -26,8 +30,54 @@ interface GlNote {
   position?: { new_path?: string; old_path?: string; new_line?: number | null; old_line?: number | null } | null;
 }
 interface GlDiscussion { id: string; notes: GlNote[] }
+interface GlProject {
+  path_with_namespace: string;
+  name_with_namespace: string;
+  description: string | null;
+  web_url: string;
+  last_activity_at: string;
+  statistics?: { repository_size?: number };
+}
+interface GlMergeRequest {
+  iid: number;
+  title: string;
+  state: string;
+  draft?: boolean;
+  work_in_progress?: boolean; // GitLab before 14
+  author: GlUser;
+  source_branch: string;
+  target_branch: string;
+  updated_at: string;
+  web_url: string;
+  user_notes_count?: number;
+}
 
 const person = (u: GlUser): Person => ({ name: u.name, username: u.username });
+
+const repositoryBytes = (p: GlProject): number | null =>
+  typeof p.statistics?.repository_size === "number" ? p.statistics.repository_size : null;
+
+const toProject = (p: GlProject): ProjectSummary => ({
+  path: p.path_with_namespace,
+  name: p.name_with_namespace,
+  description: p.description ?? "",
+  webUrl: p.web_url,
+  lastActivityAt: p.last_activity_at,
+  repositoryBytes: repositoryBytes(p),
+});
+
+const toMergeRequestSummary = (m: GlMergeRequest): MergeRequestSummary => ({
+  iid: m.iid,
+  title: m.title,
+  state: m.state,
+  draft: Boolean(m.draft ?? m.work_in_progress),
+  author: person(m.author),
+  sourceBranch: m.source_branch,
+  targetBranch: m.target_branch,
+  updatedAt: m.updated_at,
+  webUrl: m.web_url,
+  comments: m.user_notes_count ?? 0,
+});
 
 function toDiscussion(d: GlDiscussion): ReviewDiscussion | null {
   const notes = d.notes.filter((n) => !n.system);
@@ -65,6 +115,16 @@ export class GitLabClient implements MergeRequestHostPort {
   }
 
   private async call<T>(method: string, path: string, body?: unknown): Promise<T> {
+    return (await this.request<T>(method, path, body)).data;
+  }
+
+  /** One page of a list; GitLab says in a header whether there is another. */
+  private async page<T, U>(path: string, page: number, map: (item: T) => U): Promise<Page<U>> {
+    const { data, headers } = await this.request<T[]>("GET", `${path}${path.includes("?") ? "&" : "?"}page=${page}`);
+    return { items: data.map(map), page, hasMore: Boolean(headers.get("x-next-page")) };
+  }
+
+  private async request<T>(method: string, path: string, body?: unknown): Promise<{ data: T; headers: Headers }> {
     const res = await this.fetchImpl(`${this.baseUrl.replace(/\/$/, "")}/api/v4${path}`, {
       method,
       headers: {
@@ -78,7 +138,7 @@ export class GitLabClient implements MergeRequestHostPort {
       const text = await res.text().catch(() => "");
       throw new HostError(`GitLab ${method} ${path} failed (${res.status}): ${text.slice(0, 300)}`, res.status);
     }
-    return (await res.json()) as T;
+    return { data: (await res.json()) as T, headers: res.headers };
   }
 
   /**
@@ -125,6 +185,44 @@ export class GitLabClient implements MergeRequestHostPort {
     return person(await this.call<GlUser>("GET", "/user"));
   }
 
+  async listProjects(opts: { search?: string; page?: number; perPage?: number } = {}): Promise<Page<ProjectSummary>> {
+    const q = new URLSearchParams({
+      membership: "true",
+      archived: "false",
+      statistics: "true",
+      order_by: "last_activity_at",
+      sort: "desc",
+      per_page: String(opts.perPage ?? 20),
+    });
+    if (opts.search) {
+      q.set("search", opts.search);
+      q.set("search_namespaces", "true"); // so "team/api" finds team's api
+    }
+    return this.page<GlProject, ProjectSummary>(`/projects?${q}`, opts.page ?? 1, toProject);
+  }
+
+  async getProject(projectPath: string): Promise<ProjectSummary> {
+    return toProject(await this.call<GlProject>("GET", `/projects/${encodeURIComponent(projectPath)}?statistics=true`));
+  }
+
+  async listMergeRequests(
+    projectPath: string,
+    opts: { state?: MergeRequestState; search?: string; page?: number; perPage?: number } = {},
+  ): Promise<Page<MergeRequestSummary>> {
+    const q = new URLSearchParams({
+      state: opts.state ?? "opened",
+      order_by: "updated_at",
+      sort: "desc",
+      per_page: String(opts.perPage ?? 20),
+    });
+    if (opts.search) q.set("search", opts.search);
+    return this.page<GlMergeRequest, MergeRequestSummary>(
+      `/projects/${encodeURIComponent(projectPath)}/merge_requests?${q}`,
+      opts.page ?? 1,
+      toMergeRequestSummary,
+    );
+  }
+
   async getMergeRequest(projectPath: string, iid: number): Promise<MergeRequestInfo> {
     const mr = await this.call<{
       iid: number;
@@ -138,10 +236,7 @@ export class GitLabClient implements MergeRequestHostPort {
       diff_refs: { base_sha: string; head_sha: string; start_sha: string } | null;
     }>("GET", this.mrPath(projectPath, iid));
     if (!mr.diff_refs) throw new HostError("This merge request has no diff yet.", 409);
-    const project = await this.call<{ path_with_namespace: string }>(
-      "GET",
-      `/projects/${mr.project_id}`,
-    );
+    const project = await this.call<GlProject>("GET", `/projects/${mr.project_id}?statistics=true`);
     return {
       projectPath: project.path_with_namespace,
       iid: mr.iid,
@@ -157,6 +252,7 @@ export class GitLabClient implements MergeRequestHostPort {
       cloneUrl: `${this.baseUrl.replace(/\/$/, "")}/${project.path_with_namespace}.git`,
       fetchRef: `refs/merge-requests/${mr.iid}/head`,
       gitUser: "oauth2",
+      repositoryBytes: repositoryBytes(project),
     };
   }
 

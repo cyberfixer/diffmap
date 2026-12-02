@@ -2,15 +2,20 @@ import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { lstat, readdir, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
-import type { MergeRequestInfo, Progress, RepoCachePort } from "../../application/ports/merge-request.port.js";
+import { RepoTooBigError, type MergeRequestInfo, type Progress, type RepoCachePort } from "../../application/ports/merge-request.port.js";
 
 export interface RepoCacheLimits {
   /** Total size of all project copies; above it the least recently used projects are removed. */
   maxBytes: number;
   /** A project used this recently is never removed, even over the limit (default 1 hour). */
   keepRecentMs?: number;
-  /** Review refs (merge or pull requests) whose newest commit is older than this are dropped (default 30 days). */
+  /** Merge request refs whose newest commit is older than this are dropped (default 30 days). */
   reviewRefMaxAgeMs?: number;
+  /**
+   * A download that grows past this is stopped and removed (default: no limit).
+   * A safety net for projects whose size GitLab does not report.
+   */
+  maxRepoBytes?: number;
 }
 
 /** The room the code cache takes, for the dashboard. */
@@ -32,8 +37,7 @@ const TRIM_EVERY_MS = 10 * 60_000;
 
 /**
  * One bare git repository per project under `root`. Each review fetches only what
- * it is missing (the target branch and the host's review ref, e.g.
- * refs/merge-requests/<iid>/head on GitLab or refs/pull/<n>/head on GitHub),
+ * it is missing (the target branch and refs/merge-requests/<iid>/head),
  * authenticated with the signed-in user's token, which is never stored on disk.
  *
  * The cache stays under `limits.maxBytes`: after a review, projects that have
@@ -47,6 +51,7 @@ export class GitRepoCache implements RepoCachePort {
   private lastTrim = 0;
   private readonly keepRecentMs: number;
   private readonly reviewRefMaxAgeMs: number;
+  private readonly maxRepoBytes: number;
 
   constructor(
     private readonly root: string,
@@ -54,6 +59,7 @@ export class GitRepoCache implements RepoCachePort {
   ) {
     this.keepRecentMs = limits.keepRecentMs ?? HOUR;
     this.reviewRefMaxAgeMs = limits.reviewRefMaxAgeMs ?? 30 * DAY;
+    this.maxRepoBytes = limits.maxRepoBytes ?? Infinity;
   }
 
   async prepare(mr: MergeRequestInfo, token: string, onProgress: (p: Progress) => void = () => {}): Promise<string> {
@@ -87,20 +93,37 @@ export class GitRepoCache implements RepoCachePort {
 
     const auth = ["-c", `http.extraHeader=Authorization: Basic ${Buffer.from(`${mr.gitUser}:${token}`).toString("base64")}`];
     onProgress({ step, percent: null, detail: "Connecting to the code host" });
+    // Stop a download that grows past the size limit.
+    const stop = new AbortController();
+    let received = 0;
     const report = (line: string) => {
       const p = parseGitProgress(line);
       if (p) onProgress({ step, ...p });
+      received = Math.max(received, receivedBytes(line) ?? 0);
+      if (received > this.maxRepoBytes && !stop.signal.aborted) stop.abort();
     };
-    await git(
-      [
-        ...auth,
-        "fetch", "--progress", "--no-tags", mr.cloneUrl,
-        `+refs/heads/${mr.targetBranch}:refs/heads/${mr.targetBranch}`,
-        `+${mr.fetchRef}:${mr.fetchRef}`,
-      ],
-      gitDir,
-      report,
-    );
+    try {
+      await git(
+        [
+          ...auth,
+          "fetch", "--progress", "--no-tags", mr.cloneUrl,
+          `+refs/heads/${mr.targetBranch}:refs/heads/${mr.targetBranch}`,
+          `+${mr.fetchRef}:${mr.fetchRef}`,
+        ],
+        gitDir,
+        report,
+        undefined,
+        stop.signal,
+      );
+    } catch (err) {
+      if (!stop.signal.aborted) throw err;
+    }
+    // Stopped, or it finished before it could be: either way it is too big.
+    if (received > this.maxRepoBytes) {
+      // Free the room the download took.
+      if (firstTime) await rm(gitDir, { recursive: true, force: true, maxRetries: 3 });
+      throw new RepoTooBigError(mr.projectPath, received, this.maxRepoBytes, true);
+    }
     // The base may be gone from the branch (force-push); ask for the commits directly.
     if (missing().length) await git([...auth, "fetch", "-q", "--no-tags", mr.cloneUrl, ...missing()], gitDir).catch(() => {});
     if (missing().length) throw new Error(`Could not fetch commits ${missing().join(", ")} for ${mr.projectPath}.`);
@@ -117,7 +140,7 @@ export class GitRepoCache implements RepoCachePort {
     const last = await stat(mark).then((s) => s.mtimeMs, () => 0);
     if (now - last < DAY) return 0;
     writeFileSync(mark, "");
-    const lines = (await gitOut(["for-each-ref", "--format=%(committerdate:unix) %(refname)", "refs/merge-requests", "refs/pull"], gitDir))
+    const lines = (await gitOut(["for-each-ref", "--format=%(committerdate:unix) %(refname)", "refs/merge-requests"], gitDir))
       .split("\n")
       .filter(Boolean);
     const old = lines
@@ -250,37 +273,54 @@ export function parseGitProgress(line: string): { percent: number; detail: strin
   };
 }
 
-function git(args: string[], cwd: string, onLine?: (line: string) => void, input?: string): Promise<void> {
-  return run(args, cwd, onLine, input).then(() => {});
+/** Bytes received so far, from a line like "Receiving objects:  45% (450/1000), 12.30 MiB | 3.10 MiB/s". */
+export function receivedBytes(line: string): number | null {
+  const m = line.match(/Receiving objects:\s+\d+%[^,]*,\s*([\d.]+) (bytes|[KMG]iB)/);
+  if (!m) return null;
+  const unit = { bytes: 1, KiB: 1024, MiB: 1024 ** 2, GiB: 1024 ** 3 }[m[2]] ?? 1;
+  return Math.round(Number(m[1]) * unit);
+}
+
+function git(args: string[], cwd: string, onLine?: (line: string) => void, input?: string, signal?: AbortSignal): Promise<void> {
+  return run(args, cwd, onLine, input, signal).then(() => {});
 }
 
 function gitOut(args: string[], cwd: string): Promise<string> {
   return run(args, cwd);
 }
 
-function run(args: string[], cwd: string, onLine?: (line: string) => void, input?: string): Promise<string> {
+function run(args: string[], cwd: string, onLine?: (line: string) => void, input?: string, signal?: AbortSignal): Promise<string> {
   return new Promise((resolve, reject) => {
     // Only open stdin when there is something to send.
     const p = spawn("git", args, {
       cwd,
+      signal,
       env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
       stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
     });
     let out = "";
     let err = "";
+    // A line can arrive in two pieces; keep the unfinished end until the rest comes.
+    let partial = "";
     p.stdout!.on("data", (d) => (out += String(d)));
     p.stderr!.on("data", (d) => {
       const text = String(d);
       err = (err + text).slice(-4000);
-      if (onLine) for (const line of text.split(/[\r\n]+/)) if (line) onLine(line);
+      if (!onLine) return;
+      const lines = (partial + text).split(/[\r\n]+/);
+      partial = lines.pop() ?? "";
+      for (const line of lines) if (line) onLine(line);
     });
-    p.on("error", reject);
-    p.on("close", (code) =>
-      code === 0
-        ? resolve(out)
-        : // Never echo the auth header back.
-          reject(new Error(`git ${args.find((a) => !a.startsWith("http.extraHeader") && a !== "-c")} failed: ${err.trim().slice(0, 300)}`)),
-    );
+    // When stopped, wait for git to exit (and clean up after itself) before answering.
+    p.on("error", (e) => {
+      if (!signal?.aborted) reject(e);
+    });
+    p.on("close", (code) => {
+      if (onLine && partial) onLine(partial);
+      if (code === 0) return resolve(out);
+      // Never echo the auth header back.
+      reject(new Error(`git ${args.find((a) => !a.startsWith("http.extraHeader") && a !== "-c")} failed: ${err.trim().slice(0, 300)}`));
+    });
     if (p.stdin) {
       // If git exits before reading its input, the write fails with EPIPE. Without
       // this handler that error takes down the whole server; the exit code already

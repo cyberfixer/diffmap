@@ -9,10 +9,9 @@ There are two ways to use it:
 
 1. **[Command line](#1-command-line)**: make a review page for any two branches or
    commits in a repo on your machine. The quickest way to try it.
-2. **[Service for GitLab and GitHub (Docker)](#2-service-for-gitlab-and-github-docker)**:
-   open any merge request or pull request as a map, comment on lines, approve,
-   and track what you have viewed. Works with self-hosted GitLab, gitlab.com,
-   github.com and GitHub Enterprise.
+2. **[Service for GitLab (Docker)](#2-service-for-gitlab-docker)**:
+   pick a project, pick a merge request, and see it as a map; comment on lines, approve,
+   and track what you have viewed. Works with self-hosted GitLab and gitlab.com.
 
 ## Languages
 
@@ -115,30 +114,26 @@ diffmap <base>[..<head>] [--format json|html] [--depth N] [--scip FILE]... [--no
 Run the script directly: `node /path/to/diffmap/bin/diffmap.js main --format html > report.html`
 </details>
 
-## 2. Service for GitLab and GitHub (Docker)
+## 2. Service for GitLab (Docker)
 
-People open a merge request (GitLab) or pull request (GitHub) and see it as a
-map. They only ever see projects they can already see on that host.
-
-One diffmap serves **one code host**: GitLab or GitHub, set by `CODE_HOST`.
-To serve both, run two copies of the same image ([below](#both-gitlab-and-github)).
+People sign in, pick one of their GitLab projects, pick a merge request, and see
+it as a map. They only ever see projects they can already see in GitLab.
+Projects whose code is bigger than 10 GB are refused ([`MAX_REPO_GB`](#step-2-run-it)).
 
 It runs in one of two modes:
 
 | Mode | Setup | People sign in with | Comment & approve |
 |---|---|---|---|
-| **Full** | an OAuth application on the host (ID + secret), [step 1](#step-1-optional-create-an-oauth-application) | "Sign in with GitLab / GitHub" | ✅ goes straight to the host |
+| **Full** | a GitLab OAuth application (ID + secret), [step 1](#step-1-optional-create-an-oauth-application) | "Sign in with GitLab" | ✅ goes straight to GitLab |
 | **View-only** | nothing; leave the client ID and secret empty | their own access token | ❌ (existing comments are shown) |
 
 View-only mode is the quickest start: skip step 1. The sign-in page links to
-the host's token page; each person creates a token and pastes it. The token
+GitLab's token page; each person creates a token and pastes it. The token
 stays in diffmap's memory only and is forgotten on sign-out.
 
 ### Step 1 (optional): create an OAuth application
 
 *Full mode only. For view-only mode skip this step.*
-
-**GitLab**
 
 | GitLab | Where |
 |---|---|
@@ -148,44 +143,20 @@ stays in diffmap's memory only and is forgotten on sign-out.
 - **Redirect URI:** `<PUBLIC_URL>/auth/callback`, e.g. `http://localhost:8080/auth/callback`
 - **Confidential:** yes · **Scopes:** `api`
 
-**GitHub**
-
-| GitHub | Where |
-|---|---|
-| For your organization | **Organization settings → Developer settings → OAuth Apps → New OAuth App** |
-| Just for you | **Settings → Developer settings → OAuth Apps → New OAuth App** (https://github.com/settings/developers) |
-
-- **Homepage URL:** your `PUBLIC_URL`, e.g. `http://localhost:8080`
-- **Authorization callback URL:** `<PUBLIC_URL>/auth/callback`, e.g. `http://localhost:8080/auth/callback`
-- After creating it, click **Generate a new client secret**.
-
-Copy the **ID** and **secret** of either one.
+Copy the application **ID** and **secret**.
 
 ### Step 2: run it
 
 In the `diffmap` folder (clone it as in [Install](#install-once) if you haven't):
 
 ```bash
-cp .env.example .env     # set CODE_HOST (gitlab or github), PUBLIC_URL, GITLAB_URL for GitLab,
-                         # and the client ID/secret for full mode
+cp .env.example .env     # set GITLAB_URL, PUBLIC_URL, and the client ID/secret for full mode
 docker compose up -d --build
 ```
 
 `.env` holds your secrets, so it is in `.gitignore` and never committed.
 Check: `curl http://localhost:8080/healthz` prints `ok`.
-The log says which host and mode it runs: `docker compose logs`.
-
-#### Both GitLab and GitHub
-
-Run a second copy with its own settings file, port and project name
-(`-p` also gives it its own data volume):
-
-```bash
-cp .env.example .env.github     # CODE_HOST=github, PUBLIC_URL=http://localhost:8081, ...
-DIFFMAP_ENV=.env.github DIFFMAP_PORT=8081 docker compose -p diffmap-github up -d
-```
-
-Stop it with `docker compose -p diffmap-github down`.
+The log says which GitLab and mode it runs: `docker compose logs`.
 
 <details>
 <summary>Plain Docker instead of compose</summary>
@@ -194,36 +165,43 @@ Stop it with `docker compose -p diffmap-github down`.
 docker build -t diffmap .
 docker run -d --name diffmap -p 8080:8080 -v diffmap-data:/data --env-file .env diffmap
 ```
-For a second host, run it again with another name, port, volume and settings file.
 </details>
 
 | Setting | Meaning |
 |---|---|
-| `CODE_HOST` | `gitlab` (default) or `github` |
 | `GITLAB_URL` | Your GitLab, e.g. `https://gitlab.company.com` or `https://gitlab.com` |
-| `GITHUB_URL` | `https://github.com` (default) or your GitHub Enterprise address |
-| `GITLAB_CLIENT_ID`, `GITLAB_CLIENT_SECRET` / `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET` | From step 1; leave both empty for view-only mode |
+| `GITLAB_CLIENT_ID`, `GITLAB_CLIENT_SECRET` | From step 1; leave both empty for view-only mode |
 | `PUBLIC_URL` | Address people use to open this diffmap (must match the callback URL) |
 | `PORT` | Port inside the container (default `8080`) |
 | `DATA_DIR` | Where diffmap keeps its files (default `/data`; keep it on a volume) |
 | `CACHE_DIR` | Where project code is kept (default `$DATA_DIR/repos`) |
 | `CACHE_MAX_GB` | Disk limit for project code (default `15`, `0` = no limit). Above it, projects not opened for the longest time are removed; they download again when next opened |
+| `MAX_REPO_GB` | Biggest project diffmap opens (default `10`, `0` = no limit). Bigger projects are marked **Too big** in the list and never downloaded. The size is GitLab's own (the repository size it shows to Reporters and up); where GitLab doesn't say, a download that grows past the limit is stopped and removed |
 | `ADMIN_USERS` | Usernames (comma-separated) who may open the [dashboard](#dashboard) at `/dashboard`. Empty by default: nobody can |
 | `ANALYSIS_WORKERS` | Reviews analysed at the same time (default `2`; about one per CPU core is fine if memory allows) |
 | `ANALYSIS_MEMORY_MB` | Memory limit of each analysis (default `2048`). The container needs at most about `ANALYSIS_WORKERS` × this + 200 MB |
-| `INDEX_JOB`, `INDEX_ARTIFACT` | CI job (GitLab) or Actions artifact (GitHub) with the exact index (default `diffmap-index`, `index.scip`) |
-| `NODE_EXTRA_CA_CERTS`, `GIT_SSL_CAINFO` | Path to your CA file if the host uses an internal certificate |
+| `INDEX_JOB`, `INDEX_ARTIFACT` | CI job with the exact index (default `diffmap-index`, `index.scip`) |
+| `NODE_EXTRA_CA_CERTS`, `GIT_SSL_CAINFO` | Path to your CA file if GitLab uses an internal certificate |
 
-### Step 3: open a merge or pull request
+### Step 3: open a merge request
 
-Take its URL and change only the host to your diffmap:
+Open diffmap and sign in. The start page lists **your projects** (those you are a
+member of), most recently active first, with the size of each one's code. Type in
+the box to search them. Click a project to see its **merge requests** (Open,
+Merged, Closed or All, most recently updated first), and click one to open it as a
+map. On the map, the project's name above the title leads back to that list.
 
-| On the host | On diffmap |
+Projects bigger than `MAX_REPO_GB` (10 GB by default) are marked **Too big** and
+can't be opened; their merge requests link to GitLab instead.
+
+Links work too. Paste a GitLab link into the box on the start page (a merge
+request opens as a map, any other page of a project opens its list), or change
+only the host of a merge request's URL to your diffmap:
+
+| On GitLab | On diffmap |
 |---|---|
 | `https://gitlab.company.com/team/api/-/merge_requests/42` | `http://localhost:8080/team/api/-/merge_requests/42` |
-| `https://github.com/acme/api/pull/42` | `http://localhost:8080/acme/api/pull/42` |
-
-Or open diffmap's start page and paste the link.
+| `https://gitlab.company.com/team/api/-/merge_requests` | `http://localhost:8080/team/api/-/merge_requests` |
 
 The first time, you sign in. If the review isn't ready yet, a progress screen
 shows the steps (download the code, analyse the changes) with git's real
@@ -233,18 +211,16 @@ In full mode you can also:
 
 - **Comment:** point at a line; a blue **+** appears next to its line number.
   Click the + or the number, type, and press **Comment** (Ctrl+Enter). The
-  status bar and the **Comments** tab say this too. The comment appears on the host as a normal
+  status bar and the **Comments** tab say this too. The comment appears in GitLab as a normal
   line comment. A line in a file that isn't part of the review (a caller
   somewhere else) is posted as a general comment that quotes the line, because
-  the host can't attach a comment there.
+  GitLab can't attach a comment there.
 - **Comment on a file:** click **Comment** next to the file's name to comment on
-  the file as a whole. It shows under the name, above the code, and on the host
-  as a file comment (GitHub, and GitLab 16.4 or newer; an older GitLab gets a
+  the file as a whole. It shows under the name, above the code, and in GitLab
+  as a file comment (GitLab 16.4 or newer; an older GitLab gets a
   general comment that names the file).
 - **Reply:** existing comments show under their lines; click **Reply**.
-- **Approve:** works like the host's button. On GitHub this submits an
-  "Approve" review; GitHub has no "unapprove", so **Revoke approval** dismisses
-  the review, which GitHub only allows for people with write access.
+- **Approve:** works like GitLab's button; **Revoke approval** takes it back.
 
 In both modes, the **Viewed** tick on each file tracks your progress. It is
 saved on the server for your user, so it stays after closing the browser. If a
@@ -346,12 +322,9 @@ the left list or of the bottom panel to resize it.
 For exact calls outside TypeScript, let CI build an index with the language's own
 compiler:
 
-- **GitLab:** copy the jobs you need from
-  [`ci/diffmap-index.gitlab-ci.yml`](ci/diffmap-index.gitlab-ci.yml) into your project's
-  `.gitlab-ci.yml`. The job must be called `diffmap-index` and save `index.scip`.
-- **GitHub:** copy [`ci/diffmap-index.github-workflow.yml`](ci/diffmap-index.github-workflow.yml)
-  to `.github/workflows/` in your repository. It uploads an artifact called
-  `diffmap-index` holding `index.scip`.
+copy the jobs you need from
+[`ci/diffmap-index.gitlab-ci.yml`](ci/diffmap-index.gitlab-ci.yml) into your project's
+`.gitlab-ci.yml`. The job must be called `diffmap-index` and save `index.scip`.
 
 | Language | Indexer | Notes |
 |---|---|---|
@@ -361,8 +334,8 @@ compiler:
 | Rust | [rust-analyzer](https://rust-analyzer.github.io/) (`rust-analyzer scip .`) | part of the Rust toolchain (`rustup component add rust-analyzer`); reads the Cargo workspace, no full build. Trait implementations come from name matching, since this index does not list them |
 | Swift | none available yet | stays on name matching |
 
-- **Service:** diffmap finds the `diffmap-index` job (GitLab) or artifact (GitHub)
-  for the review's head commit by itself. If the job is still running, the map opens with name matching (the
+- **Service:** diffmap finds the `diffmap-index` job
+  for the merge request's head commit by itself. If the job is still running, the map opens with name matching (the
   header says *exact index still building*) and switches to exact calls on a later visit.
 - **CLI:** `--scip index.scip`. Several index files can be passed, or joined with
   `cat a.scip b.scip > index.scip`.

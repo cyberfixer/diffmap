@@ -4,10 +4,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { GitLabClient } from "../src/infrastructure/gitlab/gitlab-client.js";
 import { GitLabOAuth, pkcePair } from "../src/infrastructure/gitlab/gitlab-oauth.js";
-import { GitRepoCache, parseGitProgress } from "../src/infrastructure/git/git-repo-cache.js";
+import { GitRepoCache, parseGitProgress, receivedBytes } from "../src/infrastructure/git/git-repo-cache.js";
 import { ReviewMergeRequestUseCase, quoteLine } from "../src/application/use-cases/review-merge-request.js";
 import {
   PositionRejectedError,
+  RepoTooBigError,
+  formatBytes,
   type MergeRequestHostPort,
   type MergeRequestInfo,
 } from "../src/application/ports/merge-request.port.js";
@@ -16,7 +18,7 @@ import { createFixtureRepo, type FixtureRepo } from "./fixtures/repo.js";
 interface Call { method: string; url: string; headers: Record<string, string>; body: string | null }
 
 /** A fetch that records requests and answers from a route table. */
-function fakeFetch(routes: Record<string, (body: unknown) => [number, unknown]>) {
+function fakeFetch(routes: Record<string, (body: unknown) => [number, unknown] | [number, unknown, Record<string, string>]>) {
   const calls: Call[] = [];
   const impl = (async (input: string | URL, init: RequestInit = {}) => {
     const url = String(input);
@@ -25,9 +27,9 @@ function fakeFetch(routes: Record<string, (body: unknown) => [number, unknown]>)
     calls.push({ method, url, headers: init.headers as Record<string, string>, body });
     const path = url.replace(/^https:\/\/gitlab\.test/, "");
     const route = routes[`${method} ${path}`];
-    const [status, data] = route ? route(body && body.startsWith("{") ? JSON.parse(body) : body) : [404, { message: "404" }];
+    const [status, data, extra] = route ? route(body && body.startsWith("{") ? JSON.parse(body) : body) : [404, { message: "404" }];
     if (data instanceof Uint8Array) return new Response(data, { status });
-    return new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json" } });
+    return new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json", ...(extra ?? {}) } });
   }) as typeof fetch;
   return { impl, calls };
 }
@@ -43,12 +45,20 @@ const MR_JSON = {
   project_id: 7,
   diff_refs: { base_sha: "b".repeat(40), head_sha: "h".repeat(40), start_sha: "s".repeat(40) },
 };
-const PROJECT_JSON = { http_url_to_repo: "https://gitlab.test/team/api.git", path_with_namespace: "team/api" };
+const PROJECT_JSON = {
+  http_url_to_repo: "https://gitlab.test/team/api.git",
+  path_with_namespace: "team/api",
+  name_with_namespace: "Team / API",
+  description: "The API",
+  web_url: "https://gitlab.test/team/api",
+  last_activity_at: "2026-11-30T10:00:00Z",
+  statistics: { repository_size: 5 * 1024 ** 2 },
+};
 const MR_PATH = "/api/v4/projects/team%2Fapi/merge_requests/42";
 
 const mrRoutes = {
   [`GET ${MR_PATH}`]: () => [200, MR_JSON] as [number, unknown],
-  "GET /api/v4/projects/7": () => [200, PROJECT_JSON] as [number, unknown],
+  "GET /api/v4/projects/7?statistics=true": () => [200, PROJECT_JSON] as [number, unknown],
 };
 
 describe("GitLabClient", () => {
@@ -158,6 +168,49 @@ describe("GitLabClient", () => {
   });
 });
 
+describe("GitLabClient lists", () => {
+  it("lists the projects the user is a member of, newest activity first, with their size", async () => {
+    const f = fakeFetch({
+      "GET /api/v4/projects?membership=true&archived=false&statistics=true&order_by=last_activity_at&sort=desc&per_page=20&search=api&search_namespaces=true&page=2":
+        () => [200, [PROJECT_JSON, { ...PROJECT_JSON, path_with_namespace: "team/web", statistics: undefined, description: null }], { "x-next-page": "3" }],
+    });
+    const page = await new GitLabClient("https://gitlab.test", async () => "tok", f.impl).listProjects({ search: "api", page: 2 });
+    expect(page.page).toBe(2);
+    expect(page.hasMore).toBe(true);
+    expect(page.items[0]).toEqual({
+      path: "team/api", name: "Team / API", description: "The API", webUrl: "https://gitlab.test/team/api",
+      lastActivityAt: "2026-11-30T10:00:00Z", repositoryBytes: 5 * 1024 ** 2,
+    });
+    // Guests get no statistics: the size is unknown, not zero.
+    expect(page.items[1]).toMatchObject({ path: "team/web", description: "", repositoryBytes: null });
+  });
+
+  it("lists a project's merge requests by state; no next page means the last one", async () => {
+    const f = fakeFetch({
+      "GET /api/v4/projects/team%2Fapi/merge_requests?state=merged&order_by=updated_at&sort=desc&per_page=20&page=1": () => [
+        200,
+        [{ ...MR_JSON, state: "merged", draft: true, updated_at: "2026-12-01T09:00:00Z", user_notes_count: 3 }],
+        { "x-next-page": "" },
+      ],
+    });
+    const page = await new GitLabClient("https://gitlab.test", async () => "tok", f.impl).listMergeRequests("team/api", { state: "merged" });
+    expect(page.hasMore).toBe(false);
+    expect(page.items).toEqual([
+      {
+        iid: 42, title: "Shorter token lifetime", state: "merged", draft: true, author: { name: "Sara K", username: "sara" },
+        sourceBranch: "feature/tokens", targetBranch: "main", updatedAt: "2026-12-01T09:00:00Z",
+        webUrl: "https://gitlab.test/team/api/-/merge_requests/42", comments: 3,
+      },
+    ]);
+  });
+
+  it("gives a merge request the size of its project's code", async () => {
+    const f = fakeFetch(mrRoutes);
+    const mr = await new GitLabClient("https://gitlab.test", async () => "tok", f.impl).getMergeRequest("team/api", 42);
+    expect(mr.repositoryBytes).toBe(5 * 1024 ** 2);
+  });
+});
+
 describe("finding the exact index from CI", () => {
   const head = "h".repeat(40);
   const P = "/api/v4/projects/team%2Fapi";
@@ -257,6 +310,26 @@ describe("GitRepoCache", () => {
     expect(await cache.prepare(mr, "tok")).toBe(dir);
   });
 
+  it("stops a download that grows past the size limit and removes what it got", async () => {
+    remote = createFixtureRepo();
+    // Over 100 objects, so git reports what it received (it does for every big download).
+    for (let i = 0; i < 120; i++) remote.write(`f${i}.txt`, Array.from({ length: 50 }, () => Math.random().toString(36)).join(""));
+    remote.commit("base");
+    const base = remote.git("rev-parse", "HEAD");
+    remote.git("update-ref", "refs/merge-requests/6/head", base);
+
+    cacheDir = mkdtempSync(join(tmpdir(), "diffmap-cache-"));
+    const mr: MergeRequestInfo = {
+      projectPath: "team/huge", iid: 6, title: "t", webUrl: "", state: "opened",
+      author: { name: "a", username: "a" }, sourceBranch: "main", targetBranch: "main",
+      diffRefs: { baseSha: base, headSha: base, startSha: base }, cloneUrl: remote.dir,
+      fetchRef: "refs/merge-requests/6/head", gitUser: "oauth2",
+    };
+    const cache = new GitRepoCache(cacheDir, { maxBytes: Infinity, maxRepoBytes: 1 });
+    await expect(cache.prepare(mr, "tok")).rejects.toBeInstanceOf(RepoTooBigError);
+    expect(existsSync(join(cacheDir, "team_huge.git"))).toBe(false);
+  });
+
   /** A fake project copy of `bytes` bytes, last used `ageMs` ago. */
   function fakeRepo(name: string, bytes: number, ageMs: number, now: number) {
     const dir = join(cacheDir!, name);
@@ -303,13 +376,13 @@ describe("GitRepoCache", () => {
     run("init", "--bare", "-q");
     run("fetch", "-q", remote.dir, "+refs/heads/main:refs/heads/main");
     const head = run("rev-parse", "main");
-    for (const ref of ["refs/merge-requests/1/head", "refs/merge-requests/2/head", "refs/pull/3/head"]) run("update-ref", ref, head);
+    for (const ref of ["refs/merge-requests/1/head", "refs/merge-requests/2/head", "refs/merge-requests/3/head"]) run("update-ref", ref, head);
 
     const cache = new GitRepoCache(cacheDir, { maxBytes: Infinity });
     expect(await cache.tidy(gitDir, "refs/merge-requests/2/head")).toBe(2);
     expect(run("for-each-ref", "--format=%(refname)")).toBe("refs/heads/main\nrefs/merge-requests/2/head");
     // Already tidied today.
-    run("update-ref", "refs/pull/4/head", head);
+    run("update-ref", "refs/merge-requests/4/head", head);
     expect(await cache.tidy(gitDir, "refs/merge-requests/2/head")).toBe(0);
   });
 });
@@ -335,6 +408,25 @@ describe("ReviewMergeRequestUseCase", () => {
     } as unknown as MergeRequestHostPort;
     return { host, created };
   }
+
+  it("refuses a project bigger than the limit before downloading any of it", async () => {
+    let prepared = 0;
+    const uc = new ReviewMergeRequestUseCase(
+      { prepare: async () => (prepared++, "/repo") },
+      () => ({ base: "b", head: "h", symbols: [], nodes: [], edges: [], files: [] }),
+      { maxRepoBytes: 10 * 1024 ** 3 },
+    );
+    const { host } = fakeHost();
+    host.getMergeRequest = async () => ({ ...mr, repositoryBytes: 12 * 1024 ** 3 });
+    await expect(uc.open(host, "t", "team/api", 42)).rejects.toThrow("team/api is too big for diffmap: its code is 12 GB, and diffmap opens projects up to 10 GB.");
+    await expect(uc.progress(host, "t", "team/api", 42)).rejects.toBeInstanceOf(RepoTooBigError);
+    expect(prepared).toBe(0);
+    // An unknown size, or one under the limit, is fine.
+    host.getMergeRequest = async () => ({ ...mr, repositoryBytes: null });
+    expect((await uc.open(host, "t", "team/api", 42, { wait: true })).ready).toBe(true);
+    expect(uc.fits(9 * 1024 ** 3)).toBe(true);
+    expect(uc.sizeLimit).toBe(10 * 1024 ** 3);
+  });
 
   it("analyses once per base..head", async () => {
     let runs = 0;
@@ -459,6 +551,18 @@ describe("ReviewMergeRequestUseCase", () => {
     expect(quoteLine(position, "x", "y")).toBe("**`src/app.ts:12`**\n```\nx\n```\n\ny");
     // A comment on a whole file names the file only.
     expect(quoteLine({ path: "src/app.ts", oldLine: null, newLine: null }, "", "y")).toBe("**`src/app.ts`**\n\ny");
+  });
+});
+
+describe("sizes", () => {
+  it("reads how much git has received, and writes sizes for people", () => {
+    expect(receivedBytes("Receiving objects:  45% (450/1000), 12.30 MiB | 3.10 MiB/s")).toBe(Math.round(12.3 * 1024 ** 2));
+    expect(receivedBytes("Receiving objects: 100% (3/3), 512 bytes | 512.00 KiB/s, done.")).toBe(512);
+    expect(receivedBytes("Resolving deltas:  10% (1/10)")).toBeNull();
+    expect(formatBytes(12 * 1024 ** 3)).toBe("12 GB");
+    expect(formatBytes(1.25 * 1024 ** 2)).toBe("1.3 MB");
+    expect(formatBytes(150 * 1024 ** 2)).toBe("150 MB");
+    expect(formatBytes(900)).toBe("900 B");
   });
 });
 
