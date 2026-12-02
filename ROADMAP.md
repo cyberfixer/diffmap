@@ -8,6 +8,11 @@
 
 ## Done
 
+### 45. Groups as folders — DONE
+- The start page shows your groups as folders, like GitLab: open one (`/groups/<path>`) to see its subgroups, then its projects, with breadcrumbs back up. Search still looks through all projects.
+- The merge request list's breadcrumbs lead through the project's groups.
+- A back button on every page goes one level up: map → merge requests → group → … → projects. The logo goes to the projects.
+
 ### 44. GitLab only: pick a project, then a merge request — DONE
 - GitHub support removed (client, OAuth, Actions index, `CODE_HOST`); one diffmap serves one GitLab.
 - The start page lists the projects you are a member of, most recently active first, with each one's size, a search box (that also takes a pasted GitLab link) and pages.

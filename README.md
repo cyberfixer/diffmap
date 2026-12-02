@@ -185,11 +185,18 @@ docker run -d --name diffmap -p 8080:8080 -v diffmap-data:/data --env-file .env 
 
 ### Step 3: open a merge request
 
-Open diffmap and sign in. The start page lists **your projects** (those you are a
-member of), most recently active first, with the size of each one's code. Type in
-the box to search them. Click a project to see its **merge requests** (Open,
-Merged, Closed or All, most recently updated first), and click one to open it as a
-map. On the map, the project's name above the title leads back to that list.
+Open diffmap and sign in. The start page shows your projects (those you are a
+member of) the way GitLab does: **groups are folders**. Open a group to see its
+subgroups, then its projects, each with the size of its code; the path at the top
+leads back up. Its address mirrors GitLab's (`/groups/team/backend`). Type in the
+box to search all your projects at once. Click a project to see its **merge
+requests** (Open, Merged, Closed or All, most recently updated first), and click one
+to open it as a map.
+
+Every page has a **back button** at the top left to the level above: from a map to
+its project's merge requests, from there to the project's group, from a group to
+the group above it, and up to the list of projects. The breadcrumbs next to it
+jump to any level, and the diffmap logo goes straight to the list of projects.
 
 Projects bigger than `MAX_REPO_GB` (10 GB by default) are marked **Too big** and
 can't be opened; their merge requests link to GitLab instead.

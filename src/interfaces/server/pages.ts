@@ -7,6 +7,7 @@ import {
   type ProjectSummary,
 } from "../../application/ports/merge-request.port.js";
 import type { PreparingStatus } from "../../application/use-cases/review-merge-request.js";
+import type { FolderSummary, FolderView } from "../../application/project-tree.js";
 import { THEME_BOOT, THEME_BUTTON } from "../html/theme.js";
 import type { HostProfile } from "./host-profile.js";
 
@@ -44,6 +45,7 @@ export function shell(title: string, body: string, maxWidth = 520, align: "cente
   .brand { display:flex; align-items:center; gap:8px; min-height:44px; padding:6px 10px 6px 16px; font-weight:600; font-size:14px;
            background:var(--side); border-bottom:1px solid var(--line); }
   .brand svg { width:20px; height:20px; }
+  .brand .home { display:inline-flex; align-items:center; gap:8px; color:inherit; text-decoration:none; }
   .brand .theme { margin-left:auto; display:inline-flex; align-items:center; gap:6px; min-height:30px; padding:0 9px;
                   border:1px solid var(--line-strong); border-radius:6px; background:var(--panel); color:var(--muted);
                   font:13px 'IBM Plex Sans', system-ui, sans-serif; font-weight:400; cursor:pointer; }
@@ -70,7 +72,7 @@ export function shell(title: string, body: string, maxWidth = 520, align: "cente
 ${align === "top" ? LIST_STYLE : ""}
 </style>
 </head>
-<body><main><div class="brand">${LOGO}<span>diffmap</span>${THEME_BUTTON}</div><div class="body">${body}</div></main></body>
+<body><main><div class="brand"><a class="home" href="/" title="All projects">${LOGO}<span>diffmap</span></a>${THEME_BUTTON}</div><div class="body">${body}</div></main></body>
 </html>`;
 }
 
@@ -108,7 +110,13 @@ const LIST_STYLE = `
   .search { display:flex; gap:8px; margin:0 0 16px; }
   .search .btn { margin-top:0; flex:none; }
   .search input { font:14px 'IBM Plex Sans', system-ui, sans-serif; }
-  .crumbs { font-size:13px; color:var(--muted); margin:0 0 6px; overflow-wrap:anywhere; }
+  .crumbs { font-size:13px; color:var(--muted); overflow-wrap:anywhere; }
+  .nav { display:flex; align-items:center; gap:6px 12px; flex-wrap:wrap; margin:0 0 10px; }
+  .back { display:inline-flex; align-items:center; gap:2px; min-height:28px; padding:0 10px 0 6px; border:1px solid var(--line-strong);
+          border-radius:6px; color:var(--fg); text-decoration:none; font-size:13px; }
+  .back:hover { background:var(--hover); }
+  .back:focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
+  .back svg { width:14px; height:14px; fill:none; stroke:currentColor; stroke-width:2; stroke-linecap:round; stroke-linejoin:round; }
   .crumbs a { text-decoration:none; }
   .crumbs a:hover { text-decoration:underline; }
   .list { list-style:none; margin:0; padding:0; border:1px solid var(--line); border-radius:6px; overflow:hidden; }
@@ -117,6 +125,16 @@ const LIST_STYLE = `
   a.row:hover { background:var(--hover); }
   a.row:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
   .row.off { color:var(--muted); }
+  .row .ic { flex:none; width:32px; height:32px; display:flex; align-items:center; justify-content:center; border-radius:6px;
+             background:var(--side); border:1px solid var(--line); color:var(--muted); }
+  .row .ic svg { width:18px; height:18px; fill:none; stroke:currentColor; stroke-width:1.7; stroke-linecap:round; stroke-linejoin:round; }
+  .row .ic.folder { color:var(--accent); }
+  .row .chev { flex:none; color:var(--muted); font-size:16px; line-height:1; }
+  .count { margin:14px 0 6px; font-size:12px; font-weight:600; color:var(--muted); text-transform:uppercase; letter-spacing:.04em; }
+  .count:first-of-type { margin-top:0; }
+  .head { display:flex; align-items:baseline; justify-content:space-between; gap:12px; flex-wrap:wrap; margin-bottom:8px; }
+  .head a { font-size:13px; text-decoration:none; }
+  .head a:hover { text-decoration:underline; }
   .row .main { display:flex; flex-direction:column; gap:2px; min-width:0; flex:1; }
   .row .name { font-weight:500; overflow-wrap:anywhere; }
   .row .sub, .row .desc { font-size:12.5px; color:var(--muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
@@ -135,8 +153,10 @@ const LIST_STYLE = `
   .pager a { text-decoration:none; }
   .pager a:hover { text-decoration:underline; }
   @media (max-width:560px) {
-    .row { flex-direction:column; align-items:stretch; gap:4px; }
-    .row .meta { flex-direction:row; justify-content:flex-start; gap:8px; text-align:left; }
+    .row { flex-wrap:wrap; gap:4px 12px; }
+    .row .main { flex-basis:calc(100% - 44px); }
+    .row .chev { display:none; }
+    .row .meta { flex-basis:100%; padding-left:44px; flex-direction:row; justify-content:flex-start; gap:8px; text-align:left; }
     .search { flex-direction:column; }
   }`;
 
@@ -173,23 +193,53 @@ function footer(user: Person, admin: boolean, extra = ""): string {
 <form method="post" action="/auth/logout"><button type="submit">Sign out</button></form></div>`;
 }
 
+const FOLDER_ICON = `<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 7.5A1.5 1.5 0 0 1 4.5 6h4.4l2 2h8.6A1.5 1.5 0 0 1 21 9.5v8a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z"></path></svg>`;
+const PROJECT_ICON = `<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 4.5A1.5 1.5 0 0 1 6.5 3H19v15H6.5A1.5 1.5 0 0 0 5 19.5z"></path><path d="M5 19.5A1.5 1.5 0 0 0 6.5 21H19v-3"></path><path d="M9 7h6"></path></svg>`;
+
+/**
+ * A back button to the level above, then the breadcrumb links of a group or
+ * project path: [‹ Backend]  Projects / Team / Backend / API.
+ */
+function crumbs(host: HostProfile, parents: { path: string; name: string }[], last?: string): string {
+  const links = [`<a href="/">Projects</a>`, ...parents.map((p) => `<a href="${esc(host.groupPathFor(p.path))}"><bdi>${esc(p.name)}</bdi></a>`)];
+  if (last) links.push(`<span><bdi>${esc(last)}</bdi></span>`);
+  const up = parents.at(-1);
+  const [href, label] = up ? [host.groupPathFor(up.path), up.name] : ["/", "Projects"];
+  const back = `<a class="back" href="${esc(href)}" title="Back to ${esc(label)}"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"></path></svg><bdi>${esc(label)}</bdi></a>`;
+  return `<div class="nav">${back}<nav class="crumbs" aria-label="Breadcrumb">${links.join(" / ")}</nav></div>`;
+}
+
+/** The groups above a project, with GitLab's names for them when its full name has them. */
+export function projectParents(project: Pick<ProjectSummary, "path" | "name">): { path: string; name: string }[] {
+  const parts = project.path.split("/");
+  const names = project.name.split(" / ");
+  return parts.slice(0, -1).map((part, i) => ({
+    path: parts.slice(0, i + 1).join("/"),
+    name: names.length === parts.length ? names[i] : part,
+  }));
+}
+
 export interface ProjectsView {
   user: Person;
   host: HostProfile;
-  projects: Page<ProjectSummary>;
+  /** A folder (a group, or the top) to show... */
+  folder?: FolderView;
+  /** ...or the results of a search. */
+  results?: Page<ProjectSummary>;
   search: string;
   /** The size limit in bytes, or null for none; bigger projects are shown but can't be opened. */
   maxRepoBytes: number | null;
+  /** True when the person has more projects than diffmap lists at once. */
+  truncated?: boolean;
   admin?: boolean;
-  error?: string;
 }
 
-/** The start page: the GitLab projects the person is a member of. */
+/** The start page and the group pages: groups as folders, then projects, like GitLab. */
 export function projectsPage(v: ProjectsView): string {
   const { host } = v;
   const tooBig = (p: ProjectSummary) => v.maxRepoBytes !== null && p.repositoryBytes !== null && p.repositoryBytes > v.maxRepoBytes;
-  const row = (p: ProjectSummary): string => {
-    const main = `<span class="main"><span class="name"><bdi>${esc(p.name)}</bdi></span><span class="sub mono">${esc(p.path)}</span>${
+  const projectRow = (p: ProjectSummary, fullPath: boolean): string => {
+    const main = `<span class="ic">${PROJECT_ICON}</span><span class="main"><span class="name"><bdi>${esc(fullPath ? p.name : p.name.split(" / ").pop()!)}</bdi></span><span class="sub mono">${esc(p.path)}</span>${
       p.description ? `<span class="desc"><bdi>${esc(p.description)}</bdi></span>` : ""
     }</span>`;
     const size = p.repositoryBytes !== null ? formatBytes(p.repositoryBytes) : "";
@@ -199,26 +249,46 @@ export function projectsPage(v: ProjectsView): string {
     }
     return `<li><a class="row" href="${esc(host.projectPathFor(p.path))}">${main}<span class="meta">${size ? `<span>${esc(size)}</span>` : ""}<span>${esc(ago(p.lastActivityAt))}</span></span></a></li>`;
   };
-  const list = v.projects.items.length
-    ? `<ul class="list">${v.projects.items.map(row).join("")}</ul>`
-    : `<p class="empty">${
-        v.search ? `No projects match “${esc(v.search)}”.` : `You are not a member of any project in ${host.name} yet.`
-      }</p>`;
-  const href = (page: number) => `/?${new URLSearchParams({ ...(v.search ? { q: v.search } : {}), page: String(page) })}`;
-  return shell(
-    "Projects · diffmap",
-    `<h1>Projects</h1>
-<p>Your projects in ${host.name} at <code>${esc(host.url.replace(/^https?:\/\//, ""))}</code>, most recently active first. Open one to see its ${host.reviewName}s.${
-      v.maxRepoBytes !== null ? ` Projects bigger than ${formatBytes(v.maxRepoBytes)} can't be opened.` : ""
-    }</p>
-<form method="get" action="/" class="search" role="search">
+  const folderRow = (f: FolderSummary): string => {
+    const counts = [
+      f.folderCount ? `${f.folderCount} subgroup${f.folderCount === 1 ? "" : "s"}` : "",
+      `${f.projectCount} project${f.projectCount === 1 ? "" : "s"}`,
+    ].filter(Boolean).join(" · ");
+    return `<li><a class="row" href="${esc(host.groupPathFor(f.path))}"><span class="ic folder">${FOLDER_ICON}</span><span class="main"><span class="name"><bdi>${esc(f.name)}</bdi></span><span class="sub mono">${esc(f.path)}</span></span><span class="meta"><span>${esc(counts)}</span><span>${esc(ago(f.lastActivityAt))}</span></span><span class="chev" aria-hidden="true">›</span></a></li>`;
+  };
+
+  const searchBox = `<form method="get" action="/" class="search" role="search">
   <label for="q" class="sr">Search projects, or paste a ${host.reviewName} link</label>
-  <input id="q" name="q" value="${esc(v.search)}" placeholder="Search, or paste a ${host.name} link" autocomplete="off" spellcheck="false">
+  <input id="q" name="q" value="${esc(v.search)}" placeholder="Search all projects, or paste a ${host.name} link" autocomplete="off" spellcheck="false">
   <button class="btn" type="submit">Search</button>
-</form>
-${v.error ? `<p class="err">${esc(v.error)}</p>` : ""}
-${list}
-${pager(v.projects, href)}
+</form>`;
+  const limit = v.maxRepoBytes !== null ? ` Projects bigger than ${formatBytes(v.maxRepoBytes)} can't be opened.` : "";
+
+  let head: string;
+  let body: string;
+  if (v.results) {
+    const r = v.results;
+    head = `${crumbs(host, [], "Search")}<h1>Projects matching “${esc(v.search)}”</h1>`;
+    body = r.items.length
+      ? `<ul class="list">${r.items.map((p) => projectRow(p, true)).join("")}</ul>`
+      : `<p class="empty">No projects match “${esc(v.search)}”.</p>`;
+    body += pager(r, (page) => `/?${new URLSearchParams({ q: v.search, page: String(page) })}`);
+  } else {
+    const f = v.folder!;
+    head = f.path
+      ? `${crumbs(host, f.parents, f.name)}<div class="head"><h1><bdi>${esc(f.name)}</bdi></h1><a href="${esc(`${host.url}/${f.path}`)}">Open in ${host.name}</a></div>`
+      : `<h1>Projects</h1><p>Your groups and projects in ${host.name} at <code>${esc(host.url.replace(/^https?:\/\//, ""))}</code>. Open a group to see what is in it, and a project to see its ${host.reviewName}s.${limit}</p>`;
+    const parts: string[] = [];
+    if (f.folders.length) parts.push(`<h2 class="count">${f.path ? "Subgroups" : "Groups"} · ${f.folders.length}</h2><ul class="list">${f.folders.map(folderRow).join("")}</ul>`);
+    if (f.projects.length) parts.push(`<h2 class="count">Projects · ${f.projects.length}</h2><ul class="list">${f.projects.map((p) => projectRow(p, false)).join("")}</ul>`);
+    body = parts.length ? parts.join("\n") : `<p class="empty">You are not a member of any project in ${host.name} yet.</p>`;
+    if (v.truncated) body += `<p style="margin:12px 0 0">You have more projects than diffmap lists at once; search to find the others.</p>`;
+  }
+  return shell(
+    `${v.folder?.path ? v.folder.name : "Projects"} · diffmap`,
+    `${head}
+${searchBox}
+${body}
 ${footer(v.user, v.admin ?? false)}`,
     760,
     "top",
@@ -263,8 +333,8 @@ export function mergeRequestsPage(v: MergeRequestsView): string {
   const href = (page: number) => `${base}?${new URLSearchParams({ ...(v.state !== "opened" ? { state: v.state } : {}), page: String(page) })}`;
   return shell(
     `${project.name} · diffmap`,
-    `<nav class="crumbs" aria-label="Breadcrumb"><a href="/">Projects</a> / <span class="mono">${esc(project.path)}</span></nav>
-<h1><bdi>${esc(project.name)}</bdi></h1>
+    `${crumbs(host, projectParents(project), project.name.split(" / ").pop()!)}
+<h1><bdi>${esc(project.name.split(" / ").pop()!)}</bdi></h1>
 ${project.description ? `<p><bdi>${esc(project.description)}</bdi></p>` : ""}
 ${
   tooBig

@@ -35,7 +35,7 @@ const logs: string[] = [];
 const asked: { projects: unknown[]; mergeRequests: unknown[] } = { projects: [], mergeRequests: [] };
 const GB = 1024 ** 3;
 const project = (path: string, bytes: number | null) => ({
-  path, name: path.replace("/", " / "), description: `About ${path}`, webUrl: `https://gitlab.test/${path}`,
+  path, name: path.split("/").map((w) => w[0].toUpperCase() + w.slice(1)).join(" / "), description: `About ${path}`, webUrl: `https://gitlab.test/${path}`,
   lastActivityAt: new Date(Date.now() - 3 * 86400_000).toISOString(), repositoryBytes: bytes,
 });
 
@@ -65,7 +65,11 @@ beforeAll(async () => {
     },
     listProjects: async (opts) => {
       asked.projects.push(opts);
-      return { items: [project("team/api", 2 * 1024 ** 2), project("team/huge", 12 * GB), project("team/guest", null)], page: opts.page ?? 1, hasMore: true };
+      if (opts.search) return { items: [project("team/api", 2 * 1024 ** 2)], page: opts.page ?? 1, hasMore: true };
+      // Everything, 100 at a time: two pages.
+      return opts.page === 1
+        ? { items: [project("team/api", 2 * 1024 ** 2), project("team/huge", 12 * GB), project("team/guest", null), project("team/backend/auth", 1)], page: 1, hasMore: true }
+        : { items: [project("sara/notes", 1)], page: 2, hasMore: false };
     },
     getProject: async (path) => {
       if (path === "Team/API") return project("team/api", 1);
@@ -207,6 +211,9 @@ describe("diffmap service", () => {
     expect(html).toContain("Sara K · feature/creds → main · 1 commit");
     // The project's name leads back to its list of merge requests.
     expect(html).toContain('<a href="/team/api/-/merge_requests" title="All merge requests of team/api">team/api</a>');
+    // A back button to the project's merge requests, and the logo to all projects.
+    expect(html).toContain('<a class="hbtn back" href="/team/api/-/merge_requests" title="Back to the merge requests of team/api">');
+    expect(html).toContain('<a href="/" title="All projects" class="brand">');
     expect(html).toContain('<button class="cbtn fcomment" type="button" title="Comment on this file as a whole">Comment</button>');
     expect(html).toContain('id="approve"');
     expect(html).toContain("Click a line number to comment on that line");
@@ -287,27 +294,63 @@ describe("diffmap service", () => {
     expect(gl.parseProjectPath("/group/sub/proj/-/merge_requests/7")).toBeNull();
   });
 
-  it("starts on the list of your projects, with search and pages", async () => {
+  it("starts on your groups as folders; a group shows its subgroups, then its projects", async () => {
     const cookie = await signIn();
     const r = await get("/", cookie);
     const html = await r.text();
     expect(r.status).toBe(200);
     expect(html).toContain("<h1>Projects</h1>");
-    expect(html).toContain('href="/team/api/-/merge_requests"');
-    expect(html).toContain("2 MB");
-    expect(html).toContain("3 days ago");
-    // Too big: shown, but not a link, and says why.
-    expect(html).not.toContain('href="/team/huge/-/merge_requests"');
-    expect(html).toContain("Too big · 12 GB");
-    expect(html).toContain("diffmap opens projects up to 10 GB");
-    // Unknown size: can be opened.
-    expect(html).toContain('href="/team/guest/-/merge_requests"');
-    expect(html).toContain('href="/?page=2" rel="next"');
+    // Every page of projects is read, 100 at a time.
+    expect(asked.projects.slice(-2)).toEqual([{ page: 1, perPage: 100 }, { page: 2, perPage: 100 }]);
+    // The top holds only folders: a group and a personal namespace, by name.
+    expect(html).toContain("Groups · 2");
+    expect(html).toMatch(/href="\/groups\/sara"[\s\S]*href="\/groups\/team"/);
+    expect(html).toContain("1 subgroup · 4 projects");
+    expect(html).not.toContain('href="/team/api/-/merge_requests"');
+    // Moving around again within a minute doesn't ask GitLab again.
+    const before = asked.projects.length;
 
+    const team = await get("/groups/team", cookie);
+    const t = await team.text();
+    expect(team.status).toBe(200);
+    expect(asked.projects.length).toBe(before);
+    expect(t).toContain('<nav class="crumbs" aria-label="Breadcrumb"><a href="/">Projects</a> / <span><bdi>Team</bdi></span></nav>');
+    expect(t).toContain('href="https://gitlab.test/team">Open in GitLab');
+    expect(t).toContain('<a class="back" href="/" title="Back to Projects">');
+    expect(t).toContain("Subgroups · 1");
+    expect(t).toContain('href="/groups/team/backend"');
+    expect(t).toContain("Projects · 3");
+    expect(t).toContain('href="/team/api/-/merge_requests"');
+    expect(t).toContain("2 MB");
+    expect(t).toContain("3 days ago");
+    // Too big: shown, but not a link, and says why.
+    expect(t).not.toContain('href="/team/huge/-/merge_requests"');
+    expect(t).toContain("Too big · 12 GB");
+    expect(t).toContain("diffmap opens projects up to 10 GB");
+    // Unknown size: can be opened.
+    expect(t).toContain('href="/team/guest/-/merge_requests"');
+
+    const sub = await (await get("/groups/team/backend", cookie)).text();
+    expect(sub).toContain('<a href="/">Projects</a> / <a href="/groups/team"><bdi>Team</bdi></a> / <span><bdi>Backend</bdi></span>');
+    expect(sub).toContain('href="/team/backend/auth/-/merge_requests"');
+    expect(sub).toContain('<a class="back" href="/groups/team" title="Back to Team">');
+
+    // Other spellings go to the real one; a group with none of your projects is not found.
+    expect((await get("/groups/TEAM/Backend", cookie)).headers.get("location")).toBe("/groups/team/backend");
+    expect((await get("/groups/nope", cookie)).status).toBe(404);
+    expect((await get("/groups/team")).status).toBe(302); // signed out
+  });
+
+  it("searches all projects, with pages", async () => {
+    const cookie = await signIn();
     const s = await (await get("/?q=api&page=2", cookie)).text();
     expect(asked.projects.at(-1)).toEqual({ search: "api", page: 2 });
+    expect(s).toContain("Projects matching “api”");
+    expect(s).toContain('<a class="back" href="/" title="Back to Projects">');
     expect(s).toContain('value="api"');
+    expect(s).toContain('href="/team/api/-/merge_requests"');
     expect(s).toContain('href="/?q=api&amp;page=1" rel="prev"');
+    expect(s).toContain('href="/?q=api&amp;page=3" rel="next"');
   });
 
   it("lists a project's merge requests, by state", async () => {
@@ -315,7 +358,9 @@ describe("diffmap service", () => {
     const r = await get("/team/api/-/merge_requests", cookie);
     const html = await r.text();
     expect(r.status).toBe(200);
-    expect(html).toContain('<a href="/">Projects</a>');
+    expect(html).toContain('<a href="/">Projects</a> / <a href="/groups/team"><bdi>Team</bdi></a> / <span><bdi>Api</bdi></span>');
+    // Back goes to the project's group.
+    expect(html).toContain('<a class="back" href="/groups/team" title="Back to Team">');
     expect(html).toContain('href="/team/api/-/merge_requests/42"');
     expect(html).toContain("Trim emails on login");
     expect(html).toContain('<span class="pill">Draft</span>');
