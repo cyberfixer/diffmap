@@ -88,6 +88,7 @@ export const MR_CLIENT_SCRIPT = `
   function noteEl(n) {
     var d = h('div', 'note');
     var hd = h('div', 'nh');
+    if (window.diffmapBadges) hd.appendChild(window.diffmapBadges.avatar(n.author, 'sm'));
     hd.appendChild(h('b', '', n.author.name));
     hd.appendChild(document.createTextNode(' @' + n.author.username + ' · ' + when(n.createdAt)));
     d.appendChild(hd);
@@ -333,12 +334,8 @@ export const MR_CLIENT_SCRIPT = `
       });
     });
   }
-  function initials(u) {
-    var p = (u.name || u.username || '?').trim().split(/\\s+/);
-    return ((p[0] || '').charAt(0) + (p.length > 1 ? p[p.length - 1].charAt(0) : '')).toUpperCase();
-  }
-  // Initials, not pictures: avatars live on other hosts, which this page doesn't load from.
-  function av(u) { var e = h('span', 'av', initials(u)); e.title = u.name + ' (@' + u.username + ')'; e.setAttribute('aria-hidden', 'true'); return e; }
+  // Profile pictures come through diffmap (/avatar); the initials show when there is none.
+  function av(u) { var e = B.avatar(u); e.setAttribute('aria-hidden', 'true'); return e; }
   function person(u) {
     var r = h('div', 'u');
     r.appendChild(av(u));

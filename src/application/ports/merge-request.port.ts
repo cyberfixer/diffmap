@@ -7,6 +7,8 @@
 export interface Person {
   name: string;
   username: string;
+  /** Their profile picture on GitLab (or Gravatar), when they have one. */
+  avatarUrl?: string | null;
 }
 
 /** A GitLab user who can be picked (assignee, reviewer) or is taking part. */
@@ -95,6 +97,8 @@ export interface MergeRequestSummary {
   webUrl: string;
   comments: number;
   labels: Label[];
+  assignees?: UserRef[];
+  reviewers?: UserRef[];
 }
 
 /** One page of a longer list. */

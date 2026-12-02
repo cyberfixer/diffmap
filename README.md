@@ -243,6 +243,12 @@ In full mode you can also:
 
 In view-only mode the Details panel shows the same, without Edit.
 
+People show with their GitLab profile pictures (in the lists, the Details panel,
+comments and the top bar). diffmap fetches each picture from your GitLab (or from
+Gravatar, if GitLab uses it) and passes it on, so pages only load from diffmap
+itself; someone without a picture, or whose picture can't be fetched, shows as
+their initials.
+
 In both modes, the **Viewed** tick on each file tracks your progress. It is
 saved on the server for your user, so it stays after closing the browser. If a
 later push changes a file you already viewed, its tick is cleared and the file
@@ -370,9 +376,14 @@ copy the jobs you need from
 - **Latest analyses:** the last 50 with how long getting the code and analysing took, whether a CI index gave exact calls, and the error when one failed.
 - **Numbers since the start:** analyses done and failed, the typical time to a map, maps opened (and how many needed no new analysis), memory in use, people signed in.
 - **Code on disk:** the size of each project's copy against `CACHE_MAX_GB`.
-- **Log:** the service's latest log lines.
+- **Log:** the service's latest log lines, also from before a restart (each start and stop is marked).
 
-It refreshes every five seconds. It names projects and review titles from everyone's reviews, which is why it is not open to every signed-in user. Its numbers start again when the service restarts.
+It refreshes every five seconds. It names projects and review titles from everyone's reviews, which is why it is not open to every signed-in user. Its numbers start again when the service restarts; the log does not.
+
+The log is kept in `$DATA_DIR/logs/diffmap.log` (one JSON line per entry, readable only by the service), so
+it survives restarts and new containers as long as `/data` is on a volume. Past 5 MB the file becomes
+`diffmap.log.1` and a new one starts, so the log takes at most about 10 MB. Like every log line, it never holds
+tokens, sign-in codes or query strings. The same lines still go to the container's output (`docker compose logs`).
 
 ### Swift and iOS
 

@@ -8,6 +8,13 @@
 
 ## Done
 
+### 48. The log outlives a restart — DONE
+- Log lines are also written to `$DATA_DIR/logs/diffmap.log` (5 MB, then one older file kept); the dashboard reads the newest back at startup. Starts and stops are marked, and a stop writes out the last lines first.
+
+### 47. Wider lists, profile pictures — DONE
+- The list pages are 1200 px wide.
+- GitLab profile pictures for the signed-in person, authors, assignees and reviewers (in the merge request list), the Details panel, pickers and comments; fetched by diffmap (`/avatar`), with initials as the fallback.
+
 ### 46. Quicker lists, your own sort order, and the merge request's sidebar — DONE
 - Folders load fast: projects are read without sizes, the pages side by side, and a list up to 30 minutes old is shown at once while a fresh one is read. Sizes, approvals and pipelines are filled in after the page shows. Folders come in pages of 50.
 - "Sort by" on every list (projects: name, last activity; merge requests: last updated, newest, title), remembered in a cookie.
