@@ -4,10 +4,12 @@ import {
   RepoTooBigError,
   type LinePosition,
   type MergeRequestState,
+  type ProjectSummary,
   type MergeRequestHostPort,
   type ReviewProgressPort,
 } from "../../application/ports/merge-request.port.js";
 import type { ReviewMergeRequestUseCase } from "../../application/use-cases/review-merge-request.js";
+import { folderView } from "../../application/project-tree.js";
 import type { SyntaxHighlighterPort } from "../../application/ports/syntax-highlighter.port.js";
 import { pkcePair, type OAuthTokens } from "../../infrastructure/gitlab/gitlab-oauth.js";
 import { renderHtml } from "../html/render-html.js";
@@ -99,6 +101,11 @@ const pageOf = (v: string | null): number => {
 };
 
 const STATES: MergeRequestState[] = ["opened", "merged", "closed", "all"];
+
+/** The folder pages are built from all of a person's projects, read 100 at a time up to this many pages. */
+const MAX_PROJECT_PAGES = 20;
+/** How long that list is kept for a session, so moving between folders doesn't ask GitLab each time. */
+const PROJECTS_TTL_MS = 60_000;
 
 function cookies(req: IncomingMessage): Record<string, string> {
   const out: Record<string, string> = {};
@@ -200,6 +207,26 @@ export function createApp(deps: AppDeps): Server {
       log: recentLog.slice(-100),
     };
   };
+  /** All projects the session's user is a member of, kept for a minute. */
+  const projectLists = new WeakMap<Session, { at: number; list: Promise<{ items: ProjectSummary[]; truncated: boolean }> }>();
+  const allProjects = (s: Session) => {
+    const kept = projectLists.get(s);
+    if (kept && Date.now() - kept.at < PROJECTS_TTL_MS) return kept.list;
+    const client = deps.hostFor(tokenFor(s));
+    const list = (async () => {
+      const items: ProjectSummary[] = [];
+      for (let page = 1; page <= MAX_PROJECT_PAGES; page++) {
+        const p = await client.listProjects({ page, perPage: 100 });
+        items.push(...p.items);
+        if (!p.hasMore) return { items, truncated: false };
+      }
+      return { items, truncated: true };
+    })();
+    projectLists.set(s, { at: Date.now(), list });
+    list.catch(() => projectLists.delete(s));
+    return list;
+  };
+
   const secure = config.publicUrl.startsWith("https://");
   const refreshing = new WeakMap<Session, Promise<void>>();
 
@@ -317,11 +344,30 @@ export function createApp(deps: AppDeps): Server {
       if (link) return redirect(res, host.pathFor(link.projectPath, link.number));
       const project = q ? parseProjectLink(q) : null;
       if (project) return redirect(res, host.projectPathFor(project));
-      const projects = await deps.hostFor(tokenFor(session)).listProjects({ search: q, page: pageOf(url.searchParams.get("page")) });
+      const common = { user: session.user, host, search: q, maxRepoBytes: deps.review.sizeLimit, admin: isAdmin(session) };
+      if (q) {
+        const results = await deps.hostFor(tokenFor(session)).listProjects({ search: q, page: pageOf(url.searchParams.get("page")) });
+        return send(res, 200, projectsPage({ ...common, results }));
+      }
+      const { items, truncated } = await allProjects(session);
+      return send(res, 200, projectsPage({ ...common, folder: folderView(items, "")!, truncated }));
+    }
+    const group = method === "GET" ? host.parseGroupPath(path) : null;
+    if (group !== null) {
+      if (!session) return redirect(res, loginUrl(path));
+      const { items, truncated } = await allProjects(session);
+      const folder = folderView(items, group);
+      if (!folder) {
+        // GitLab paths ignore letter case; go to the real spelling.
+        const lower = group.toLowerCase() + "/";
+        const match = items.find((p) => p.path.toLowerCase().startsWith(lower));
+        if (match) return redirect(res, host.groupPathFor(match.path.slice(0, group.length)));
+        throw new HttpError(404, `There is no group ${group} with a project of yours in it.`);
+      }
       return send(
         res,
         200,
-        projectsPage({ user: session.user, host, projects, search: q, maxRepoBytes: deps.review.sizeLimit, admin: isAdmin(session) }),
+        projectsPage({ user: session.user, host, search: "", folder, truncated, maxRepoBytes: deps.review.sizeLimit, admin: isAdmin(session) }),
       );
     }
     if (method === "GET" && (path === "/dashboard" || path === "/api/dashboard")) {

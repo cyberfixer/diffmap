@@ -219,7 +219,9 @@ flowchart LR
 ## 8. Journey 2: opening a merge request in the service
 
 One diffmap serves one GitLab (`GITLAB_URL`). A signed-in person starts on the
-list of their projects (`/`), opens a project's list of merge requests
+groups and projects as folders (`/`, then `/groups/<group>`; built by
+[project-tree.ts](src/application/project-tree.ts) from all the projects they are
+a member of, kept for a minute per session), opens a project's list of merge requests
 (`/<project>/-/merge_requests`), and from there a merge request as a map
 (`/<project>/-/merge_requests/<iid>`). The paths mirror GitLab's own, so a GitLab
 link with its host swapped for diffmap's opens the same thing.
