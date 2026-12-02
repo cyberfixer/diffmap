@@ -8,6 +8,9 @@
 
 ## Done
 
+### 48. The log outlives a restart — DONE
+- Log lines are also written to `$DATA_DIR/logs/diffmap.log` (5 MB, then one older file kept); the dashboard reads the newest back at startup. Starts and stops are marked, and a stop writes out the last lines first.
+
 ### 47. Wider lists, profile pictures — DONE
 - The list pages are 1200 px wide.
 - GitLab profile pictures for the signed-in person, authors, assignees and reviewers (in the merge request list), the Details panel, pickers and comments; fetched by diffmap (`/avatar`), with initials as the fallback.

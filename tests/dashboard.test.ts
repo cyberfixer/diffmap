@@ -7,6 +7,7 @@ import { ReviewMergeRequestUseCase } from "../src/application/use-cases/review-m
 import type { MergeRequestHostPort, MergeRequestInfo } from "../src/application/ports/merge-request.port.js";
 import type { AnalysisResult } from "../src/domain/analysis-result.js";
 import { FileViewedStore } from "../src/infrastructure/storage/file-viewed-store.js";
+import { LogFile } from "../src/infrastructure/storage/log-file.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -25,7 +26,7 @@ const mrOf = (projectPath: string, iid: number, title: string): MergeRequestInfo
 const EMPTY: AnalysisResult = { base: "b", head: "h", symbols: [], nodes: [], edges: [], files: [], exactness: { exact: 0, total: 0 } };
 
 /** A service whose analyses end at once: review 1 works, review 2 fails. */
-async function start(adminUsers: string) {
+async function start(adminUsers: string, logStore?: LogFile) {
   const host = {
     currentUser: async () => ({ name: "Ali R", username: "Ali" }),
     getMergeRequest: async (_p: string, iid: number) => mrOf("team/api", iid, iid === 2 ? "<img src=x onerror=alert(1)>" : "Trim emails"),
@@ -49,6 +50,7 @@ async function start(adminUsers: string) {
     workers: () => ({ running: 1, waiting: 2, max: 2, memoryMb: 2048 }),
     storage: async () => ({ projects: [{ name: "team_api", bytes: 5 * 1024 * 1024, lastUsed: Date.now() }], totalBytes: 5 * 1024 * 1024, maxBytes: 15 * 1024 ** 3 }),
     log: () => {},
+    logStore,
   });
   servers.push(server);
   await new Promise<void>((r) => server.listen(0, r));
@@ -87,6 +89,25 @@ describe("dashboard", () => {
     expect(JSON.stringify(await data.json())).not.toContain("team/api");
     // ...and gets no link to it.
     expect(await (await app.get("/", app.cookie)).text()).not.toContain("/dashboard");
+  });
+
+  it("keeps the log across a restart", async () => {
+    const path = join(dataDir, "logs", "diffmap.log");
+    const first = new LogFile(path);
+    const a = await start("ali", first);
+    await a.open(1);
+    await a.get("/team/api/-/merge_requests/1", a.cookie); // ready now: logs "map: team/api!1 for @Ali"
+    await first.close();
+
+    // A new process: the same file, a new service.
+    const b = await start("ali", new LogFile(path));
+    const d = await (await b.get("/api/dashboard", b.cookie)).json();
+    const texts = d.log.map((l: { text: string }) => l.text);
+    expect(texts.filter((t: string) => t.startsWith("diffmap started"))).toHaveLength(2);
+    expect(texts).toContain("map: team/api!1 for @Ali");
+    // The lines from before come first, with their own times.
+    expect(texts.indexOf("map: team/api!1 for @Ali")).toBeLessThan(texts.lastIndexOf(texts.find((t: string) => t.startsWith("diffmap started"))));
+    expect(d.log.every((l: { at: number }) => typeof l.at === "number")).toBe(true);
   });
 
   it("shows what is running, what ran and how it ended", async () => {

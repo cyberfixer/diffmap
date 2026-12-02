@@ -276,7 +276,7 @@ sequenceDiagram
 | Labels and pipelines | [html/badges.ts](src/interfaces/html/badges.ts) | Labels in GitLab's colours (scoped labels split in two) and pipeline status badges, drawn the same on the server and in the browser. |
 | Profile pictures | [server/server.ts](src/interfaces/server/server.ts) (`/avatar`), [html/badges.ts](src/interfaces/html/badges.ts) | The pages load pictures from `/avatar?src=<GitLab's avatar URL>`. The server only fetches GitLab uploads (from `GITLAB_URL`, whatever host GitLab wrote) and Gravatar, only for signed-in people, only PNG, JPEG, GIF or WebP up to 1 MB, and keeps them in memory for a day. Initials show under each picture until it loads, and stay when it can't. |
 | Details panel | [html/html-client-mr.ts](src/interfaces/html/html-client-mr.ts) | The review page's Details panel and its pickers; they use `GET …/labels`, `GET …/members?q=` and `POST …/details`. |
-| Logs | [server/safe-log.ts](src/interfaces/server/safe-log.ts) | Every log line passes through it: no query strings, sign-in codes or tokens are ever written. |
+| Logs | [server/safe-log.ts](src/interfaces/server/safe-log.ts), [storage/log-file.ts](src/infrastructure/storage/log-file.ts) | Every log line passes through safe-log: no query strings, sign-in codes or tokens are ever written. Lines go to stdout and to `$DATA_DIR/logs/diffmap.log` (JSON lines, 5 MB then `.1`); at startup the newest 200 are read back for the dashboard. On SIGTERM/SIGINT the service notes it and writes out the last lines before exiting. |
 
 **Comments:** a click on a line number in a changed file posts a GitLab diff
 comment at that line. A line in a file outside the MR (a caller card) can't carry

@@ -51,6 +51,8 @@ export interface AppDeps {
   storage?: () => Promise<RepoCacheUsage>;
   /** How profile pictures are fetched (tests pass a fake). */
   fetchImpl?: typeof fetch;
+  /** Where log lines are kept so they outlive a restart (the dashboard shows them). */
+  logStore?: { recent(n: number): { at: number; text: string }[]; append(entry: { at: number; text: string }): void };
 }
 
 const COOKIE = "diffmap_session";
@@ -232,13 +234,18 @@ export function createApp(deps: AppDeps): Server {
   // Every log line goes through redactSecrets: no query string or sign-in code is ever written.
   const write = deps.log ?? ((m: string) => console.log(m));
   // The newest lines are also kept for the dashboard (already without secrets).
-  const recentLog: { at: number; text: string }[] = [];
+  // Lines from before a restart come back from the log file.
+  const recentLog: { at: number; text: string }[] = deps.logStore?.recent(200) ?? [];
   const log = (m: string, values: string[] = []) => {
     const text = redactSecrets(m, values);
-    recentLog.push({ at: Date.now(), text });
+    const entry = { at: Date.now(), text };
+    recentLog.push(entry);
     if (recentLog.length > 200) recentLog.splice(0, recentLog.length - 200);
+    deps.logStore?.append(entry);
     write(text);
   };
+  // Marks where one run of the service ends and the next begins.
+  if (deps.logStore) log(`diffmap started: ${host.name} ${config.hostUrl}, ${config.mode === "view" || !deps.oauth ? "view-only" : "full"} mode`);
   const startedAt = Date.now();
   const secure = config.publicUrl.startsWith("https://");
   const counters = { mapsOpened: 0, signIns: 0 };
