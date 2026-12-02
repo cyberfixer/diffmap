@@ -2,14 +2,20 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import {
   HostError,
   RepoTooBigError,
+  type Label,
   type LinePosition,
+  type MergeRequestEdit,
+  type MergeRequestOrder,
   type MergeRequestState,
+  type Pipeline,
+  type ProjectOrder,
   type ProjectSummary,
   type MergeRequestHostPort,
   type ReviewProgressPort,
 } from "../../application/ports/merge-request.port.js";
 import type { ReviewMergeRequestUseCase } from "../../application/use-cases/review-merge-request.js";
 import { folderView } from "../../application/project-tree.js";
+import { mapLimit } from "../../application/map-limit.js";
 import type { SyntaxHighlighterPort } from "../../application/ports/syntax-highlighter.port.js";
 import { pkcePair, type OAuthTokens } from "../../infrastructure/gitlab/gitlab-oauth.js";
 import { renderHtml } from "../html/render-html.js";
@@ -46,7 +52,9 @@ export interface AppDeps {
 }
 
 const COOKIE = "diffmap_session";
-const MR_API = /^\/api\/(.+?)\/-\/merge_requests\/(\d+)\/(discussions|approve|unapprove|viewed|status|discussions\/([^/]+)\/notes)$/;
+const MR_API = /^\/api\/(.+?)\/-\/merge_requests\/(\d+)\/(discussions|approve|unapprove|viewed|status|labels|members|details|discussions\/([^/]+)\/notes)$/;
+/** Approvals and pipelines of a page of merge requests, asked for by the list after it shows. */
+const MR_SUMMARY_API = /^\/api\/(.+?)\/-\/merge_requests\/summary$/;
 const MAX_BODY = 64 * 1024;
 
 class HttpError extends Error {
@@ -104,8 +112,23 @@ const STATES: MergeRequestState[] = ["opened", "merged", "closed", "all"];
 
 /** The folder pages are built from all of a person's projects, read 100 at a time up to this many pages. */
 const MAX_PROJECT_PAGES = 20;
-/** How long that list is kept for a session, so moving between folders doesn't ask GitLab each time. */
-const PROJECTS_TTL_MS = 60_000;
+/** That list is used as is for this long... */
+const PROJECTS_FRESH_MS = 2 * 60_000;
+/** ...and up to this old while a fresh one is read in the background. */
+const PROJECTS_STALE_MS = 30 * 60_000;
+/** Sizes and labels are kept this long per session. */
+const DETAILS_TTL_MS = 10 * 60_000;
+
+const PROJECT_ORDERS: ProjectOrder[] = ["name", "activity"];
+const MR_ORDERS: MergeRequestOrder[] = ["updated", "created", "title"];
+const SORT_COOKIES = { projects: "diffmap_sort_projects", mrs: "diffmap_sort_mrs" } as const;
+
+/** A list of ids from a JSON body, or undefined when the field is left out. */
+function readIds(v: unknown, name: string): number[] | undefined {
+  if (v === undefined) return undefined;
+  if (!Array.isArray(v) || v.length > 100 || !v.every((x) => Number.isInteger(x) && x > 0)) throw new HttpError(400, `${name} must be a list of user ids.`);
+  return v as number[];
+}
 
 function cookies(req: IncomingMessage): Record<string, string> {
   const out: Record<string, string> = {};
@@ -186,6 +209,7 @@ export function createApp(deps: AppDeps): Server {
     write(text);
   };
   const startedAt = Date.now();
+  const secure = config.publicUrl.startsWith("https://");
   const counters = { mapsOpened: 0, signIns: 0 };
   /** The dashboard names projects and review titles, so it is for the people in ADMIN_USERS only. */
   const isAdmin = (s: Session) => config.adminUsers.includes(s.user.username.toLowerCase());
@@ -207,27 +231,93 @@ export function createApp(deps: AppDeps): Server {
       log: recentLog.slice(-100),
     };
   };
-  /** All projects the session's user is a member of, kept for a minute. */
+  /**
+   * All projects the session's user is a member of, without sizes (much quicker
+   * for GitLab). Pages after the first are read side by side. A list up to
+   * PROJECTS_STALE_MS old is shown at once while a fresh one is read behind it.
+   */
   const projectLists = new WeakMap<Session, { at: number; list: Promise<{ items: ProjectSummary[]; truncated: boolean }> }>();
+  const readAllProjects = async (s: Session) => {
+    const client = deps.hostFor(tokenFor(s));
+    const first = await client.listProjects({ page: 1, perPage: 100, withSize: false });
+    const items = [...first.items];
+    if (!first.hasMore) return { items, truncated: false };
+    if (first.totalPages) {
+      const last = Math.min(first.totalPages, MAX_PROJECT_PAGES);
+      const pages = Array.from({ length: last - 1 }, (_, i) => i + 2);
+      for (const p of await mapLimit(pages, 4, (page) => client.listProjects({ page, perPage: 100, withSize: false }))) items.push(...p.items);
+      return { items, truncated: first.totalPages > MAX_PROJECT_PAGES };
+    }
+    // GitLab leaves the total out for very long lists: read on until the end.
+    for (let page = 2; page <= MAX_PROJECT_PAGES; page++) {
+      const p = await client.listProjects({ page, perPage: 100, withSize: false });
+      items.push(...p.items);
+      if (!p.hasMore) return { items, truncated: false };
+    }
+    return { items, truncated: true };
+  };
   const allProjects = (s: Session) => {
     const kept = projectLists.get(s);
-    if (kept && Date.now() - kept.at < PROJECTS_TTL_MS) return kept.list;
-    const client = deps.hostFor(tokenFor(s));
-    const list = (async () => {
-      const items: ProjectSummary[] = [];
-      for (let page = 1; page <= MAX_PROJECT_PAGES; page++) {
-        const p = await client.listProjects({ page, perPage: 100 });
-        items.push(...p.items);
-        if (!p.hasMore) return { items, truncated: false };
-      }
-      return { items, truncated: true };
-    })();
+    const age = kept ? Date.now() - kept.at : Infinity;
+    if (kept && age < PROJECTS_FRESH_MS) return kept.list;
+    const list = readAllProjects(s);
+    if (kept && age < PROJECTS_STALE_MS) {
+      // Answer with the older list now; use the new one once it has arrived.
+      list.then(() => projectLists.set(s, { at: Date.now(), list }), () => {});
+      kept.at = Date.now() - PROJECTS_FRESH_MS + 30_000; // don't start another read for 30 s
+      return kept.list;
+    }
     projectLists.set(s, { at: Date.now(), list });
     list.catch(() => projectLists.delete(s));
     return list;
   };
 
-  const secure = config.publicUrl.startsWith("https://");
+  /** Project sizes for the folder pages, asked for after the page shows. */
+  const sizesBySession = new WeakMap<Session, Map<string, { at: number; bytes: number | null }>>();
+  const projectSizes = async (s: Session, paths: string[]): Promise<Record<string, number | null>> => {
+    let kept = sizesBySession.get(s);
+    if (!kept) sizesBySession.set(s, (kept = new Map()));
+    const client = deps.hostFor(tokenFor(s));
+    const out: Record<string, number | null> = {};
+    await mapLimit(paths, 8, async (path) => {
+      const k = kept!.get(path);
+      if (k && Date.now() - k.at < DETAILS_TTL_MS) return void (out[path] = k.bytes);
+      const bytes = await client.getProject(path).then((p) => p.repositoryBytes, () => null);
+      kept!.set(path, { at: Date.now(), bytes });
+      out[path] = bytes;
+    });
+    return out;
+  };
+
+  /** A project's labels with their colours, kept for a while per session. */
+  const labelsBySession = new WeakMap<Session, Map<string, { at: number; labels: Promise<Label[]> }>>();
+  const projectLabels = (s: Session, projectPath: string, fresh = false): Promise<Label[]> => {
+    let kept = labelsBySession.get(s);
+    if (!kept) labelsBySession.set(s, (kept = new Map()));
+    const k = kept.get(projectPath);
+    if (k && !fresh && Date.now() - k.at < DETAILS_TTL_MS) return k.labels;
+    const client = deps.hostFor(tokenFor(s));
+    const labels = client.listLabels ? client.listLabels(projectPath).catch((): Label[] => []) : Promise.resolve([]);
+    kept.set(projectPath, { at: Date.now(), labels });
+    return labels;
+  };
+  /** Label names with their colours; a name the project doesn't list gets a plain grey. */
+  const withColors = async (s: Session, projectPath: string, names: string[]): Promise<Label[]> => {
+    let known = await projectLabels(s, projectPath);
+    if (names.some((n) => !known.some((l) => l.name === n))) known = await projectLabels(s, projectPath, true);
+    return names.map((n) => known.find((l) => l.name === n) ?? { name: n, color: "#737278", textColor: "#FFFFFF", description: "" });
+  };
+
+  /** The order a list is sorted in: from the link, else the last one picked (kept in a cookie). */
+  const sortOf = <T extends string>(req: IncomingMessage, url: URL, kind: keyof typeof SORT_COOKIES, allowed: T[]): { order: T; cookie?: string } => {
+    const asked = url.searchParams.get("sort");
+    const picked = allowed.find((o) => o === asked);
+    if (picked) {
+      return { order: picked, cookie: `${SORT_COOKIES[kind]}=${picked}; Path=/; SameSite=Lax; Max-Age=${365 * 24 * 3600}${secure ? "; Secure" : ""}` };
+    }
+    return { order: allowed.find((o) => o === cookies(req)[SORT_COOKIES[kind]]) ?? allowed[0] };
+  };
+
   const refreshing = new WeakMap<Session, Promise<void>>();
 
   /** The session's access token, refreshed shortly before it expires. */
@@ -344,19 +434,28 @@ export function createApp(deps: AppDeps): Server {
       if (link) return redirect(res, host.pathFor(link.projectPath, link.number));
       const project = q ? parseProjectLink(q) : null;
       if (project) return redirect(res, host.projectPathFor(project));
-      const common = { user: session.user, host, search: q, maxRepoBytes: deps.review.sizeLimit, admin: isAdmin(session) };
+      const { order, cookie: sortCookie } = sortOf(req, url, "projects", PROJECT_ORDERS);
+      const extra: Record<string, string> = sortCookie ? { "Set-Cookie": sortCookie } : {};
+      const common = { user: session.user, host, search: q, order, maxRepoBytes: deps.review.sizeLimit, admin: isAdmin(session) };
       if (q) {
-        const results = await deps.hostFor(tokenFor(session)).listProjects({ search: q, page: pageOf(url.searchParams.get("page")) });
-        return send(res, 200, projectsPage({ ...common, results }));
+        const results = await deps.hostFor(tokenFor(session)).listProjects({ search: q, page: pageOf(url.searchParams.get("page")), order });
+        return send(res, 200, projectsPage({ ...common, results }), undefined, extra);
       }
       const { items, truncated } = await allProjects(session);
-      return send(res, 200, projectsPage({ ...common, folder: folderView(items, "")!, truncated }));
+      const folder = folderView(items, "", order)!;
+      return send(res, 200, projectsPage({ ...common, folder, folderPage: pageOf(url.searchParams.get("page")), truncated }), undefined, extra);
+    }
+    if (method === "GET" && path === "/api/projects/sizes") {
+      if (!session) return json(res, 401, { error: "Not signed in." });
+      const paths = [...new Set(url.searchParams.getAll("p").filter(Boolean))].slice(0, 60);
+      return json(res, 200, { sizes: await projectSizes(session, paths) });
     }
     const group = method === "GET" ? host.parseGroupPath(path) : null;
     if (group !== null) {
       if (!session) return redirect(res, loginUrl(path));
+      const { order, cookie: sortCookie } = sortOf(req, url, "projects", PROJECT_ORDERS);
       const { items, truncated } = await allProjects(session);
-      const folder = folderView(items, group);
+      const folder = folderView(items, group, order);
       if (!folder) {
         // GitLab paths ignore letter case; go to the real spelling.
         const lower = group.toLowerCase() + "/";
@@ -367,7 +466,12 @@ export function createApp(deps: AppDeps): Server {
       return send(
         res,
         200,
-        projectsPage({ user: session.user, host, search: "", folder, truncated, maxRepoBytes: deps.review.sizeLimit, admin: isAdmin(session) }),
+        projectsPage({
+          user: session.user, host, search: "", order, folder, folderPage: pageOf(url.searchParams.get("page")), truncated,
+          maxRepoBytes: deps.review.sizeLimit, admin: isAdmin(session),
+        }),
+        undefined,
+        sortCookie ? { "Set-Cookie": sortCookie } : {},
       );
     }
     if (method === "GET" && (path === "/dashboard" || path === "/api/dashboard")) {
@@ -386,7 +490,33 @@ export function createApp(deps: AppDeps): Server {
       return redirect(res, q ? `/?${new URLSearchParams({ q })}` : "/");
     }
 
+    const summary = method === "GET" ? path.match(MR_SUMMARY_API) : null;
+    if (summary) {
+      if (!session) return json(res, 401, { error: "Not signed in." });
+      const projectPath = decodePath(summary[1]);
+      const iids = [...new Set((url.searchParams.get("iids") ?? "").split(",").map(Number).filter((n) => Number.isInteger(n) && n > 0))].slice(0, 50);
+      const client = deps.hostFor(tokenFor(session));
+      const items: Record<number, { approvals: { count: number; required: number; left: number } | null; pipeline: Pipeline | null }> = {};
+      await mapLimit(iids, 6, async (iid) => {
+        const [a, pipeline] = await Promise.all([
+          client.getApprovals(projectPath, iid).catch(() => null),
+          client.getPipeline ? client.getPipeline(projectPath, iid).catch(() => null) : null,
+        ]);
+        items[iid] = { approvals: a ? { count: a.approvedBy.length, required: a.required ?? 0, left: a.left ?? 0 } : null, pipeline };
+      });
+      return json(res, 200, { items });
+    }
+
     const api = path.match(MR_API);
+    if (api && method === "GET" && (api[3] === "labels" || api[3] === "members")) {
+      if (!session) return json(res, 401, { error: "Not signed in." });
+      const projectPath = decodePath(api[1]);
+      const client = deps.hostFor(tokenFor(session));
+      if (api[3] === "labels") return json(res, 200, { labels: await projectLabels(session, projectPath) });
+      if (!client.searchMembers) throw new HttpError(501, "Not available.");
+      const q = (url.searchParams.get("q") ?? "").trim().slice(0, 100);
+      return json(res, 200, { users: await client.searchMembers(projectPath, q) });
+    }
     if (api && method === "GET" && api[3] === "status") {
       if (!session) return json(res, 401, { error: "Not signed in." });
       const token = tokenFor(session);
@@ -409,6 +539,23 @@ export function createApp(deps: AppDeps): Server {
         return json(res, 200, { viewed });
       }
       if (viewOnly) throw new HttpError(403, "View-only mode: comments and approvals are turned off.");
+      if (api[3] === "details") {
+        if (!host.updateMergeRequest) throw new HttpError(501, "Not available.");
+        const edit: MergeRequestEdit = {};
+        if (body.labels !== undefined) {
+          if (!Array.isArray(body.labels) || body.labels.length > 100 || !body.labels.every((l) => typeof l === "string" && l && !l.includes(","))) {
+            throw new HttpError(400, "labels must be a list of label names.");
+          }
+          edit.labels = body.labels as string[];
+        }
+        edit.assigneeIds = readIds(body.assigneeIds, "assigneeIds");
+        edit.reviewerIds = readIds(body.reviewerIds, "reviewerIds");
+        const mr = await host.getMergeRequest(projectPath, iid);
+        const people = await host.updateMergeRequest(mr, edit);
+        log(`details: ${mr.projectPath}!${iid} by @${session.user.username}`);
+        return json(res, 200, { ...people, labels: await withColors(session, mr.projectPath, people.labels) });
+      }
+      if (api[3] === "labels" || api[3] === "members" || api[3] === "status") throw new HttpError(405, "Use GET.");
       if (api[3] === "approve" || api[3] === "unapprove") {
         return json(res, 200, await deps.review.setApproval(host, projectPath, iid, api[3] === "approve"));
       }
@@ -428,17 +575,20 @@ export function createApp(deps: AppDeps): Server {
     if (listOf) {
       if (!session) return redirect(res, loginUrl(path + url.search));
       const state = STATES.find((s) => s === url.searchParams.get("state")) ?? "opened";
+      const { order, cookie: sortCookie } = sortOf(req, url, "mrs", MR_ORDERS);
       const client = deps.hostFor(tokenFor(session));
       const [project, mergeRequests] = await Promise.all([
         client.getProject(listOf),
-        client.listMergeRequests(listOf, { state, page: pageOf(url.searchParams.get("page")) }),
+        client.listMergeRequests(listOf, { state, order, page: pageOf(url.searchParams.get("page")) }),
       ]);
       // GitLab also finds a project by an old path or other letter case; show the real one.
       if (project.path !== listOf) return redirect(res, host.projectPathFor(project.path) + url.search);
       return send(
         res,
         200,
-        mergeRequestsPage({ user: session.user, host, project, state, mergeRequests, maxRepoBytes: deps.review.sizeLimit, admin: isAdmin(session) }),
+        mergeRequestsPage({ user: session.user, host, project, state, order, mergeRequests, maxRepoBytes: deps.review.sizeLimit, admin: isAdmin(session) }),
+        undefined,
+        sortCookie ? { "Set-Cookie": sortCookie } : {},
       );
     }
 
@@ -456,6 +606,12 @@ export function createApp(deps: AppDeps): Server {
       }
       counters.mapsOpened++;
       log(`map: ${review.mr.projectPath}!${iid} for @${session.user.username}`);
+      const client = deps.hostFor(token);
+      const [viewed, participants, labels] = await Promise.all([
+        deps.viewed.getViewed(session.user.username, review.mr.projectPath, iid),
+        client.listParticipants ? client.listParticipants(review.mr.projectPath, iid).catch(() => []) : [],
+        withColors(session, review.mr.projectPath, review.mr.labels ?? []),
+      ]);
       const html = renderHtml(review.result, deps.highlighters ?? [], {
         mr: {
           readOnly: viewOnly,
@@ -468,7 +624,9 @@ export function createApp(deps: AppDeps): Server {
           user: session.user,
           apiBase,
           indexState: review.indexState,
-          viewed: await deps.viewed.getViewed(session.user.username, review.mr.projectPath, iid),
+          viewed,
+          labels,
+          participants,
         },
       });
       return send(res, 200, html);

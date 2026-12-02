@@ -190,8 +190,14 @@ member of) the way GitLab does: **groups are folders**. Open a group to see its
 subgroups, then its projects, each with the size of its code; the path at the top
 leads back up. Its address mirrors GitLab's (`/groups/team/backend`). Type in the
 box to search all your projects at once. Click a project to see its **merge
-requests** (Open, Merged, Closed or All, most recently updated first), and click one
-to open it as a map.
+requests** (Open, Merged, Closed or All), each with its labels in GitLab's colours,
+its pipeline's status and how many have approved, and click one to open it as a map.
+
+**Sort by** next to each list picks the order: projects and groups by name or last
+activity, merge requests by last updated, newest or title. The last pick is
+remembered in your browser. Long lists come in pages (50 entries in a folder, 20
+merge requests). The folders open quickly: diffmap reads your projects without their
+sizes and fills the sizes in after the page shows.
 
 Every page has a **back button** at the top left to the level above: from a map to
 its project's merge requests, from there to the project's group, from a group to
@@ -227,7 +233,15 @@ In full mode you can also:
   as a file comment (GitLab 16.4 or newer; an older GitLab gets a
   general comment that names the file).
 - **Reply:** existing comments show under their lines; click **Reply**.
-- **Approve:** works like GitLab's button; **Revoke approval** takes it back.
+- **Approve:** works like GitLab's button; **Revoke approval** takes it back. The
+  top bar shows how many have approved, against how many the rules ask for
+  ("1 of 2 approvals").
+- **Details:** the pipeline's status and the labels are under the title. The
+  **Details** button opens a panel with the pipeline, who approved, the
+  assignees, reviewers, labels and participants. **Edit** next to assignees,
+  reviewers or labels opens a list to search and tick; **Apply** saves it in GitLab.
+
+In view-only mode the Details panel shows the same, without Edit.
 
 In both modes, the **Viewed** tick on each file tracks your progress. It is
 saved on the server for your user, so it stays after closing the browser. If a

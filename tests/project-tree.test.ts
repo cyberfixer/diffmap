@@ -37,7 +37,35 @@ describe("projects as folders", () => {
     expect(folderView([p("team/api", "Team / API"), p("teamwork/x", "Teamwork / X")], "team")!.projects.map((x) => x.path)).toEqual(["team/api"]);
   });
 
+  it("sorts by name, or newest activity first", () => {
+    const byActivity = folderView(projects, "team/backend", "activity")!;
+    expect(byActivity.projects.map((x) => x.path)).toEqual(["team/backend/auth", "team/backend/billing"]);
+    const team = folderView([p("t/a", "T / A", "2026-01-01T00:00:00Z"), p("t/z", "T / Z", "2026-12-01T00:00:00Z")], "t", "activity")!;
+    expect(team.projects.map((x) => x.path)).toEqual(["t/z", "t/a"]);
+    expect(folderView([p("t/a", "T / A", "2026-01-01T00:00:00Z"), p("t/z", "T / Z", "2026-12-01T00:00:00Z")], "t", "name")!.projects.map((x) => x.path)).toEqual(["t/a", "t/z"]);
+  });
+
   it("uses the path when a name has a slash of its own", () => {
     expect(folderView([p("a/b", "A / B / C")], "")!.folders[0].name).toBe("a");
+  });
+});
+
+describe("folder pages", () => {
+  it("show 50 entries a page, folders first", async () => {
+    const { projectsPage } = await import("../src/interfaces/server/pages.js");
+    const { gitlabProfile } = await import("../src/interfaces/server/host-profile.js");
+    const many = [...Array.from({ length: 10 }, (_, i) => p(`g/sub${i}/x`, `G / Sub${i} / X`)), ...Array.from({ length: 45 }, (_, i) => p(`g/p${String(i).padStart(2, "0")}`, `G / P${String(i).padStart(2, "0")}`))];
+    const folder = folderView(many, "g")!;
+    const view = { user: { name: "A", username: "a" }, host: gitlabProfile("https://gitlab.test"), search: "", order: "name" as const, maxRepoBytes: null, folder };
+    const one = projectsPage({ ...view, folderPage: 1 });
+    expect(one).toContain("Subgroups · 10");
+    expect(one).toContain("Projects · 45");
+    expect(one).toContain('href="/g/p39/-/merge_requests"');
+    expect(one).not.toContain('href="/g/p40/-/merge_requests"');
+    expect(one).toContain('href="/groups/g?page=2" rel="next"');
+    const two = projectsPage({ ...view, folderPage: 2 });
+    expect(two).not.toContain("Subgroups ·");
+    expect(two).toContain('href="/g/p44/-/merge_requests"');
+    expect(two).toContain('href="/groups/g?page=1" rel="prev"');
   });
 });

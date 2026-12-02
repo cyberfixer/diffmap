@@ -137,7 +137,7 @@ describe("view-only mode (no GitLab application)", () => {
     expect(html).toContain('<body class="mr">'); // no "mr-write": line numbers are not clickable
   });
 
-  it("refuses comments, replies and approvals on the server too", async () => {
+  it("refuses comments, replies, approvals and label or people changes on the server too", async () => {
     const cookie = cookieOf(await signIn(GOOD));
     const api = "/api/team/api/-/merge_requests/7";
     for (const [path, body] of [
@@ -145,6 +145,7 @@ describe("view-only mode (no GitLab application)", () => {
       ["/discussions/d1/notes", { body: "x" }],
       ["/approve", {}],
       ["/unapprove", {}],
+      ["/details", { labels: ["bug"] }],
     ] as const) {
       const r = await fetch(base + api + path, { method: "POST", headers: { cookie, "Content-Type": "application/json" }, body: JSON.stringify(body) });
       expect(r.status).toBe(403);
