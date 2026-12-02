@@ -3,9 +3,16 @@ import {
   PositionRejectedError,
   type Approvals,
   type IndexLookup,
+  type Label,
+  type MergeRequestEdit,
   type MergeRequestHostPort,
   type MergeRequestInfo,
+  type MergeRequestOrder,
+  type MergeRequestPeople,
   type MergeRequestState,
+  type Pipeline,
+  type ProjectOrder,
+  type UserRef,
   type MergeRequestSummary,
   type NewComment,
   type Page,
@@ -18,7 +25,9 @@ import {
 type Fetch = typeof fetch;
 
 // The parts of GitLab's REST API responses that diffmap reads.
-interface GlUser { name: string; username: string }
+interface GlUser { name: string; username: string; id?: number; avatar_url?: string | null; state?: string }
+interface GlLabel { name: string; color: string; text_color?: string; description?: string | null }
+interface GlPipeline { id: number; status: string; web_url: string }
 interface GlNote {
   id: number;
   body: string;
@@ -50,9 +59,52 @@ interface GlMergeRequest {
   updated_at: string;
   web_url: string;
   user_notes_count?: number;
+  /** With `with_labels_details=true`: objects; otherwise names. */
+  labels?: (GlLabel | string)[];
+}
+interface GlMergeRequestFull {
+  iid: number;
+  title: string;
+  web_url: string;
+  state: string;
+  author: GlUser;
+  source_branch: string;
+  target_branch: string;
+  project_id: number;
+  diff_refs: { base_sha: string; head_sha: string; start_sha: string } | null;
+  labels?: string[];
+  assignees?: GlUser[];
+  reviewers?: GlUser[];
+  head_pipeline?: GlPipeline | null;
 }
 
 const person = (u: GlUser): Person => ({ name: u.name, username: u.username });
+const userRef = (u: GlUser): UserRef => ({ id: u.id ?? 0, name: u.name, username: u.username, avatarUrl: u.avatar_url ?? null });
+
+/** GitLab's colours, with black or white text when GitLab doesn't say which reads best. */
+export function toLabel(l: GlLabel | string): Label {
+  if (typeof l === "string") return { name: l, color: "#6699cc", textColor: "#FFFFFF", description: "" };
+  return { name: l.name, color: l.color, textColor: l.text_color ?? readableText(l.color), description: l.description ?? "" };
+}
+
+function readableText(hex: string): string {
+  const m = /^#?([0-9a-f]{6})$/i.exec(hex);
+  if (!m) return "#FFFFFF";
+  const n = parseInt(m[1], 16);
+  const lum = (0.299 * (n >> 16) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255)) / 255;
+  return lum > 0.5 ? "#333238" : "#FFFFFF";
+}
+
+const toPipeline = (p: GlPipeline | null | undefined): Pipeline | null =>
+  p ? { id: p.id, status: p.status, webUrl: p.web_url } : null;
+
+const PROJECT_ORDER: Record<ProjectOrder, [string, string]> = { activity: ["last_activity_at", "desc"], name: ["name", "asc"] };
+const MR_ORDER: Record<MergeRequestOrder, [string, string]> = {
+  updated: ["updated_at", "desc"],
+  created: ["created_at", "desc"],
+  title: ["title", "asc"],
+};
+
 
 const repositoryBytes = (p: GlProject): number | null =>
   typeof p.statistics?.repository_size === "number" ? p.statistics.repository_size : null;
@@ -77,6 +129,7 @@ const toMergeRequestSummary = (m: GlMergeRequest): MergeRequestSummary => ({
   updatedAt: m.updated_at,
   webUrl: m.web_url,
   comments: m.user_notes_count ?? 0,
+  labels: (m.labels ?? []).map(toLabel),
 });
 
 function toDiscussion(d: GlDiscussion): ReviewDiscussion | null {
@@ -121,7 +174,13 @@ export class GitLabClient implements MergeRequestHostPort {
   /** One page of a list; GitLab says in a header whether there is another. */
   private async page<T, U>(path: string, page: number, map: (item: T) => U): Promise<Page<U>> {
     const { data, headers } = await this.request<T[]>("GET", `${path}${path.includes("?") ? "&" : "?"}page=${page}`);
-    return { items: data.map(map), page, hasMore: Boolean(headers.get("x-next-page")) };
+    const total = Number(headers.get("x-total-pages"));
+    return {
+      items: data.map(map),
+      page,
+      hasMore: Boolean(headers.get("x-next-page")),
+      ...(total > 0 ? { totalPages: total } : {}),
+    };
   }
 
   private async request<T>(method: string, path: string, body?: unknown): Promise<{ data: T; headers: Headers }> {
@@ -185,13 +244,17 @@ export class GitLabClient implements MergeRequestHostPort {
     return person(await this.call<GlUser>("GET", "/user"));
   }
 
-  async listProjects(opts: { search?: string; page?: number; perPage?: number } = {}): Promise<Page<ProjectSummary>> {
+  async listProjects(
+    opts: { search?: string; page?: number; perPage?: number; order?: ProjectOrder; withSize?: boolean } = {},
+  ): Promise<Page<ProjectSummary>> {
+    const [orderBy, sort] = PROJECT_ORDER[opts.order ?? "activity"];
     const q = new URLSearchParams({
       membership: "true",
       archived: "false",
-      statistics: "true",
-      order_by: "last_activity_at",
-      sort: "desc",
+      // Sizes make GitLab work harder; "simple" answers are much quicker to make.
+      ...(opts.withSize === false ? { simple: "true" } : { statistics: "true" }),
+      order_by: orderBy,
+      sort,
       per_page: String(opts.perPage ?? 20),
     });
     if (opts.search) {
@@ -207,13 +270,15 @@ export class GitLabClient implements MergeRequestHostPort {
 
   async listMergeRequests(
     projectPath: string,
-    opts: { state?: MergeRequestState; search?: string; page?: number; perPage?: number } = {},
+    opts: { state?: MergeRequestState; search?: string; page?: number; perPage?: number; order?: MergeRequestOrder } = {},
   ): Promise<Page<MergeRequestSummary>> {
+    const [orderBy, sort] = MR_ORDER[opts.order ?? "updated"];
     const q = new URLSearchParams({
       state: opts.state ?? "opened",
-      order_by: "updated_at",
-      sort: "desc",
+      order_by: orderBy,
+      sort,
       per_page: String(opts.perPage ?? 20),
+      with_labels_details: "true",
     });
     if (opts.search) q.set("search", opts.search);
     return this.page<GlMergeRequest, MergeRequestSummary>(
@@ -223,18 +288,47 @@ export class GitLabClient implements MergeRequestHostPort {
     );
   }
 
+  async getPipeline(projectPath: string, iid: number): Promise<Pipeline | null> {
+    return toPipeline((await this.call<GlMergeRequestFull>("GET", this.mrPath(projectPath, iid))).head_pipeline);
+  }
+
+  async listLabels(projectPath: string): Promise<Label[]> {
+    const out: Label[] = [];
+    for (let page = 1; page <= 10; page++) {
+      const p = await this.page<GlLabel, Label>(
+        `/projects/${encodeURIComponent(projectPath)}/labels?include_ancestor_groups=true&per_page=100`,
+        page,
+        toLabel,
+      );
+      out.push(...p.items);
+      if (!p.hasMore) break;
+    }
+    return out;
+  }
+
+  async searchMembers(projectPath: string, query: string): Promise<UserRef[]> {
+    const q = new URLSearchParams({ per_page: "20", ...(query ? { query } : {}) });
+    const users = await this.call<GlUser[]>("GET", `/projects/${encodeURIComponent(projectPath)}/members/all?${q}`);
+    // The same person can be a member through several groups.
+    const seen = new Set<number>();
+    return users.filter((u) => (u.state ?? "active") === "active" && !seen.has(u.id!) && seen.add(u.id!)).map(userRef);
+  }
+
+  async listParticipants(projectPath: string, iid: number): Promise<UserRef[]> {
+    return (await this.call<GlUser[]>("GET", `${this.mrPath(projectPath, iid)}/participants?per_page=100`)).map(userRef);
+  }
+
+  async updateMergeRequest(mr: MergeRequestInfo, edit: MergeRequestEdit): Promise<MergeRequestPeople> {
+    const body: Record<string, unknown> = {};
+    if (edit.labels) body.labels = edit.labels.join(",");
+    if (edit.assigneeIds) body.assignee_ids = edit.assigneeIds;
+    if (edit.reviewerIds) body.reviewer_ids = edit.reviewerIds;
+    const m = await this.call<GlMergeRequestFull>("PUT", this.mrPath(mr.projectPath, mr.iid), body);
+    return { labels: m.labels ?? [], assignees: (m.assignees ?? []).map(userRef), reviewers: (m.reviewers ?? []).map(userRef) };
+  }
+
   async getMergeRequest(projectPath: string, iid: number): Promise<MergeRequestInfo> {
-    const mr = await this.call<{
-      iid: number;
-      title: string;
-      web_url: string;
-      state: string;
-      author: GlUser;
-      source_branch: string;
-      target_branch: string;
-      project_id: number;
-      diff_refs: { base_sha: string; head_sha: string; start_sha: string } | null;
-    }>("GET", this.mrPath(projectPath, iid));
+    const mr = await this.call<GlMergeRequestFull>("GET", this.mrPath(projectPath, iid));
     if (!mr.diff_refs) throw new HostError("This merge request has no diff yet.", 409);
     const project = await this.call<GlProject>("GET", `/projects/${mr.project_id}?statistics=true`);
     return {
@@ -253,6 +347,10 @@ export class GitLabClient implements MergeRequestHostPort {
       fetchRef: `refs/merge-requests/${mr.iid}/head`,
       gitUser: "oauth2",
       repositoryBytes: repositoryBytes(project),
+      labels: mr.labels ?? [],
+      assignees: (mr.assignees ?? []).map(userRef),
+      reviewers: (mr.reviewers ?? []).map(userRef),
+      pipeline: toPipeline(mr.head_pipeline),
     };
   }
 
@@ -312,11 +410,15 @@ export class GitLabClient implements MergeRequestHostPort {
       user_has_approved: boolean;
       user_can_approve: boolean;
       approved_by: { user: GlUser }[];
+      approvals_required?: number;
+      approvals_left?: number;
     }>("GET", `${this.mrPath(projectPath, iid)}/approvals`);
     return {
       userHasApproved: a.user_has_approved,
       userCanApprove: a.user_can_approve,
       approvedBy: (a.approved_by ?? []).map((x) => person(x.user)),
+      required: a.approvals_required ?? 0,
+      left: a.approvals_left ?? 0,
     };
   }
 

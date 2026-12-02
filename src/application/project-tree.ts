@@ -1,4 +1,4 @@
-import type { ProjectSummary } from "./ports/merge-request.port.js";
+import type { ProjectOrder, ProjectSummary } from "./ports/merge-request.port.js";
 
 /** A group (or a personal namespace) seen as a folder of projects. */
 export interface FolderSummary {
@@ -44,9 +44,10 @@ const newest = (a: string, b: string): string => (Date.parse(b) > Date.parse(a) 
 
 /**
  * The contents of the folder at `path` ("" for the top), from a list of projects
- * with full paths. Returns null when no project lies inside it.
+ * with full paths, sorted by name or by newest activity. Returns null when no
+ * project lies inside it.
  */
-export function folderView(projects: ProjectSummary[], path: string): FolderView | null {
+export function folderView(projects: ProjectSummary[], path: string, order: ProjectOrder = "name"): FolderView | null {
   const prefix = path ? `${path}/` : "";
   const inside = projects.filter((p) => p.path.startsWith(prefix));
   if (path && inside.length === 0) return null;
@@ -73,6 +74,8 @@ export function folderView(projects: ProjectSummary[], path: string): FolderView
   }
 
   const byName = (a: { name: string }, b: { name: string }) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" });
+  const sorter = (a: { name: string; lastActivityAt: string }, b: { name: string; lastActivityAt: string }) =>
+    order === "activity" ? Date.parse(b.lastActivityAt) - Date.parse(a.lastActivityAt) || byName(a, b) : byName(a, b);
   const segments = path ? path.split("/") : [];
   return {
     path,
@@ -83,7 +86,7 @@ export function folderView(projects: ProjectSummary[], path: string): FolderView
     }),
     folders: [...folders.values()]
       .map(({ children, ...f }) => ({ ...f, folderCount: children.size }))
-      .sort(byName),
-    projects: own.sort(byName),
+      .sort(sorter),
+    projects: own.sort(sorter),
   };
 }

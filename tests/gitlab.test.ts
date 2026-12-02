@@ -2,7 +2,7 @@ import { describe, it, expect, afterEach } from "vitest";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { GitLabClient } from "../src/infrastructure/gitlab/gitlab-client.js";
+import { GitLabClient, toLabel } from "../src/infrastructure/gitlab/gitlab-client.js";
 import { GitLabOAuth, pkcePair } from "../src/infrastructure/gitlab/gitlab-oauth.js";
 import { GitRepoCache, parseGitProgress, receivedBytes } from "../src/infrastructure/git/git-repo-cache.js";
 import { ReviewMergeRequestUseCase, quoteLine } from "../src/application/use-cases/review-merge-request.js";
@@ -154,7 +154,10 @@ describe("GitLabClient", () => {
   });
 
   it("approves at the head commit", async () => {
-    const approvals = { user_has_approved: true, user_can_approve: true, approved_by: [{ user: { name: "Me", username: "me" } }] };
+    const approvals = {
+      user_has_approved: true, user_can_approve: true, approved_by: [{ user: { name: "Me", username: "me" } }],
+      approvals_required: 2, approvals_left: 1,
+    };
     const f = fakeFetch({
       ...mrRoutes,
       [`POST ${MR_PATH}/approve`]: () => [201, {}],
@@ -163,7 +166,7 @@ describe("GitLabClient", () => {
     const client = new GitLabClient("https://gitlab.test", async () => "t", f.impl);
     const a = await client.approve(await client.getMergeRequest("team/api", 42));
 
-    expect(a).toEqual({ userHasApproved: true, userCanApprove: true, approvedBy: [{ name: "Me", username: "me" }] });
+    expect(a).toEqual({ userHasApproved: true, userCanApprove: true, approvedBy: [{ name: "Me", username: "me" }], required: 2, left: 1 });
     expect(f.calls.find((c) => c.url.endsWith("/approve"))!.body).toBe(JSON.stringify({ sha: "h".repeat(40) }));
   });
 });
@@ -187,21 +190,85 @@ describe("GitLabClient lists", () => {
 
   it("lists a project's merge requests by state; no next page means the last one", async () => {
     const f = fakeFetch({
-      "GET /api/v4/projects/team%2Fapi/merge_requests?state=merged&order_by=updated_at&sort=desc&per_page=20&page=1": () => [
+      "GET /api/v4/projects/team%2Fapi/merge_requests?state=merged&order_by=created_at&sort=desc&per_page=20&with_labels_details=true&page=1": () => [
         200,
-        [{ ...MR_JSON, state: "merged", draft: true, updated_at: "2026-12-01T09:00:00Z", user_notes_count: 3 }],
+        [{
+          ...MR_JSON, state: "merged", draft: true, updated_at: "2026-12-01T09:00:00Z", user_notes_count: 3,
+          labels: [{ name: "priority::high", color: "#dc143c", text_color: "#FFFFFF", description: "Soon" }],
+        }],
         { "x-next-page": "" },
       ],
     });
-    const page = await new GitLabClient("https://gitlab.test", async () => "tok", f.impl).listMergeRequests("team/api", { state: "merged" });
+    const page = await new GitLabClient("https://gitlab.test", async () => "tok", f.impl).listMergeRequests("team/api", { state: "merged", order: "created" });
     expect(page.hasMore).toBe(false);
     expect(page.items).toEqual([
       {
         iid: 42, title: "Shorter token lifetime", state: "merged", draft: true, author: { name: "Sara K", username: "sara" },
         sourceBranch: "feature/tokens", targetBranch: "main", updatedAt: "2026-12-01T09:00:00Z",
         webUrl: "https://gitlab.test/team/api/-/merge_requests/42", comments: 3,
+        labels: [{ name: "priority::high", color: "#dc143c", textColor: "#FFFFFF", description: "Soon" }],
       },
     ]);
+  });
+
+  it("lists projects without sizes, by name, quicker for GitLab; says how many pages there are", async () => {
+    const f = fakeFetch({
+      "GET /api/v4/projects?membership=true&archived=false&simple=true&order_by=name&sort=asc&per_page=100&page=1":
+        () => [200, [PROJECT_JSON], { "x-next-page": "2", "x-total-pages": "7" }],
+    });
+    const page = await new GitLabClient("https://gitlab.test", async () => "tok", f.impl).listProjects({ perPage: 100, order: "name", withSize: false, page: 1 });
+    expect(page).toMatchObject({ page: 1, hasMore: true, totalPages: 7 });
+  });
+
+  it("reads labels with their colours, the people who can be picked, and the participants", async () => {
+    const f = fakeFetch({
+      "GET /api/v4/projects/team%2Fapi/labels?include_ancestor_groups=true&per_page=100&page=1": () => [
+        200, [{ name: "bug", color: "#d9534f", text_color: "#FFFFFF", description: null }], { "x-next-page": "2" },
+      ],
+      "GET /api/v4/projects/team%2Fapi/labels?include_ancestor_groups=true&per_page=100&page=2": () => [200, [{ name: "docs", color: "#F0F0F0" }]],
+      "GET /api/v4/projects/team%2Fapi/members/all?per_page=20&query=sa": () => [200, [
+        { id: 5, name: "Sara K", username: "sara", avatar_url: "https://x/a.png", state: "active" },
+        { id: 5, name: "Sara K", username: "sara", state: "active" }, // also a member through a group
+        { id: 6, name: "Sam", username: "sam", state: "blocked" },
+      ]],
+      [`GET ${MR_PATH}/participants?per_page=100`]: () => [200, [{ id: 1, name: "Ali R", username: "ali" }]],
+    });
+    const c = new GitLabClient("https://gitlab.test", async () => "tok", f.impl);
+    expect(await c.listLabels("team/api")).toEqual([
+      { name: "bug", color: "#d9534f", textColor: "#FFFFFF", description: "" },
+      { name: "docs", color: "#F0F0F0", textColor: "#333238", description: "" }, // dark text on a light label
+    ]);
+    expect(await c.searchMembers("team/api", "sa")).toEqual([{ id: 5, name: "Sara K", username: "sara", avatarUrl: "https://x/a.png" }]);
+    expect(await c.listParticipants("team/api", 42)).toEqual([{ id: 1, name: "Ali R", username: "ali", avatarUrl: null }]);
+    expect(toLabel("plain")).toMatchObject({ name: "plain", textColor: "#FFFFFF" });
+  });
+
+  it("reads a merge request's labels, people and pipeline, and changes them", async () => {
+    const full = {
+      ...MR_JSON, labels: ["bug"], assignees: [{ id: 5, name: "Sara K", username: "sara" }], reviewers: [],
+      head_pipeline: { id: 900, status: "running", web_url: "https://gitlab.test/team/api/-/pipelines/900" },
+    };
+    const f = fakeFetch({
+      ...mrRoutes,
+      [`GET ${MR_PATH}`]: () => [200, full],
+      [`PUT ${MR_PATH}`]: (body) => [200, { ...full, labels: ["bug", "docs"], assignees: [], reviewers: [{ id: 7, name: "Omar", username: "omar" }], _sent: body }],
+    });
+    const c = new GitLabClient("https://gitlab.test", async () => "tok", f.impl);
+    const mr = await c.getMergeRequest("team/api", 42);
+    expect(mr).toMatchObject({
+      labels: ["bug"],
+      assignees: [{ id: 5, name: "Sara K", username: "sara", avatarUrl: null }],
+      reviewers: [],
+      pipeline: { id: 900, status: "running", webUrl: "https://gitlab.test/team/api/-/pipelines/900" },
+    });
+    expect(await c.getPipeline("team/api", 42)).toEqual({ id: 900, status: "running", webUrl: "https://gitlab.test/team/api/-/pipelines/900" });
+
+    const people = await c.updateMergeRequest(mr, { labels: ["bug", "docs"], assigneeIds: [], reviewerIds: [7] });
+    expect(JSON.parse(f.calls.find((x) => x.method === "PUT")!.body!)).toEqual({ labels: "bug,docs", assignee_ids: [], reviewer_ids: [7] });
+    expect(people).toEqual({ labels: ["bug", "docs"], assignees: [], reviewers: [{ id: 7, name: "Omar", username: "omar", avatarUrl: null }] });
+    // Only what is asked to change is sent.
+    await c.updateMergeRequest(mr, { reviewerIds: [7] });
+    expect(JSON.parse(f.calls.filter((x) => x.method === "PUT")[1].body!)).toEqual({ reviewer_ids: [7] });
   });
 
   it("gives a merge request the size of its project's code", async () => {

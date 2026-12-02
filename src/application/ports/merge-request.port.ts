@@ -9,6 +9,45 @@ export interface Person {
   username: string;
 }
 
+/** A GitLab user who can be picked (assignee, reviewer) or is taking part. */
+export interface UserRef extends Person {
+  id: number;
+  avatarUrl: string | null;
+}
+
+/** A label and GitLab's colours for it. "scope::value" labels are scoped labels. */
+export interface Label {
+  name: string;
+  color: string; // background, e.g. "#428BCA"
+  textColor: string; // e.g. "#FFFFFF"
+  description: string;
+}
+
+/** The newest pipeline of a merge request's head commit. */
+export interface Pipeline {
+  id: number;
+  /** success | failed | running | pending | canceled | skipped | manual | created | scheduled | ... */
+  status: string;
+  webUrl: string;
+}
+
+/** Changes to a merge request's sidebar: each field left out stays as it is. */
+export interface MergeRequestEdit {
+  labels?: string[];
+  assigneeIds?: number[];
+  reviewerIds?: number[];
+}
+
+/** The sidebar of a merge request: who is on it, its labels, its pipeline. */
+export interface MergeRequestPeople {
+  labels: string[];
+  assignees: UserRef[];
+  reviewers: UserRef[];
+}
+
+export type ProjectOrder = "activity" | "name";
+export type MergeRequestOrder = "updated" | "created" | "title";
+
 export interface MergeRequestInfo {
   projectPath: string; // e.g. "team/api"
   iid: number; // the number shown as !42
@@ -26,6 +65,10 @@ export interface MergeRequestInfo {
   gitUser: string;
   /** Size of the project's git repository in bytes, when GitLab tells (null when it doesn't). */
   repositoryBytes?: number | null;
+  labels?: string[];
+  assignees?: UserRef[];
+  reviewers?: UserRef[];
+  pipeline?: Pipeline | null;
 }
 
 /** A project in the list of projects a person can open. */
@@ -51,6 +94,7 @@ export interface MergeRequestSummary {
   updatedAt: string;
   webUrl: string;
   comments: number;
+  labels: Label[];
 }
 
 /** One page of a longer list. */
@@ -58,6 +102,8 @@ export interface Page<T> {
   items: T[];
   page: number;
   hasMore: boolean;
+  /** How many pages there are, when GitLab says. */
+  totalPages?: number;
 }
 
 export type MergeRequestState = "opened" | "merged" | "closed" | "all";
@@ -90,6 +136,10 @@ export interface Approvals {
   userHasApproved: boolean;
   userCanApprove: boolean;
   approvedBy: Person[];
+  /** Approvals the rules ask for (0 or absent when none are required). */
+  required?: number;
+  /** Approvals still missing. */
+  left?: number;
 }
 
 export interface NewComment {
@@ -143,14 +193,33 @@ export interface MergeRequestHostPort {
   /** Optional: find the CI-built index for the MR's head commit. */
   findIndex?(mr: MergeRequestInfo): Promise<IndexLookup>;
   currentUser(): Promise<Person>;
-  /** Projects the user is a member of, most recently active first; `search` narrows them by name or path. */
-  listProjects(opts: { search?: string; page?: number; perPage?: number }): Promise<Page<ProjectSummary>>;
+  /**
+   * Projects the user is a member of; `search` narrows them by name or path.
+   * `withSize: false` leaves sizes out (null), which GitLab answers much faster.
+   */
+  listProjects(opts: {
+    search?: string;
+    page?: number;
+    perPage?: number;
+    order?: ProjectOrder;
+    withSize?: boolean;
+  }): Promise<Page<ProjectSummary>>;
   getProject(projectPath: string): Promise<ProjectSummary>;
-  /** A project's merge requests, most recently updated first. */
+  /** A project's merge requests, with their labels' colours. */
   listMergeRequests(
     projectPath: string,
-    opts: { state?: MergeRequestState; search?: string; page?: number; perPage?: number },
+    opts: { state?: MergeRequestState; search?: string; page?: number; perPage?: number; order?: MergeRequestOrder },
   ): Promise<Page<MergeRequestSummary>>;
+  /** The pipeline of a merge request's head commit, or null when there is none. */
+  getPipeline?(projectPath: string, iid: number): Promise<Pipeline | null>;
+  /** Labels a project's merge requests can have (its own and its groups'). */
+  listLabels?(projectPath: string): Promise<Label[]>;
+  /** People who can be assignees or reviewers, matching `query`. */
+  searchMembers?(projectPath: string, query: string): Promise<UserRef[]>;
+  /** Everyone taking part in a merge request (author, commenters, assignees, reviewers...). */
+  listParticipants?(projectPath: string, iid: number): Promise<UserRef[]>;
+  /** Set labels, assignees or reviewers. */
+  updateMergeRequest?(mr: MergeRequestInfo, edit: MergeRequestEdit): Promise<MergeRequestPeople>;
   getMergeRequest(projectPath: string, iid: number): Promise<MergeRequestInfo>;
   listDiscussions(projectPath: string, iid: number): Promise<ReviewDiscussion[]>;
   createDiscussion(mr: MergeRequestInfo, comment: NewComment): Promise<ReviewDiscussion>;

@@ -2,8 +2,9 @@
  * Browser script added only when the page shows a merge/pull request from the service:
  * shows existing comment threads on their lines and files, lets the reviewer comment on
  * any line (click its line number) or on a file as a whole (Comment, by its name),
- * reply, and approve. Talks to the diffmap
- * server, which calls GitLab as the signed-in user.
+ * reply, and approve; the Details panel shows the pipeline, approvals, assignees,
+ * reviewers, labels and participants, and edits labels, assignees and reviewers.
+ * Talks to the diffmap server, which calls GitLab as the signed-in user.
  * Kept free of template-literal syntax so it can live in a TS string.
  */
 export const MR_CLIENT_SCRIPT = `
@@ -290,16 +291,25 @@ export const MR_CLIENT_SCRIPT = `
 
   // ── approve ──
   var ab = byId('approve');
+  function approvalsText(a) {
+    var n = a.approvedBy.length;
+    if (a.required) return n + ' of ' + a.required + ' approval' + (a.required === 1 ? '' : 's');
+    return n ? 'Approved by ' + n : '';
+  }
   function showApprovals(a) {
     M.approvals = a;
-    ab.textContent = a.userHasApproved ? 'Revoke approval' : 'Approve';
-    ab.classList.toggle('primary', !a.userHasApproved);
-    ab.setAttribute('aria-pressed', String(a.userHasApproved));
-    ab.disabled = !a.userHasApproved && !a.userCanApprove;
-    var by = byId('approvedby');
-    by.hidden = a.approvedBy.length === 0;
-    by.textContent = 'Approved by ' + a.approvedBy.length;
+    if (ab) {
+      ab.textContent = a.userHasApproved ? 'Revoke approval' : 'Approve';
+      ab.classList.toggle('primary', !a.userHasApproved);
+      ab.setAttribute('aria-pressed', String(a.userHasApproved));
+      ab.disabled = !a.userHasApproved && !a.userCanApprove;
+    }
+    var by = byId('approvedby'), text = approvalsText(a);
+    by.hidden = !text;
+    by.textContent = text;
+    by.classList.toggle('ok', a.required ? a.left === 0 : a.approvedBy.length > 0);
     by.title = a.approvedBy.map(function (u) { return u.name; }).join(', ');
+    if (side && !side.hidden) render();
   }
   if (ab) ab.addEventListener('click', function () {
     ab.disabled = true;
@@ -308,5 +318,228 @@ export const MR_CLIENT_SCRIPT = `
       showApprovals(M.approvals);
     });
   });
+
+  // ── details: pipeline, approvals, assignees, reviewers, labels, participants ──
+  var side = byId('mrside'), dbtn = byId('detailsbtn'), B = window.diffmapBadges;
+  if (!side || !dbtn || !B) return;
+  var editing = null; // the section being edited, so a re-render keeps its picker
+
+  function get(path) {
+    return fetch(M.apiBase + path, { credentials: 'same-origin' }).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (j) {
+        if (r.status === 401) throw new Error('Your sign-in has expired. Reload the page to sign in again.');
+        if (!r.ok) throw new Error(j.error || ('Request failed (' + r.status + ')'));
+        return j;
+      });
+    });
+  }
+  function initials(u) {
+    var p = (u.name || u.username || '?').trim().split(/\\s+/);
+    return ((p[0] || '').charAt(0) + (p.length > 1 ? p[p.length - 1].charAt(0) : '')).toUpperCase();
+  }
+  // Initials, not pictures: avatars live on other hosts, which this page doesn't load from.
+  function av(u) { var e = h('span', 'av', initials(u)); e.title = u.name + ' (@' + u.username + ')'; e.setAttribute('aria-hidden', 'true'); return e; }
+  function person(u) {
+    var r = h('div', 'u');
+    r.appendChild(av(u));
+    r.appendChild(h('span', 'nm', u.name));
+    r.appendChild(h('span', 'un', '@' + u.username));
+    return r;
+  }
+  function none(text) { return h('div', 'nil', text); }
+
+  function refreshMeta() {
+    var m = byId('mrmeta');
+    if (!m) return;
+    var old = m.querySelector('.labels');
+    if (old) old.remove();
+    if (M.labels.length) {
+      var l = h('span', 'labels');
+      M.labels.forEach(function (x) { l.appendChild(B.label(x)); });
+      m.appendChild(l);
+    }
+  }
+
+  function section(title, edit, fill) {
+    var sec = h('section'), head = h('div', 'st');
+    sec.setAttribute('aria-label', title);
+    head.appendChild(h('span', '', title));
+    if (edit && !M.readOnly) {
+      var b = h('button', '', 'Edit');
+      b.type = 'button';
+      b.setAttribute('aria-label', 'Edit ' + title.toLowerCase());
+      b.addEventListener('click', function () { editing = title; render(); });
+      head.appendChild(b);
+    }
+    sec.appendChild(head);
+    var body = h('div');
+    if (editing === title && edit) edit(body); else fill(body);
+    sec.appendChild(body);
+    side.appendChild(sec);
+  }
+
+  function users(list, empty) {
+    return function (body) {
+      if (!list().length) return body.appendChild(none(empty));
+      var w = h('div', 'ppl');
+      list().forEach(function (u) { w.appendChild(person(u)); });
+      body.appendChild(w);
+    };
+  }
+
+  /**
+   * A searchable checklist: what is chosen stays on top, the rest match the search.
+   * o: { placeholder, chosen, key, view, search(q) -> Promise of items, save(items) -> Promise }
+   */
+  function picker(body, o) {
+    var box = h('div', 'pick'), q = h('input'), ul = h('ul'), row = h('div', 'row');
+    var chosen = o.chosen.slice(), timer = 0, ask = 0;
+    q.type = 'search'; q.placeholder = o.placeholder; q.setAttribute('aria-label', o.placeholder);
+    function isChosen(it) { return chosen.some(function (c) { return o.key(c) === o.key(it); }); }
+    function draw(found) {
+      ul.innerHTML = '';
+      var term = q.value.trim().toLowerCase();
+      var list = chosen.filter(function (c) { return !term || o.text(c).toLowerCase().indexOf(term) >= 0; })
+        .concat(found.filter(function (it) { return !isChosen(it); }));
+      if (!list.length) { var m = h('li'); m.appendChild(h('div', 'msg', 'Nothing found.')); ul.appendChild(m); return; }
+      list.forEach(function (it) {
+        var li = h('li'), lab = h('label'), cb = h('input');
+        cb.type = 'checkbox'; cb.checked = isChosen(it);
+        cb.addEventListener('change', function () {
+          if (cb.checked) { if (!isChosen(it)) chosen.push(it); }
+          else chosen = chosen.filter(function (c) { return o.key(c) !== o.key(it); });
+        });
+        lab.appendChild(cb); lab.appendChild(o.view(it));
+        li.appendChild(lab); ul.appendChild(li);
+      });
+    }
+    function search() {
+      var n = ++ask;
+      var m = h('li'); m.appendChild(h('div', 'msg', 'Loading…'));
+      if (!ul.children.length) ul.appendChild(m);
+      o.search(q.value.trim()).then(function (found) { if (n === ask) draw(found); }, function (e) {
+        if (n !== ask) return;
+        ul.innerHTML = ''; var li = h('li'); li.appendChild(h('div', 'msg', e.message)); ul.appendChild(li);
+      });
+    }
+    q.addEventListener('input', function () { clearTimeout(timer); timer = setTimeout(search, 250); });
+    q.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); clearTimeout(timer); search(); } });
+    var cancel = h('button', '', 'Cancel'), save = h('button', 'primary', 'Apply');
+    cancel.type = save.type = 'button';
+    cancel.addEventListener('click', function () { editing = null; render(); });
+    save.addEventListener('click', function () {
+      save.disabled = cancel.disabled = true;
+      save.textContent = 'Saving…';
+      o.save(chosen).then(function () { editing = null; render(); toast('Saved in ' + M.hostName + '.'); }, function (e) {
+        toast(e.message);
+        save.disabled = cancel.disabled = false;
+        save.textContent = 'Apply';
+      });
+    });
+    row.appendChild(cancel); row.appendChild(save);
+    box.appendChild(q); box.appendChild(ul); box.appendChild(row);
+    body.appendChild(box);
+    search();
+    setTimeout(function () { q.focus(); }, 0);
+  }
+
+  function saved(r) {
+    M.labels = r.labels; M.assignees = r.assignees; M.reviewers = r.reviewers;
+    refreshMeta();
+  }
+  var labelsOnce = null;
+  function userPicker(field, key) {
+    return function (body) {
+      picker(body, {
+        placeholder: 'Search people',
+        chosen: M[field],
+        key: function (u) { return u.id; },
+        text: function (u) { return u.name + ' ' + u.username; },
+        view: function (u) { return person(u); },
+        search: function (q) { return get('/members?q=' + encodeURIComponent(q)).then(function (j) { return j.users; }); },
+        save: function (list) {
+          var body = {}; body[key] = list.map(function (u) { return u.id; });
+          return post('/details', body).then(saved);
+        }
+      });
+    };
+  }
+
+  function render() {
+    side.innerHTML = '';
+    var head = h('div', 'sh'), x = h('button', 'x', '×');
+    head.appendChild(h('span', '', 'Details'));
+    x.type = 'button'; x.setAttribute('aria-label', 'Close details');
+    x.addEventListener('click', hide);
+    head.appendChild(x);
+    side.appendChild(head);
+
+    section('Pipeline', null, function (body) {
+      if (!M.pipeline) return body.appendChild(none('No pipeline for this commit.'));
+      var r = h('div', 'u');
+      r.appendChild(B.pipeline(M.pipeline));
+      r.appendChild(h('span', 'un', '#' + M.pipeline.id));
+      body.appendChild(r);
+    });
+    section('Approvals', null, function (body) {
+      var a = M.approvals;
+      body.appendChild(h('div', a.approvedBy.length ? '' : 'nil', approvalsText(a) || 'No approvals yet.'));
+      if (a.required && a.left) body.lastChild.textContent += ' · ' + a.left + ' more needed';
+      if (a.approvedBy.length) {
+        var w = h('div', 'ppl'); w.style.marginTop = '8px';
+        a.approvedBy.forEach(function (u) { w.appendChild(person(u)); });
+        body.appendChild(w);
+      }
+    });
+    section('Assignees', userPicker('assignees', 'assigneeIds'), users(function () { return M.assignees; }, 'None'));
+    section('Reviewers', userPicker('reviewers', 'reviewerIds'), users(function () { return M.reviewers; }, 'None'));
+    section('Labels', function (body) {
+      picker(body, {
+        placeholder: 'Search labels',
+        chosen: M.labels,
+        key: function (l) { return l.name; },
+        text: function (l) { return l.name; },
+        view: function (l) { return B.label(l); },
+        search: function (q) {
+          labelsOnce = labelsOnce || get('/labels').then(function (j) { return j.labels; }, function (e) { labelsOnce = null; throw e; });
+          return labelsOnce.then(function (all) {
+            var t = q.toLowerCase();
+            return all.filter(function (l) { return !t || l.name.toLowerCase().indexOf(t) >= 0; });
+          });
+        },
+        save: function (list) { return post('/details', { labels: list.map(function (l) { return l.name; }) }).then(saved); }
+      });
+    }, function (body) {
+      if (!M.labels.length) return body.appendChild(none('None'));
+      var l = h('div', 'labels');
+      M.labels.forEach(function (x) { l.appendChild(B.label(x)); });
+      body.appendChild(l);
+    });
+    section('Participants · ' + M.participants.length, null, function (body) {
+      if (!M.participants.length) return body.appendChild(none('None'));
+      var w = h('div', 'avs');
+      M.participants.forEach(function (u) { var e = av(u); e.removeAttribute('aria-hidden'); e.setAttribute('role', 'img'); e.setAttribute('aria-label', u.name); w.appendChild(e); });
+      body.appendChild(w);
+    });
+  }
+
+  function show() {
+    var top = document.querySelector('header.top');
+    if (top) side.style.setProperty('--top-h', top.getBoundingClientRect().bottom + 'px');
+    render();
+    side.hidden = false;
+    dbtn.setAttribute('aria-expanded', 'true');
+  }
+  function hide() {
+    side.hidden = true;
+    editing = null;
+    dbtn.setAttribute('aria-expanded', 'false');
+    dbtn.focus();
+  }
+  dbtn.addEventListener('click', function () { if (side.hidden) show(); else hide(); });
+  // Esc closes the panel (before the page's own Esc handling).
+  window.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape' && !side.hidden) { e.stopPropagation(); e.preventDefault(); hide(); }
+  }, true);
 })();
 `;

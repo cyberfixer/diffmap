@@ -32,7 +32,11 @@ let mr: MergeRequestInfo;
 const posted: NewComment[] = [];
 let approved = false;
 const logs: string[] = [];
-const asked: { projects: unknown[]; mergeRequests: unknown[] } = { projects: [], mergeRequests: [] };
+const asked: { projects: unknown[]; mergeRequests: unknown[]; updates: unknown[] } = { projects: [], mergeRequests: [], updates: [] };
+const LABELS = [
+  { name: "bug", color: "#d9534f", textColor: "#FFFFFF", description: "Something is broken" },
+  { name: "priority::high", color: "#dc143c", textColor: "#FFFFFF", description: "" },
+];
 const GB = 1024 ** 3;
 const project = (path: string, bytes: number | null) => ({
   path, name: path.split("/").map((w) => w[0].toUpperCase() + w.slice(1)).join(" / "), description: `About ${path}`, webUrl: `https://gitlab.test/${path}`,
@@ -54,9 +58,19 @@ beforeAll(async () => {
     projectPath: "team/api", iid: 42, title: "Trim emails on login", webUrl: "https://gitlab.test/team/api/-/merge_requests/42",
     state: "opened", author: { name: "Sara K", username: "sara" }, sourceBranch: "feature/creds", targetBranch: "main",
     diffRefs: { baseSha, headSha, startSha: baseSha }, cloneUrl: "",
+    labels: ["bug", "gone"], assignees: [{ id: 5, name: "Sara K", username: "sara", avatarUrl: null }], reviewers: [],
+    pipeline: { id: 900, status: "failed", webUrl: "https://gitlab.test/team/api/-/pipelines/900" },
   };
 
   const host: MergeRequestHostPort = {
+    listLabels: async () => LABELS,
+    searchMembers: async (_p, q) => [{ id: 7, name: "Omar H", username: "omar", avatarUrl: null }].filter((u) => u.username.includes(q)),
+    listParticipants: async () => [{ id: 1, name: "Ali R", username: "ali", avatarUrl: null }, { id: 5, name: "Sara K", username: "sara", avatarUrl: null }],
+    getPipeline: async (_p, iid) => (iid === 42 ? { id: 900, status: "success", webUrl: "https://gitlab.test/p/900" } : null),
+    updateMergeRequest: async (_mr, edit) => {
+      asked.updates.push(edit);
+      return { labels: edit.labels ?? ["bug"], assignees: [], reviewers: (edit.reviewerIds ?? []).map((id) => ({ id, name: "Omar H", username: "omar", avatarUrl: null })) };
+    },
     currentUser: async () => ({ name: "Ali R", username: "ali" }),
     getMergeRequest: async (path) => {
       if (path === "team/huge") return { ...mr, projectPath: "team/huge", repositoryBytes: 12 * GB };
@@ -66,13 +80,15 @@ beforeAll(async () => {
     listProjects: async (opts) => {
       asked.projects.push(opts);
       if (opts.search) return { items: [project("team/api", 2 * 1024 ** 2)], page: opts.page ?? 1, hasMore: true };
-      // Everything, 100 at a time: two pages.
-      return opts.page === 1
-        ? { items: [project("team/api", 2 * 1024 ** 2), project("team/huge", 12 * GB), project("team/guest", null), project("team/backend/auth", 1)], page: 1, hasMore: true }
-        : { items: [project("sara/notes", 1)], page: 2, hasMore: false };
+      // Everything, 100 at a time, without sizes: three pages.
+      if (opts.page === 1) return { items: [project("team/api", null), project("team/huge", null), project("team/guest", null)], page: 1, hasMore: true, totalPages: 3 };
+      return opts.page === 2
+        ? { items: [project("team/backend/auth", null)], page: 2, hasMore: true }
+        : { items: [project("sara/notes", null)], page: 3, hasMore: false };
     },
     getProject: async (path) => {
       if (path === "Team/API") return project("team/api", 1);
+      if (path === "team/guest") return project(path, null); // a guest isn't told the size
       if (path !== "team/api" && path !== "team/huge") throw new HostError("nope", 404);
       return project(path, path === "team/huge" ? 12 * GB : 2 * 1024 ** 2);
     },
@@ -82,7 +98,7 @@ beforeAll(async () => {
         items: [{
           iid: 42, title: "Trim emails on login", state: "opened", draft: true, author: { name: "Sara K", username: "sara" },
           sourceBranch: "feature/creds", targetBranch: "main", updatedAt: new Date().toISOString(),
-          webUrl: `https://gitlab.test/${path}/-/merge_requests/42`, comments: 2,
+          webUrl: `https://gitlab.test/${path}/-/merge_requests/42`, comments: 2, labels: [LABELS[1]],
         }],
         page: 1,
         hasMore: false,
@@ -100,7 +116,9 @@ beforeAll(async () => {
       return { id: "d" + posted.length, resolved: false, position: c.position ?? null, notes: [{ id: 9, author: { name: "Ali R", username: "ali" }, body: c.body, createdAt: "t" }] };
     },
     reply: async (_p, _i, _d, body) => ({ id: 10, author: { name: "Ali R", username: "ali" }, body, createdAt: "t" }),
-    getApprovals: async () => ({ userHasApproved: approved, userCanApprove: true, approvedBy: approved ? [{ name: "Ali R", username: "ali" }] : [] }),
+    getApprovals: async () => ({
+      userHasApproved: approved, userCanApprove: true, approvedBy: approved ? [{ name: "Ali R", username: "ali" }] : [], required: 2, left: approved ? 1 : 2,
+    }),
     approve: async () => ((approved = true), host.getApprovals("", 0)),
     unapprove: async () => ((approved = false), host.getApprovals("", 0)),
   };
@@ -260,6 +278,39 @@ describe("diffmap service", () => {
     expect((await c.json()).body).toBe("Because of pasted emails");
   });
 
+  it("shows the pipeline, labels and approvals on the map, and who takes part", async () => {
+    const cookie = await signIn();
+    const { html } = await openMap(cookie);
+    expect(html).toContain('<a class="pipe t-bad" href="https://gitlab.test/team/api/-/pipelines/900" title="Pipeline #900: Failed"');
+    expect(html).toContain('<span class="gl-label" style="background:#d9534f;color:#FFFFFF" title="Something is broken">bug</span>');
+    // A label the project doesn't list anymore is plain grey.
+    expect(html).toContain('<span class="gl-label" style="background:#737278;color:#FFFFFF">gone</span>');
+    expect(html).toContain('id="approvedby" title="">0 of 2 approvals</span>');
+    expect(html).toContain('<button class="hbtn" id="detailsbtn" type="button" aria-expanded="false" aria-controls="mrside">Details</button>');
+    expect(html).toContain('<aside class="mrside" id="mrside" hidden aria-label="Merge request details"></aside>');
+    expect(html).toContain('"participants":[{"id":1,"name":"Ali R","username":"ali","avatarUrl":null},{"id":5,"name":"Sara K","username":"sara","avatarUrl":null}]');
+    expect(html).toContain('"assignees":[{"id":5,"name":"Sara K","username":"sara","avatarUrl":null}],"reviewers":[]');
+  });
+
+  it("picks labels, assignees and reviewers", async () => {
+    const cookie = await signIn();
+    const api = "/api/team/api/-/merge_requests/42";
+    expect(await (await get(`${api}/labels`, cookie)).json()).toEqual({ labels: LABELS });
+    expect(await (await get(`${api}/members?q=om`, cookie)).json()).toEqual({ users: [{ id: 7, name: "Omar H", username: "omar", avatarUrl: null }] });
+
+    const r = await postJson(`${api}/details`, cookie, { labels: ["bug", "priority::high"], reviewerIds: [7] });
+    expect(r.status).toBe(200);
+    expect(asked.updates.at(-1)).toEqual({ labels: ["bug", "priority::high"], reviewerIds: [7] });
+    // Labels come back with their colours.
+    expect(await r.json()).toEqual({ labels: LABELS, assignees: [], reviewers: [{ id: 7, name: "Omar H", username: "omar", avatarUrl: null }] });
+    await postJson(`${api}/details`, cookie, { assigneeIds: [] });
+    expect(asked.updates.at(-1)).toEqual({ assigneeIds: [] });
+
+    expect((await postJson(`${api}/details`, cookie, { labels: ["a,b"] })).status).toBe(400);
+    expect((await postJson(`${api}/details`, cookie, { assigneeIds: ["5"] })).status).toBe(400);
+    expect((await get(`${api}/labels`)).status).toBe(401);
+  });
+
   it("approves and revokes", async () => {
     const cookie = await signIn();
     const api = "/api/team/api/-/merge_requests/42";
@@ -300,8 +351,8 @@ describe("diffmap service", () => {
     const html = await r.text();
     expect(r.status).toBe(200);
     expect(html).toContain("<h1>Projects</h1>");
-    // Every page of projects is read, 100 at a time.
-    expect(asked.projects.slice(-2)).toEqual([{ page: 1, perPage: 100 }, { page: 2, perPage: 100 }]);
+    // Every page of projects is read, 100 at a time and without sizes (quicker); after the first, side by side.
+    expect(asked.projects.slice(-3)).toEqual([1, 2, 3].map((page) => ({ page, perPage: 100, withSize: false })));
     // The top holds only folders: a group and a personal namespace, by name.
     expect(html).toContain("Groups · 2");
     expect(html).toMatch(/href="\/groups\/sara"[\s\S]*href="\/groups\/team"/);
@@ -321,14 +372,13 @@ describe("diffmap service", () => {
     expect(t).toContain('href="/groups/team/backend"');
     expect(t).toContain("Projects · 3");
     expect(t).toContain('href="/team/api/-/merge_requests"');
-    expect(t).toContain("2 MB");
     expect(t).toContain("3 days ago");
-    // Too big: shown, but not a link, and says why.
-    expect(t).not.toContain('href="/team/huge/-/merge_requests"');
-    expect(t).toContain("Too big · 12 GB");
-    expect(t).toContain("diffmap opens projects up to 10 GB");
-    // Unknown size: can be opened.
-    expect(t).toContain('href="/team/guest/-/merge_requests"');
+    // Sizes are asked for after the page shows; the page then marks what is too big.
+    expect(t).toContain('<span class="size" data-size="team/huge"></span>');
+    expect(t).toContain("fetch('/api/projects/sizes?'");
+    const sizes = await (await get("/api/projects/sizes?p=team/api&p=team/huge&p=team/guest&p=team/nope", cookie)).json();
+    expect(sizes).toEqual({ sizes: { "team/api": 2 * 1024 ** 2, "team/huge": 12 * GB, "team/guest": null, "team/nope": null } });
+    expect((await get("/api/projects/sizes?p=team/api")).status).toBe(401);
 
     const sub = await (await get("/groups/team/backend", cookie)).text();
     expect(sub).toContain('<a href="/">Projects</a> / <a href="/groups/team"><bdi>Team</bdi></a> / <span><bdi>Backend</bdi></span>');
@@ -344,13 +394,39 @@ describe("diffmap service", () => {
   it("searches all projects, with pages", async () => {
     const cookie = await signIn();
     const s = await (await get("/?q=api&page=2", cookie)).text();
-    expect(asked.projects.at(-1)).toEqual({ search: "api", page: 2 });
+    expect(asked.projects.at(-1)).toEqual({ search: "api", page: 2, order: "name" });
     expect(s).toContain("Projects matching “api”");
     expect(s).toContain('<a class="back" href="/" title="Back to Projects">');
     expect(s).toContain('value="api"');
     expect(s).toContain('href="/team/api/-/merge_requests"');
-    expect(s).toContain('href="/?q=api&amp;page=1" rel="prev"');
-    expect(s).toContain('href="/?q=api&amp;page=3" rel="next"');
+    expect(s).toContain('href="/?q=api&amp;sort=name&amp;page=1" rel="prev"');
+    expect(s).toContain('href="/?q=api&amp;sort=name&amp;page=3" rel="next"');
+    // Search results show the size GitLab sends with them, and mark what is too big.
+    expect(s).toContain("2 MB");
+  });
+
+  it("sorts the lists the way you pick, and remembers it", async () => {
+    const cookie = await signIn();
+    const r = await get("/?sort=activity", cookie);
+    expect(r.headers.get("set-cookie")).toMatch(/^diffmap_sort_projects=activity; Path=\/; SameSite=Lax; Max-Age=\d+$/);
+    const picked = "diffmap_sort_projects=activity";
+    // Without ?sort, the last pick is used, on every folder and in search.
+    const team = await (await get("/groups/team", `${cookie}; ${picked}`)).text();
+    expect(team).toContain('<option value="activity" selected>Last activity</option>');
+    await get("/?q=api", `${cookie}; ${picked}`);
+    expect(asked.projects.at(-1)).toMatchObject({ search: "api", order: "activity" });
+    // Nonsense is ignored.
+    const odd = await get("/?sort=nope", `${cookie}; diffmap_sort_projects=nope`);
+    expect(odd.headers.get("set-cookie")).toBeNull();
+    expect(await odd.text()).toContain('<option value="name" selected>Name</option>');
+
+    // Merge requests have their own order.
+    const mrs = await get("/team/api/-/merge_requests?sort=created", cookie);
+    expect(mrs.headers.get("set-cookie")).toContain("diffmap_sort_mrs=created");
+    expect(asked.mergeRequests.at(-1)).toEqual({ state: "opened", order: "created", page: 1 });
+    expect(await mrs.text()).toContain('<option value="created" selected>Newest</option>');
+    await get("/team/api/-/merge_requests", `${cookie}; diffmap_sort_mrs=title`);
+    expect(asked.mergeRequests.at(-1)).toEqual({ state: "opened", order: "title", page: 1 });
   });
 
   it("lists a project's merge requests, by state", async () => {
@@ -366,15 +442,27 @@ describe("diffmap service", () => {
     expect(html).toContain('<span class="pill">Draft</span>');
     expect(html).toContain("feature/creds → main");
     expect(html).toContain("2 comments");
-    expect(html).toContain('<a href="/team/api/-/merge_requests" aria-current="page">Open</a>');
-    expect(asked.mergeRequests.at(-1)).toEqual({ state: "opened", page: 1 });
+    expect(html).toContain('<a href="/team/api/-/merge_requests?sort=updated" aria-current="page">Open</a>');
+    expect(asked.mergeRequests.at(-1)).toEqual({ state: "opened", order: "updated", page: 1 });
+    // Labels in their colours, a scoped one split in two.
+    expect(html).toContain('<span class="gl-label scoped" style="--lb:#dc143c"><span class="k" style="background:#dc143c;color:#FFFFFF">priority</span><span class="v">high</span></span>');
+    // Approvals and the pipeline are asked for after the page shows.
+    expect(html).toContain('<span class="status" data-iid="42"></span>');
+    const sum = await (await get("/api/team/api/-/merge_requests/summary?iids=42,7,x", cookie)).json();
+    expect(sum).toEqual({
+      items: {
+        42: { approvals: { count: 0, required: 2, left: 2 }, pipeline: { id: 900, status: "success", webUrl: "https://gitlab.test/p/900" } },
+        7: { approvals: { count: 0, required: 2, left: 2 }, pipeline: null },
+      },
+    });
+    expect((await get("/api/team/api/-/merge_requests/summary?iids=42")).status).toBe(401);
 
     const merged = await (await get("/team/api/-/merge_requests?state=merged&page=3", cookie)).text();
-    expect(asked.mergeRequests.at(-1)).toEqual({ state: "merged", page: 3 });
+    expect(asked.mergeRequests.at(-1)).toEqual({ state: "merged", order: "updated", page: 3 });
     expect(merged).toContain('aria-current="page">Merged</a>');
     // Unknown states fall back to open ones; other spellings of the path go to the real one.
     await get("/team/api/-/merge_requests?state=nope", cookie);
-    expect(asked.mergeRequests.at(-1)).toEqual({ state: "opened", page: 1 });
+    expect(asked.mergeRequests.at(-1)).toEqual({ state: "opened", order: "updated", page: 1 });
     expect((await get("/Team/API/-/merge_requests?state=merged", cookie)).headers.get("location")).toBe("/team/api/-/merge_requests?state=merged");
     expect((await get("/team/nope/-/merge_requests", cookie)).status).toBe(404);
   });

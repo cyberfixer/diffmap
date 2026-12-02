@@ -8,6 +8,12 @@
 
 ## Done
 
+### 46. Quicker lists, your own sort order, and the merge request's sidebar — DONE
+- Folders load fast: projects are read without sizes, the pages side by side, and a list up to 30 minutes old is shown at once while a fresh one is read. Sizes, approvals and pipelines are filled in after the page shows. Folders come in pages of 50.
+- "Sort by" on every list (projects: name, last activity; merge requests: last updated, newest, title), remembered in a cookie.
+- Labels in GitLab's colours (scoped ones split), the pipeline's status and "N of M approvals", on the list and on the map.
+- A Details panel on the map: pipeline, approvals, assignees, reviewers, labels, participants; pick labels, assignees and reviewers (full mode).
+
 ### 45. Groups as folders — DONE
 - The start page shows your groups as folders, like GitLab: open one (`/groups/<path>`) to see its subgroups, then its projects, with breadcrumbs back up. Search still looks through all projects.
 - The merge request list's breadcrumbs lead through the project's groups.

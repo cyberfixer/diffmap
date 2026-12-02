@@ -10,10 +10,13 @@ import { STYLE } from "./html-style.js";
 import { CLIENT_SCRIPT } from "./html-client.js";
 import { STYLE_BUTTON, THEME_BOOT, THEME_BUTTON } from "./theme.js";
 import { MR_CLIENT_SCRIPT } from "./html-client-mr.js";
+import { BADGE_SCRIPT, BADGE_STYLE, labelPill, pipelineBadge } from "./badges.js";
 import type {
   Approvals,
+  Label,
   MergeRequestInfo,
   Person,
+  UserRef,
   ReviewDiscussion,
   ViewedMarks,
 } from "../../application/ports/merge-request.port.js";
@@ -34,6 +37,10 @@ export interface MrPage {
   viewed: ViewedMarks; // what this user marked as viewed, and which version of it
   /** Whether CI's exact index was used: found, still building, not set up. */
   indexState?: "found" | "pending" | "none" | "unsupported";
+  /** The merge request's labels with their colours (names alone are in `mr.labels`). */
+  labels?: Label[];
+  /** Everyone taking part: author, commenters, assignees, reviewers. */
+  participants?: UserRef[];
 }
 
 /**
@@ -604,6 +611,12 @@ export function renderHtml(
           viewed: mrPage.viewed,
           readOnly: !!mrPage.readOnly,
           hostName: mrPage.hostName ?? "GitLab",
+          labels: mrPage.labels ?? [],
+          assignees: mrPage.mr.assignees ?? [],
+          reviewers: mrPage.mr.reviewers ?? [],
+          participants: mrPage.participants ?? [],
+          pipeline: mrPage.mr.pipeline ?? null,
+          author: mrPage.mr.author,
         }
       : null,
   };
@@ -619,13 +632,13 @@ export function renderHtml(
 <script>${THEME_BOOT}</script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&amp;family=IBM+Plex+Sans:wght@400;500;600&amp;display=swap">
-<style>${STYLE}</style>
+<style>${STYLE}${mrPage ? BADGE_STYLE : ""}</style>
 </head>
 <body class="${mrPage ? "mr" : ""}${mrPage && !mrPage.readOnly ? " mr-write" : ""}">
 <header class="top">
   ${mrPage?.projectUrl ? `<a class="hbtn back" href="${esc(mrPage.projectUrl)}" title="Back to the merge requests of ${esc(mrPage.mr.projectPath)}"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"></path></svg>Merge requests</a>` : ""}
   <${mrPage?.projectUrl ? 'a href="/" title="All projects"' : "div"} class="brand"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="5" cy="6" r="2.5"></circle><circle cx="19" cy="6" r="2.5"></circle><circle cx="12" cy="18" r="2.5"></circle><path d="M7.5 6h9M6.5 8.2l4.2 7.6M17.5 8.2l-4.2 7.6"></path></svg><span>diffmap</span></${mrPage?.projectUrl ? "a" : "div"}>
-  <div class="title"><div class="t">${mrPage ? `<a href="${esc(mrPage.mr.webUrl)}" title="Open in ${esc(mrPage.hostName ?? "GitLab")}">${esc(`${mrPage.refPrefix ?? "!"}${mrPage.mr.iid}`)} · <bdi>${esc(mrPage.mr.title)}</bdi></a>` : `<bdi>${esc(title)}</bdi>`}</div><div class="s mono">${mrPage?.projectUrl ? `<a href="${esc(mrPage.projectUrl)}" title="All merge requests of ${esc(mrPage.mr.projectPath)}">${esc(mrPage.mr.projectPath)}</a> · ` : ""}${esc(sub)}</div></div>
+  <div class="title"><div class="t">${mrPage ? `<a href="${esc(mrPage.mr.webUrl)}" title="Open in ${esc(mrPage.hostName ?? "GitLab")}">${esc(`${mrPage.refPrefix ?? "!"}${mrPage.mr.iid}`)} · <bdi>${esc(mrPage.mr.title)}</bdi></a>` : `<bdi>${esc(title)}</bdi>`}</div>${mrPage ? mrMeta(mrPage) : ""}<div class="s mono">${mrPage?.projectUrl ? `<a href="${esc(mrPage.projectUrl)}" title="All merge requests of ${esc(mrPage.mr.projectPath)}">${esc(mrPage.mr.projectPath)}</a> · ` : ""}${esc(sub)}</div></div>
   <div class="acts">
     ${warnPill}
     ${mrPage ? mrActions(mrPage) : ""}
@@ -633,6 +646,7 @@ export function renderHtml(
     ${THEME_BUTTON}
   </div>
 </header>
+${mrPage ? `<aside class="mrside" id="mrside" hidden aria-label="Merge request details"></aside>` : ""}
 <div class="work" id="work">
   <aside class="side">
     <div class="rz l" id="rzl" title="Drag to resize · double-click to reset" aria-hidden="true"></div>
@@ -681,21 +695,35 @@ export function renderHtml(
 ${outBlocks}
 </div>
 <script>var DIFFMAP = ${scriptJson(data)};</script>
-<script>${CLIENT_SCRIPT}</script>${mrPage ? `\n<script>${MR_CLIENT_SCRIPT}</script>` : ""}
+<script>${CLIENT_SCRIPT}</script>${mrPage ? `\n<script>${BADGE_SCRIPT}</script>\n<script>${MR_CLIENT_SCRIPT}</script>` : ""}
 </body>
 </html>
 `;
 }
 
 /** Approve button, link back to the host and the signed-in user (service mode). */
+/** How many have approved, against how many the rules ask for. */
+export function approvalsText(a: Approvals): string {
+  const n = a.approvedBy.length;
+  if (a.required) return `${n} of ${a.required} approval${a.required === 1 ? "" : "s"}`;
+  return n ? `Approved by ${n}` : "";
+}
+
+/** The pipeline and the labels, under the title. */
+function mrMeta(p: MrPage): string {
+  const labels = p.labels ?? [];
+  return `<div class="m" id="mrmeta">${p.mr.pipeline ? pipelineBadge(p.mr.pipeline) : ""}${labels.length ? `<span class="labels">${labels.map(labelPill).join("")}</span>` : ""}</div>`;
+}
+
 function mrActions(p: MrPage): string {
   const a = p.approvals;
-  const approvedNote = a.approvedBy.length
-    ? `<span class="pill" id="approvedby" title="${esc(a.approvedBy.map((u) => u.name).join(", "))}">Approved by ${a.approvedBy.length}</span>`
-    : `<span class="pill" id="approvedby" hidden></span>`;
+  const text = approvalsText(a);
+  const done = a.required ? a.left === 0 : a.approvedBy.length > 0;
+  const approvedNote = `<span class="pill appr${done ? " ok" : ""}" id="approvedby" title="${esc(a.approvedBy.map((u) => u.name).join(", "))}"${text ? "" : " hidden"}>${esc(text)}</span>`;
   const label = a.userHasApproved ? "Revoke approval" : "Approve";
   const disabled = !a.userHasApproved && !a.userCanApprove ? " disabled title=\"You can't approve this merge request\"" : "";
   return `${approvedNote}
+    <button class="hbtn" id="detailsbtn" type="button" aria-expanded="false" aria-controls="mrside">Details</button>
     <a class="hbtn" href="${esc(p.mr.webUrl)}">Open in ${esc(p.hostName ?? "GitLab")}</a>
     ${p.readOnly ? `<span class="pill" title="This diffmap is view-only: comment and approve in ${esc(p.hostName ?? "GitLab")}">View only</span>` : `<button class="hbtn ${a.userHasApproved ? "" : "primary"}" id="approve" type="button" aria-pressed="${a.userHasApproved}"${disabled}>${label}</button>`}
     <form method="post" action="/auth/logout" class="who"><span title="Signed in as @${esc(p.user.username)}">${esc(p.user.name)}</span><button type="submit" class="link">Sign out</button></form>`;
