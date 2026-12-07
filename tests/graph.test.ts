@@ -109,6 +109,45 @@ describe("call graph", () => {
     }));
   });
 
+  it("links calls that leave out optional arguments, constructors, overloads and other names", () => {
+    const LIB = (v: number) => `export function pick(a: string): string;
+export function pick(a: string, b: number): string;
+export function pick(a: string, b?: number): string {
+  return a + (b ?? ${v});
+}
+export class Store {
+  constructor(private name?: string) { this.name = name ?? "n${v}"; }
+  load(id: number, opts?: { fresh: boolean }): string { return id + "${v}"; }
+}
+`;
+    repo = createFixtureRepo();
+    repo.write("src/lib.ts", LIB(0));
+    repo.write("src/use.ts", `import { pick, Store } from "./lib";
+export function noArg() { return pick("a"); }
+export function bothArgs() { return pick("a", 2); }
+export function alias() { const f = pick; return f("z"); }
+export function make() { return new Store(); }
+export function makeNamed() { return new Store("x").load(1); }
+export function chained(s?: Store) { return s?.load(3); }
+`);
+    repo.commit("initial");
+    repo.write("src/lib.ts", LIB(1));
+    repo.commit("change");
+
+    const edges = makeAnalyzer(repo.dir).execute("HEAD~1", "HEAD").edges
+      .filter((e) => e.kind === "calls")
+      .map((e) => `${e.from.split("#")[1]} -> ${e.to.split("#")[1]}`);
+    expect(edges).toEqual(expect.arrayContaining([
+      "noArg -> pick",              // optional argument left out
+      "bothArgs -> pick",           // the second overload
+      "alias -> pick",              // through another name
+      "make -> Store.constructor",  // new, no arguments
+      "makeNamed -> Store.constructor",
+      "makeNamed -> Store.load",
+      "chained -> Store.load",      // s?.load()
+    ]));
+  });
+
   it("records where each call is written and the caller's whole source", () => {
     repo = createFixtureRepo();
     repo.write("src/tasks.service.ts", SERVICE_V1);

@@ -297,6 +297,7 @@ function listSymbols(
             const signature = rule.signature?.(node);
             if (signature) signatures[qualified] = mergeSignatures(signatures[qualified], signature);
             const range = signature ? rangeOf(signature) : paramRange(node);
+            if (range && spec.argumentsOptional) range[0] = 0;
             if (range) {
               const had = params[qualified];
               params[qualified] = had ? [Math.min(had[0], range[0]), Math.max(had[1], range[1])] : range;

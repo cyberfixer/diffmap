@@ -135,6 +135,11 @@ export interface LanguageSpec {
   /** Name of constructors (`init`): `Svc(x)` then also links to the matching `Svc.init`. */
   constructorName?: string;
   /**
+   * Any argument may be left out (JavaScript: a parameter without a value is undefined), so a
+   * call with fewer arguments than the function lists still calls it.
+   */
+  argumentsOptional?: boolean;
+  /**
    * The ways this language writes a variable's type; only these are looked for in its code
    * (see typeOfVariable). Without it, every form but Swift's generic call.
    */
