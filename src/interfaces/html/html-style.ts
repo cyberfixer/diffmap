@@ -84,6 +84,44 @@ export const STYLE = `
   .who { display:flex; align-items:center; gap:8px; margin:0; padding-left:12px; border-left:1px solid var(--line); font-size:14px; color:var(--fg); }
   .link { border:0; background:none; padding:0; color:var(--accent); cursor:pointer; font-size:14px; }
   .link:hover { text-decoration:underline; }
+  /* ── merge request: Overview and Changes tabs ── */
+  .mrtabs { display:flex; gap:4px; padding:0 24px; border-top:1px solid var(--line); }
+  .mtab { display:inline-flex; align-items:center; min-height:44px; padding:0 12px; border:0; background:transparent; color:var(--muted); font:14px var(--sans); cursor:pointer; }
+  .mtab:hover { color:var(--fg); box-shadow:inset 0 -2px 0 var(--line-strong); }
+  .mtab[aria-selected="true"] { color:var(--fg); font-weight:600; box-shadow:inset 0 -2px 0 var(--confirm); }
+  .mtab em { font-style:normal; margin-left:6px; padding:0 6px; border-radius:999px; background:var(--hover); color:var(--fg2); font-size:12px; font-weight:500; line-height:18px; }
+  body.tab-ov .work, body.tab-ov footer.status { display:none; }
+  body:not(.tab-ov) .ov { display:none; }
+  .ov { flex:1; min-height:0; overflow:auto; background:var(--bg); }
+  .ovin { max-width:1200px; margin:0 auto; padding:24px; display:flex; flex-wrap:wrap; align-items:flex-start; gap:24px 32px; }
+  .ovmain { flex:999 1 560px; min-width:0; display:flex; flex-direction:column; gap:12px; }
+  .ovside { flex:1 1 280px; max-width:360px; display:flex; flex-direction:column; gap:16px; }
+  .ovcard { border:1px solid var(--line); border-radius:4px; background:var(--panel); }
+  .ovch { display:flex; align-items:center; gap:8px; padding:12px 16px; background:var(--side); border-bottom:1px solid var(--line); color:var(--muted); }
+  .ovch b { color:var(--fg); }
+  .ovdesc { padding:16px 20px; color:var(--fg); line-height:22px; white-space:pre-wrap; overflow-wrap:anywhere; unicode-bidi:plaintext; }
+  .ovdesc.nil { color:var(--muted); }
+  .ovh { margin:12px 0 0; font-size:16px; font-weight:600; color:var(--fg); }
+  .ovact { list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:12px; }
+  .ovact .ev { display:flex; align-items:center; gap:10px; padding-left:4px; color:var(--muted); }
+  .ovact .ev b { color:var(--fg); }
+  .ovact .ok { flex:none; width:24px; height:24px; border-radius:50%; display:inline-flex; align-items:center; justify-content:center; background:var(--ok-bg); color:var(--ok-fg); }
+  .ovact .ok svg { width:14px; height:14px; fill:none; stroke:currentColor; stroke-width:2.6; stroke-linecap:round; stroke-linejoin:round; }
+  .ovact .thread { margin:0; max-width:none; }
+  .ovact .where { display:block; padding:10px 16px 0; font-size:13px; color:var(--muted); }
+  .ovact .where button { border:0; background:none; padding:0; color:var(--accent); font:13px var(--mono); cursor:pointer; }
+  .ovact .where button:hover { text-decoration:underline; }
+  .ovact .nil { color:var(--muted); }
+  #ovnew .composer { margin:0; max-width:none; }
+  #ovnew .composer .row .hbtn:not(.primary) { display:none; }
+  .ovsum { padding:14px 16px; display:flex; flex-direction:column; gap:10px; }
+  .ovsum h3 { margin:0; font-size:14px; font-weight:600; color:var(--fg); }
+  .ovsum .add, .ovsum .del { font-weight:600; }
+  .ovv { display:flex; align-items:center; gap:10px; font-size:13px; color:var(--muted); }
+  .ovv b { color:var(--fg); }
+  .ovv .bar { flex:1; width:auto; }
+  .ovsum .hbtn { width:100%; min-height:36px; }
+
   /* ── the diff toolbar: what changed, how calls were found, how much is viewed ── */
   .dbar { flex:none; display:flex; flex-wrap:wrap; align-items:center; gap:4px 12px; min-height:44px; padding:6px 16px 6px 24px;
           background:var(--side); border-bottom:1px solid var(--line); font-size:14px; color:var(--muted); }
@@ -226,15 +264,15 @@ export const STYLE = `
   .fsec.whole .gap { display:none; }
   /* Folded unchanged lines: open some from the top, some from the bottom, or all. */
   /* A tinted band across the file, with an "expand" marker where the line numbers are, so hidden lines are plain to see. */
-  .gap { position:relative; display:flex; flex-wrap:wrap; align-items:center; gap:2px 6px; min-height:32px; padding:4px 12px 4px 124px;
-         background:var(--gap-bg); border-top:1px solid var(--gap-edge); border-bottom:1px solid var(--gap-edge);
-         color:var(--fg2, var(--fg)); font:13px/20px var(--sans); }
-  .gap::before { content:"↕"; position:absolute; left:0; top:0; bottom:0; width:116px; display:flex; align-items:center; justify-content:center;
-                 background:var(--gap-gut); color:var(--accent); font:600 14px var(--sans); }
-  .gap button { border:0; border-radius:4px; padding:1px 7px; background:transparent; color:var(--accent); font:inherit; cursor:pointer; }
-  .gap button:hover { background:var(--gap-gut); text-decoration:underline; }
-  /* The count of hidden lines (opens them all) reads as text; "Show 20 from ..." as links. */
-  .gap button:not(.ga) { color:var(--fg); font-weight:500; }
+  /* Folded unchanged lines, like GitLab's: icon buttons where the line numbers are (show 20 from the
+     bottom, all, 20 from the top), then the @@ line of what follows. */
+  .gap { display:flex; align-items:center; min-height:28px; background:var(--gap-bg); color:var(--faint); font:13px/20px var(--mono); }
+  .gap .gx { flex:none; width:96px; display:flex; justify-content:center; gap:2px; }
+  .gap .gx button { width:30px; height:24px; padding:0; border:0; border-radius:4px; background:transparent; color:var(--muted);
+                    display:inline-flex; align-items:center; justify-content:center; cursor:pointer; }
+  .gap .gx button:hover { background:var(--hover); color:var(--fg); }
+  .gap .gx svg { width:16px; height:16px; fill:none; stroke:currentColor; stroke-width:2; stroke-linecap:round; stroke-linejoin:round; }
+  .gap .gh { flex:1; min-width:0; padding:0 12px 0 20px; white-space:pre; overflow:hidden; text-overflow:ellipsis; }
   .deco { color:var(--muted); font:11px var(--mono); padding:2px 12px 0 116px; }
   .tk-keyword { color:var(--tk-keyword); } .tk-string { color:var(--tk-string); }
   .tk-comment { color:var(--tk-comment); font-style:italic; } .tk-number { color:var(--tk-number); }
@@ -351,22 +389,16 @@ export const STYLE = `
   .title .m .pipe.t-ok { color:var(--pipe-ok); } .title .m .pipe.t-bad { color:var(--pipe-bad); } .title .m .pipe.t-run { color:var(--pipe-run); }
   .title .m .pipe.t-wait { color:var(--pipe-wait); } .title .m .pipe.t-neutral { color:var(--pipe-neutral); }
   .pill.appr.ok { color:var(--pipe-ok); border-color:currentColor; }
-  #detailsbtn[aria-expanded="true"] { background:var(--hover); border-color:var(--input); color:var(--fg); }
-  .mrside { position:fixed; z-index:40; top:var(--top-h, 52px); right:0; bottom:0; width:min(340px, 100vw); overflow:auto;
-            background:var(--panel); border-left:1px solid var(--line); box-shadow:-4px 0 12px rgba(0,0,0,.08); font-size:14px; }
-  .mrside[hidden] { display:none; }
-  .mrside .sh { position:sticky; top:0; z-index:1; display:flex; align-items:center; justify-content:space-between; min-height:48px; padding:0 12px 0 16px; font-size:16px;
-                background:var(--panel); border-bottom:1px solid var(--line); font-weight:600; }
-  .mrside .x { border:0; background:none; color:var(--muted); font-size:20px; line-height:1; cursor:pointer; padding:2px 6px; border-radius:4px; }
-  .mrside .x:hover { background:var(--hover); color:var(--fg); }
+  .mrside { border:1px solid var(--line); border-radius:4px; background:var(--panel); font-size:14px; }
   .mrside section { padding:14px 16px; border-bottom:1px solid var(--line); }
+  .mrside section:last-child { border-bottom:0; }
   .mrside .st { display:flex; align-items:center; justify-content:space-between; margin-bottom:8px; font-weight:600; color:var(--fg); }
   .mrside .st button { border:0; background:none; color:var(--accent); font:inherit; font-weight:500; cursor:pointer; padding:0; }
   .mrside .st button:hover { text-decoration:underline; }
   .mrside .nil { color:var(--muted); }
   .mrside .ppl { display:flex; flex-direction:column; align-items:stretch; gap:6px; }
   .mrside .u { display:flex; align-items:center; gap:8px; min-width:0; }
-  .mrside .av { width:24px; height:24px; font-size:10.5px; }
+  .mrside .av { width:24px; height:24px; font-size:12px; }
   .mrside .u .nm { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .mrside .u .un { color:var(--muted); font-family:var(--mono); font-size:11.5px; }
   .mrside .avs { display:flex; flex-wrap:wrap; gap:4px; }
@@ -398,8 +430,8 @@ export const STYLE = `
     .what .wl, .what .wf { display:none; }
     .thread, .composer { margin-left:16px; }
     .bar2 { padding:12px 16px; } .dbar { padding-left:16px; }
-    .gap { padding-left:44px; }
-    .gap::before { width:36px; }
+    .gap .gx { width:auto; padding:0 4px; }
+    .gap .gh { padding-left:8px; }
     .keys { display:none; }
   }
 ${XCODE_STYLE}`;

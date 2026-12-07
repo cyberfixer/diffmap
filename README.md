@@ -236,14 +236,18 @@ In full mode you can also:
 - **Approve:** works like GitLab's button; **Revoke approval** takes it back. The
   top bar shows how many have approved, against how many the rules ask for
   ("1 of 2 approvals").
-- **Details:** the pipeline's status and the labels are under the title. The
-  **Details** button opens a panel with the pipeline, who approved, the
-  assignees, reviewers, labels and participants. **Edit** next to assignees,
-  reviewers or labels opens a list to search and tick; **Apply** saves it in GitLab.
+- **Overview and Changes:** a merge request opens on its **Overview** tab, like
+  GitLab: the description, the activity (who approved, every comment; a comment
+  on code says where and goes there) and a box to comment on the whole merge
+  request. On the right: the changes in short with **Review changes**, then the
+  details: the pipeline, who approved, the assignees, reviewers, labels and
+  participants. **Edit** next to assignees, reviewers or labels opens a list to
+  search and tick; **Apply** saves it in GitLab. The **Changes** tab is the map.
+  A link to a line (`#…`) opens on Changes.
 
-In view-only mode the Details panel shows the same, without Edit.
+In view-only mode the Overview shows the same, without Edit or the comment box.
 
-People show with their GitLab profile pictures (in the lists, the Details panel,
+People show with their GitLab profile pictures (in the lists, the Overview,
 comments and the top bar). diffmap fetches each picture from your GitLab (or from
 Gravatar, if GitLab uses it) and passes it on, so pages only load from diffmap
 itself; someone without a picture, or whose picture can't be fetched, shows as
@@ -276,7 +280,7 @@ The page is laid out like a code editor.
 |---|---|
 | **Top bar** | Title (the MR title, or the first commit), branches and commit count. On the service also Approve and a link to GitLab. |
 | **Left** | Changed files as a folder tree (folders fold; a file's name is green when added, amber when modified, red when deleted), with the functions changed in each and how often they are used. Type in the box to filter. A ✓ marks files you have viewed. |
-| **Middle** | The code. Every changed file, one under the other, in one column you scroll like any page; the file's path stays pinned at the top while you are in it. Green for added lines and red for removed ones, unchanged lines folded. On a line that was edited, the letters that changed have a stronger shade of the green or red. On a bar of folded lines, open 20 from its top, 20 from its bottom, or all of them; **Whole file** opens everything and **Changes only** folds it all again, including lines you opened by hand. Files over 500 lines (HTML over 300) start collapsed; click **Show**. |
+| **Middle** | The code. Every changed file, one under the other, in one column you scroll like any page; the file's path stays pinned at the top while you are in it. Green for added lines and red for removed ones, unchanged lines folded. On a line that was edited, the letters that changed have a stronger shade of the green or red. On a bar of folded lines, drawn like GitLab's with its `@@` line, the arrows open 20 lines above or below, the middle button all of them; **Whole file** opens everything and **Changes only** folds it all again, including lines you opened by hand. Files over 500 lines (HTML over 300) start collapsed; click **Show**. |
 | **Bottom panel** | Opens when you select a function: every place it is used, grouped by file. Next to the list is the code around the usage you picked. The **Removed code** tab (only there when needed) lists every call that still points at code the change removes. |
 | **Status bar** | Lines added/removed, number of files and functions, whether calls are exact, the keyboard shortcuts, and how many files you have viewed. |
 

@@ -634,7 +634,8 @@ export function renderHtml(
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:ital,wght@0,400;0,500;0,600;1,400&amp;display=swap">
 <style>${STYLE}${mrPage ? BADGE_STYLE : ""}</style>
 </head>
-<body class="${mrPage ? "mr" : ""}${mrPage && !mrPage.readOnly ? " mr-write" : ""}">
+<body class="${mrPage ? "mr tab-ov" : ""}${mrPage && !mrPage.readOnly ? " mr-write" : ""}">
+${mrPage ? `<script>if (location.hash) document.body.classList.remove("tab-ov");</script>` : ""}
 <header class="top">
   <div class="bar1">
   ${mrPage?.projectUrl ? `<a class="hbtn back" href="${esc(mrPage.projectUrl)}" title="Back to the merge requests of ${esc(mrPage.mr.projectPath)}"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"></path></svg>Merge requests</a>` : ""}
@@ -651,8 +652,9 @@ export function renderHtml(
     ${mrPage ? mrActions(mrPage) : ""}
   </div>
   </div>
+  ${mrPage ? `<nav class="mrtabs" role="tablist" aria-label="Merge request"><button class="mtab" id="tabov" type="button" role="tab" aria-selected="true" aria-controls="ov">Overview</button><button class="mtab" id="tabch" type="button" role="tab" aria-selected="false" aria-controls="work">Changes<em>${views.length}</em></button></nav>` : ""}
 </header>
-${mrPage ? `<aside class="mrside" id="mrside" hidden aria-label="Merge request details"></aside>` : ""}
+${mrPage ? overviewHtml(mrPage, { files: views.length, add: addedLines, del: removedLines, symbols: changed.length }) : ""}
 <div class="work" id="work">
   <aside class="side">
     <div class="rz l" id="rzl" title="Drag to resize · double-click to reset" aria-hidden="true"></div>
@@ -732,9 +734,39 @@ function mrActions(p: MrPage): string {
   const label = a.userHasApproved ? "Revoke approval" : "Approve";
   const disabled = !a.userHasApproved && !a.userCanApprove ? " disabled title=\"You can't approve this merge request\"" : "";
   return `${approvedNote}
-    <button class="hbtn" id="detailsbtn" type="button" aria-expanded="false" aria-controls="mrside">Details</button>
     <a class="hbtn" href="${esc(p.mr.webUrl)}">Open in ${esc(p.hostName ?? "GitLab")}</a>
     ${p.readOnly ? `<span class="pill" title="This diffmap is view-only: comment and approve in ${esc(p.hostName ?? "GitLab")}">View only</span>` : `<button class="hbtn ${a.userHasApproved ? "" : "primary"}" id="approve" type="button" aria-pressed="${a.userHasApproved}"${disabled}>${label}</button>`}`;
+}
+
+/**
+ * The Overview tab of a merge request: its description and activity, a summary of the
+ * changes, and the details (pipeline, approvals, people, labels), which the page fills in.
+ */
+function overviewHtml(p: MrPage, n: { files: number; add: number; del: number; symbols: number }): string {
+  const files = `${n.files} file${n.files === 1 ? "" : "s"}`;
+  const desc = (p.mr.description ?? "").trim();
+  return `<section class="ov" id="ov" role="tabpanel" aria-labelledby="tabov">
+  <div class="ovin">
+    <div class="ovmain">
+      <section class="ovcard" aria-label="Description">
+        <div class="ovch">${avatarHtml(p.mr.author)}<span><b>${esc(p.mr.author.name)}</b> opened this merge request${p.mr.createdAt ? ` <time datetime="${esc(p.mr.createdAt)}"></time>` : ""}</span></div>
+        ${desc ? `<div class="ovdesc" dir="auto">${esc(desc)}</div>` : `<div class="ovdesc nil">No description.</div>`}
+      </section>
+      <h2 class="ovh">Activity</h2>
+      <ol class="ovact" id="ovact"></ol>
+      <div id="ovnew"></div>
+    </div>
+    <div class="ovside">
+      <section class="ovcard ovsum" aria-label="Changes">
+        <h3>Changes</h3>
+        <div>${files} · <span class="add">+${n.add}</span> <span class="del">−${n.del}</span> · ${n.symbols} symbol${n.symbols === 1 ? "" : "s"}</div>
+        <div class="ovv"><span><b id="ovcount">0</b> of ${files} viewed</span><span class="bar"><span id="ovbar"></span></span></div>
+        <button class="hbtn primary" id="ovgo" type="button">Review changes</button>
+      </section>
+      <aside class="mrside" id="mrside" aria-label="Merge request details"></aside>
+    </div>
+  </div>
+</section>`;
 }
 
 /** The signed-in user and Sign out, at the right of the top bar (service mode). */

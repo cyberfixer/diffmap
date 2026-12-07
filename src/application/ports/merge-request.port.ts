@@ -71,6 +71,10 @@ export interface MergeRequestInfo {
   assignees?: UserRef[];
   reviewers?: UserRef[];
   pipeline?: Pipeline | null;
+  /** The description, as its author wrote it (Markdown, shown as plain text). */
+  description?: string;
+  /** When it was opened (ISO time). */
+  createdAt?: string;
 }
 
 /** A project in the list of projects a person can open. */

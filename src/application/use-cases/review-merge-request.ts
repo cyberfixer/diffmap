@@ -69,6 +69,8 @@ export interface FinishedAnalysis {
   indexState?: IndexState;
   changedFiles?: number;
   symbols?: number;
+  /** Files whose calls were resolved exactly (compiler or index), of the files with symbols. */
+  exactness?: { exact: number; total: number };
 }
 
 /** What the service is doing now and did lately, for the dashboard. */
@@ -246,7 +248,10 @@ export class ReviewMergeRequestUseCase {
       if (this.cache.size > MAX_CACHED) this.cache.delete(this.cache.keys().next().value!);
       Object.assign(status, { state: "ready", step: "Ready", percent: 100, detail: "" });
       this.jobs.delete(key);
-      finished({ ok: true, indexState: cached.indexState, changedFiles: result.files.length, symbols: result.symbols.length });
+      finished({
+        ok: true, indexState: cached.indexState, changedFiles: result.files.length, symbols: result.symbols.length,
+        ...(result.exactness ? { exactness: result.exactness } : {}),
+      });
       return cached;
     })();
     promise.catch((err: unknown) => {

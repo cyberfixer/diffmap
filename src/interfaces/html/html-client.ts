@@ -589,15 +589,35 @@ export const CLIENT_SCRIPT = `
   })();
 
   // ── folding ──
-  // Unchanged lines far from a change are folded (class "far"). The bar in their place opens
-  // some from its top, some from its bottom, or all of them (class "shown");
+  // Unchanged lines far from a change are folded (class "far"). The bar in their place, drawn
+  // like GitLab's, opens some from its bottom (arrow up), all of them, or some from its top
+  // (arrow down) (class "shown"); next to the buttons, the @@ line of the lines that follow.
   // "Changes only" folds them all again.
   var STEP = 20;
+  var GAP_ICONS = {
+    bottom: '<path d="M4 20h16"></path><path d="M12 16V4M7 9l5-5 5 5"></path>',
+    all: '<path d="M12 3v18"></path><path d="M8 7l4-4 4 4M8 17l4 4 4-4"></path>',
+    top: '<path d="M4 4h16"></path><path d="M12 8v12M7 15l5 5 5-5"></path>'
+  };
   function hiddenRow(r) { return r.classList.contains('far') && !r.classList.contains('shown'); }
-  function gapButton(act, text, title) {
-    var b = btn(act === 'all' ? '' : 'ga', text);
+  function gapButton(act, title) {
+    var b = btn(act === 'all' ? '' : 'ga', '');
     b.dataset.act = act; b.title = title;
+    b.setAttribute('aria-label', title);
+    b.innerHTML = '<svg aria-hidden="true" viewBox="0 0 24 24">' + GAP_ICONS[act] + '</svg>';
     return b;
+  }
+  /** "@@ -227,12 +229,14 @@": where the lines shown after a bar start, and how many there are. */
+  function hunkText(n) {
+    var o = 0, oc = 0, nn = 0, nc = 0;
+    for (; n && !hiddenRow(n); n = n.nextElementSibling) {
+      if (!n.classList.contains('dl')) continue;
+      var lo = n.querySelector('.lo'), ln = n.querySelector('.ln');
+      var a = lo ? parseInt(lo.textContent, 10) : NaN, b = ln ? parseInt(ln.textContent, 10) : NaN;
+      if (a > 0) { if (!oc) o = a; oc++; }
+      if (b > 0) { if (!nc) nn = b; nc++; }
+    }
+    return oc || nc ? '@@ -' + o + ',' + oc + ' +' + nn + ',' + nc + ' @@' : '';
   }
   /** Put a bar wherever a file has a run of folded lines, and set its Whole file / Changes only button. */
   function regap(sec) {
@@ -607,10 +627,12 @@ export const CLIENT_SCRIPT = `
       if (!hiddenRow(n)) { n = n.nextElementSibling; continue; }
       var first = n, count = 0;
       while (n && hiddenRow(n)) { count++; n = n.nextElementSibling; }
-      var g = h('div', 'gap');
-      if (count > STEP) g.appendChild(gapButton('top', '↓ Show ' + STEP + ' from the top', 'Show the first ' + STEP + ' of these lines'));
-      g.appendChild(gapButton('all', '⋯ ' + plural(count, 'unchanged line', 'unchanged lines') + (count > STEP ? ' · show all' : ''), 'Show all of these lines'));
-      if (count > STEP) g.appendChild(gapButton('bottom', '↑ Show ' + STEP + ' from the bottom', 'Show the last ' + STEP + ' of these lines'));
+      var g = h('div', 'gap'), x = h('span', 'gx');
+      if (count > STEP) x.appendChild(gapButton('bottom', 'Show ' + STEP + ' lines above (the last ' + STEP + ' of ' + count + ' unchanged lines)'));
+      x.appendChild(gapButton('all', 'Show all ' + plural(count, 'unchanged line', 'unchanged lines')));
+      if (count > STEP) x.appendChild(gapButton('top', 'Show ' + STEP + ' lines below (the first ' + STEP + ' of ' + count + ' unchanged lines)'));
+      g.appendChild(x);
+      g.appendChild(h('span', 'gh', hunkText(n)));
       code.insertBefore(g, first);
     }
     var b = sec.querySelector('.expand');
