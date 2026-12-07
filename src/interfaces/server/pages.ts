@@ -29,8 +29,8 @@ const DARK =
 
 const LOGO = `<svg aria-hidden="true" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="5" cy="6" r="2.5"></circle><circle cx="19" cy="6" r="2.5"></circle><circle cx="12" cy="18" r="2.5"></circle><path d="M7.5 6h9M6.5 8.2l4.2 7.6M17.5 8.2l-4.2 7.6"></path></svg>`;
 
-/** Fonts of every page: GitLab's look, Inter for text and JetBrains Mono for code. */
-export const FONTS_LINK = `<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap">`;
+/** Fonts of every page (Inter for text, JetBrains Mono for code), served by diffmap itself and cached. */
+export const FONTS_LINK = `<link rel="stylesheet" href="/fonts/fonts.css">`;
 
 /**
  * A page of the service, in GitLab's look: a top bar (diffmap, the colour theme and,

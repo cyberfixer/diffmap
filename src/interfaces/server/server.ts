@@ -1,4 +1,6 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { brotliCompress, constants as zlibConstants, gzip } from "node:zlib";
+import { fontFile, fontsCss } from "./fonts.js";
 import {
   HostError,
   RepoTooBigError,
@@ -405,17 +407,40 @@ export function createApp(deps: AppDeps): Server {
   };
 
   const send = (res: ServerResponse, status: number, body: string, type = "text/html; charset=utf-8", extra: Record<string, string | string[]> = {}) => {
-    res.writeHead(status, {
+    const headers: Record<string, string | string[]> = {
       "Content-Type": type,
       "Cache-Control": "no-store",
       "X-Content-Type-Options": "nosniff",
       "Referrer-Policy": "same-origin",
       "Content-Security-Policy":
-        "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline' https://fonts.googleapis.com; " +
-        "font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; form-action 'self'; frame-ancestors 'none'",
+        "default-src 'self'; script-src 'unsafe-inline'; style-src 'self' 'unsafe-inline'; " +
+        "font-src 'self'; img-src 'self' data:; connect-src 'self'; form-action 'self'; frame-ancestors 'none'",
       ...extra,
-    });
-    res.end(body);
+    };
+    sendBody(res, status, Buffer.from(body), headers);
+  };
+  /**
+   * Compressed when the browser takes it and it is worth it: a review page of a big merge request
+   * is megabytes of HTML, a tenth of that compressed. Brotli at a fast level, else gzip.
+   */
+  const sendBody = (res: ServerResponse, status: number, body: Buffer, headers: Record<string, string | string[]>) => {
+    const accept = String(res.req?.headers["accept-encoding"] ?? "");
+    const enc = body.length < 1024 ? null : /\bbr\b/.test(accept) ? "br" : /\bgzip\b/.test(accept) ? "gzip" : null;
+    if (!enc) {
+      res.writeHead(status, headers);
+      return void res.end(body);
+    }
+    const done = (err: Error | null, out: Buffer) => {
+      if (res.writableEnded) return;
+      if (err) {
+        res.writeHead(status, headers);
+        return void res.end(body);
+      }
+      res.writeHead(status, { ...headers, "Content-Encoding": enc, Vary: "Accept-Encoding", "Content-Length": String(out.length) });
+      res.end(out);
+    };
+    if (enc === "br") brotliCompress(body, { params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 4, [zlibConstants.BROTLI_PARAM_SIZE_HINT]: body.length } }, done);
+    else gzip(body, { level: 6 }, done);
   };
   const json = (res: ServerResponse, status: number, data: unknown) => send(res, status, JSON.stringify(data), "application/json");
   const redirect = (res: ServerResponse, to: string, extra: Record<string, string | string[]> = {}) => {
@@ -433,6 +458,21 @@ export function createApp(deps: AppDeps): Server {
     const loginUrl = (returnTo: string) => `/auth/login?returnTo=${encodeURIComponent(returnTo)}`;
 
     if (method === "GET" && path === "/healthz") return send(res, 200, "ok", "text/plain");
+    // The page fonts, from diffmap itself (no wait on Google): the stylesheet for a day, the files for a year.
+    if (method === "GET" && path === "/fonts/fonts.css") {
+      return sendBody(res, 200, Buffer.from(fontsCss()), {
+        "Content-Type": "text/css; charset=utf-8", "Cache-Control": "public, max-age=86400", "X-Content-Type-Options": "nosniff",
+      });
+    }
+    if (method === "GET" && path.startsWith("/fonts/")) {
+      const file = fontFile(path.slice("/fonts/".length));
+      if (!file) return send(res, 404, "", "text/plain");
+      res.writeHead(200, {
+        "Content-Type": "font/woff2", "Content-Length": String(file.length),
+        "Cache-Control": "public, max-age=31536000, immutable", "X-Content-Type-Options": "nosniff",
+      });
+      return void res.end(file);
+    }
 
     const viewOnly = config.mode === "view" || !deps.oauth;
 

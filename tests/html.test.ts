@@ -120,6 +120,19 @@ describe("renderHtml", () => {
     expect(renderHtml(result)).not.toContain('class="cbtn fcomment"');
   });
 
+  it("has a tour of what GitLab lacks (functions and their usages), shown once, back with the ? button", () => {
+    const html = renderHtml(result);
+    expect(html).toContain('id="tourbtn"');
+    expect(html).toContain("diffmap:tour:v1"); // remembered per browser: shown on the first review only
+    expect(html).toContain("The functions that changed");
+    expect(html).toContain("Every place that uses it");
+    expect(html).toContain("How sure the links are");
+    // A page with nothing to review has no tour.
+    const none = renderHtml({ base: sha("a"), head: sha("b"), symbols: [], nodes: [], edges: [], files: [] });
+    expect(none).not.toContain('id="tourbtn"');
+    expect(none).not.toContain("diffmap:tour:v1");
+  });
+
   it("tracks 'viewed' per file, not 'approved'", () => {
     const html = renderHtml(result);
     expect(html).toContain("of 1 file viewed<");

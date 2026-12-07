@@ -1,3 +1,4 @@
+import { get as httpGet } from "node:http";
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import type { AddressInfo } from "node:net";
 import type { Server } from "node:http";
@@ -236,6 +237,7 @@ describe("diffmap service", () => {
     const html = r.html;
 
     expect(r.status).toBe(200);
+    expect(r.headers.get("content-encoding")).toMatch(/^(br|gzip)$/); // the map goes compressed
     expect(html).toContain("!42 · Trim emails on login");
     expect(html).toContain("Sara K · feature/creds → main · 1 commit");
     // The project's name leads back to its list of merge requests.
@@ -254,6 +256,31 @@ describe("diffmap service", () => {
     expect(html).toContain('id="theme"');
     expect(html).toContain('id="codestyle"');
     expect(r.headers.get("content-security-policy")).toContain("frame-ancestors 'none'");
+  });
+
+  it("compresses pages for browsers that take it, and serves its own fonts for a long time", async () => {
+    const plain = await fetch(base + "/healthz", { headers: { "accept-encoding": "br, gzip" } });
+    // Bodies under 1 KB go as they are; a page goes compressed.
+    expect(plain.headers.get("content-encoding")).toBeNull();
+    const big = await get("/fonts/fonts.css");
+    expect(big.headers.get("content-encoding")).toMatch(/^(br|gzip)$/);
+    const css = await big.text();
+    expect(css).toContain("font-family: 'Inter'");
+    expect(css).toContain("src: url(/fonts/inter-latin-400-normal.woff2) format('woff2')");
+    expect(css).not.toContain("fonts.googleapis.com");
+    expect(big.headers.get("cache-control")).toBe("public, max-age=86400");
+    // Brotli when the browser takes it, gzip otherwise.
+    const br = await new Promise<string | undefined>((ok, fail) => {
+      httpGet(base + "/fonts/fonts.css", { headers: { "accept-encoding": "gzip, br" } }, (res) => { res.resume(); ok(res.headers["content-encoding"]); }).on("error", fail);
+    });
+    expect(br).toBe("br");
+    const font = await get("/fonts/inter-latin-400-normal.woff2");
+    expect(font.status).toBe(200);
+    expect(font.headers.get("content-type")).toBe("font/woff2");
+    expect(font.headers.get("cache-control")).toContain("immutable");
+    // Only the files the stylesheet names.
+    expect((await get("/fonts/../package.json")).status).toBe(404);
+    expect((await get("/fonts/other.woff2")).status).toBe(404);
   });
 
   it("shows a friendly page for an MR you can't see", async () => {
