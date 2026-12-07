@@ -297,8 +297,11 @@ describe("diffmap service", () => {
     // A label the project doesn't list anymore is plain grey.
     expect(html).toContain('<span class="gl-label" style="background:#737278;color:#FFFFFF">gone</span>');
     expect(html).toContain('id="approvedby" title="">0 of 2 approvals</span>');
-    expect(html).toContain('<button class="hbtn" id="detailsbtn" type="button" aria-expanded="false" aria-controls="mrside">Details</button>');
-    expect(html).toContain('<aside class="mrside" id="mrside" hidden aria-label="Merge request details"></aside>');
+    // The details live in the Overview tab, which opens first; no Details button.
+    expect(html).not.toContain('id="detailsbtn"');
+    expect(html).toContain('<aside class="mrside" id="mrside" aria-label="Merge request details"></aside>');
+    expect(html).toContain('<button class="mtab" id="tabov" type="button" role="tab" aria-selected="true" aria-controls="ov">Overview</button>');
+    expect(html).toContain('<section class="ov" id="ov" role="tabpanel" aria-labelledby="tabov">');
     expect(html).toContain('"participants":[{"id":1,"name":"Ali R","username":"ali","avatarUrl":null},{"id":5,"name":"Sara K","username":"sara","avatarUrl":null}]');
     expect(html).toContain('"assignees":[{"id":5,"name":"Sara K","username":"sara","avatarUrl":null}],"reviewers":[]');
   });

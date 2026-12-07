@@ -209,7 +209,7 @@ export const MR_CLIENT_SCRIPT = `
   newGen.addEventListener('click', function () {
     var c = composer({
       submit: function (body) { return post('/discussions', { body: body }); },
-      done: function (r) { genList.appendChild(threadEl(r.discussion)); c.replaceWith(newGen); bump(); },
+      done: function (r) { genList.appendChild(threadEl(r.discussion)); c.replaceWith(newGen); bump(); ovAdd(r.discussion); },
       cancel: function () { c.replaceWith(newGen); }
     });
     newGen.replaceWith(c);
@@ -320,9 +320,90 @@ export const MR_CLIENT_SCRIPT = `
     });
   });
 
-  // ── details: pipeline, approvals, assignees, reviewers, labels, participants ──
-  var side = byId('mrside'), dbtn = byId('detailsbtn'), B = window.diffmapBadges;
-  if (!side || !dbtn || !B) return;
+  // ── the Overview tab: description, activity, a comment box, the changes in short ──
+  var tov = byId('tabov'), tch = byId('tabch');
+  /** Show the Overview ("ov") or the code ("ch"). */
+  function setTab(which) {
+    var ov = which === 'ov';
+    document.body.classList.toggle('tab-ov', ov);
+    if (tov) tov.setAttribute('aria-selected', String(ov));
+    if (tch) tch.setAttribute('aria-selected', String(!ov));
+  }
+  if (tov && tch) {
+    setTab(document.body.classList.contains('tab-ov') ? 'ov' : 'ch');
+    tov.addEventListener('click', function () { setTab('ov'); });
+    tch.addEventListener('click', function () { setTab('ch'); });
+    var go = byId('ovgo');
+    if (go) go.addEventListener('click', function () { setTab('ch'); });
+  }
+  qa('#ov time[datetime]').forEach(function (t) { t.textContent = when(t.getAttribute('datetime')); });
+  // The viewed count follows the one in the toolbar of the code.
+  var vc = byId('vcount'), vb = byId('vbar'), oc = byId('ovcount'), ob = byId('ovbar');
+  function mirror() { if (oc && vc) oc.textContent = vc.textContent; if (ob && vb) ob.style.width = vb.style.width; }
+  if (vc && window.MutationObserver) new MutationObserver(mirror).observe(vc, { childList: true, characterData: true, subtree: true });
+  mirror();
+
+  var act = byId('ovact');
+  /** One comment thread in the activity; one on code says where, and goes there. */
+  function ovAdd(d) {
+    if (!act) return;
+    var li = h('li'), t = h('div', 'thread' + (d.resolved ? ' resolved' : ''));
+    if (d.position) {
+      var row = rowFor(d.position), card = cardByPath[d.position.path];
+      var where = h('span', 'where', 'on ');
+      var b = h('button', '', G.lp(d.position.path) + (onFile(d.position) ? '' : ':' + (d.position.newLine !== null ? d.position.newLine : d.position.oldLine)));
+      b.type = 'button';
+      b.addEventListener('click', function () {
+        setTab('ch');
+        var target = row || card;
+        if (!target) return;
+        G.setShut(target.closest('.fsec'), false);
+        G.reveal(target);
+      });
+      where.appendChild(b);
+      t.appendChild(where);
+    }
+    d.notes.forEach(function (n) { t.appendChild(noteEl(n)); });
+    li.appendChild(t);
+    act.appendChild(li);
+  }
+  if (act) {
+    M.approvals.approvedBy.forEach(function (u) {
+      var li = h('li', 'ev'), ok = h('span', 'ok');
+      ok.innerHTML = '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"></path></svg>';
+      li.appendChild(ok);
+      var txt = h('span');
+      txt.appendChild(h('b', '', u.name));
+      txt.appendChild(document.createTextNode(' approved this merge request'));
+      li.appendChild(txt);
+      act.appendChild(li);
+    });
+    M.discussions.slice().sort(function (a, b) {
+      return String(a.notes[0] && a.notes[0].createdAt).localeCompare(String(b.notes[0] && b.notes[0].createdAt));
+    }).forEach(ovAdd);
+    if (!act.children.length) act.appendChild(h('li', 'nil', 'No comments or approvals yet.'));
+  }
+  // A comment on the whole merge request, straight from the Overview.
+  var ovnew = byId('ovnew');
+  function ovBox() {
+    var c = composer({
+      submit: function (body) { return post('/discussions', { body: body }); },
+      done: function (r) {
+        genList.appendChild(threadEl(r.discussion)); bump();
+        var empty = act && act.querySelector('li.nil');
+        if (empty) empty.remove();
+        ovAdd(r.discussion);
+        c.replaceWith(ovBox());
+      },
+      cancel: function () { c.querySelector('textarea').value = ''; }
+    });
+    return c;
+  }
+  if (ovnew && !M.readOnly) ovnew.appendChild(ovBox());
+
+  // ── details, in the Overview: pipeline, approvals, assignees, reviewers, labels, participants ──
+  var side = byId('mrside'), B = window.diffmapBadges;
+  if (!side || !B) return;
   var editing = null; // the section being edited, so a re-render keeps its picker
 
   function get(path) {
@@ -464,12 +545,6 @@ export const MR_CLIENT_SCRIPT = `
 
   function render() {
     side.innerHTML = '';
-    var head = h('div', 'sh'), x = h('button', 'x', '×');
-    head.appendChild(h('span', '', 'Details'));
-    x.type = 'button'; x.setAttribute('aria-label', 'Close details');
-    x.addEventListener('click', hide);
-    head.appendChild(x);
-    side.appendChild(head);
 
     section('Pipeline', null, function (body) {
       if (!M.pipeline) return body.appendChild(none('No pipeline for this commit.'));
@@ -520,23 +595,6 @@ export const MR_CLIENT_SCRIPT = `
     });
   }
 
-  function show() {
-    var top = document.querySelector('header.top');
-    if (top) side.style.setProperty('--top-h', top.getBoundingClientRect().bottom + 'px');
-    render();
-    side.hidden = false;
-    dbtn.setAttribute('aria-expanded', 'true');
-  }
-  function hide() {
-    side.hidden = true;
-    editing = null;
-    dbtn.setAttribute('aria-expanded', 'false');
-    dbtn.focus();
-  }
-  dbtn.addEventListener('click', function () { if (side.hidden) show(); else hide(); });
-  // Esc closes the panel (before the page's own Esc handling).
-  window.addEventListener('keydown', function (e) {
-    if (e.key === 'Escape' && !side.hidden) { e.stopPropagation(); e.preventDefault(); hide(); }
-  }, true);
+  render();
 })();
 `;

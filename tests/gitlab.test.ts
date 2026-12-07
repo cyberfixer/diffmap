@@ -79,6 +79,18 @@ describe("GitLabClient", () => {
     expect(f.calls[0].headers.Authorization).toBe("Bearer tok");
   });
 
+  it("reads the description and when it was opened, for the Overview", async () => {
+    const f = fakeFetch({
+      ...mrRoutes,
+      [`GET ${MR_PATH}`]: () => [200, { ...MR_JSON, description: "Why:\n- shorter", created_at: "2026-12-01T09:00:00Z" }],
+    });
+    const mr = await new GitLabClient("https://gitlab.test/", async () => "tok", f.impl).getMergeRequest("team/api", 42);
+    expect(mr).toMatchObject({ description: "Why:\n- shorter", createdAt: "2026-12-01T09:00:00Z" });
+    // GitLab sends null for an empty description.
+    const g = fakeFetch({ ...mrRoutes, [`GET ${MR_PATH}`]: () => [200, { ...MR_JSON, description: null }] });
+    expect((await new GitLabClient("https://gitlab.test/", async () => "tok", g.impl).getMergeRequest("team/api", 42)).description).toBe("");
+  });
+
   it("keeps line positions and drops system notes from discussions", async () => {
     const f = fakeFetch({
       [`GET ${MR_PATH}/discussions?per_page=100&page=1`]: () => [

@@ -118,6 +118,15 @@ export function dashboardPage(data: DashboardData, refPrefix = "!"): string {
     wrap.appendChild(t); into.appendChild(wrap);
   }
   function review(a) { return [a.projectPath + ' ' + refPrefix + a.iid, a.title]; }
+  /** How calls were found: exact (TypeScript's compiler, or a CI index), by name, or partly each. */
+  function calls(a) {
+    if (!a.ok) return '–';
+    var x = a.exactness;
+    if (!x || !x.total) return a.indexState === 'found' ? 'exact (index)' : '–';
+    if (x.exact === x.total) return a.indexState === 'found' ? 'exact (index)' : 'exact';
+    if (!x.exact) return 'by name';
+    return 'exact in ' + x.exact + ' of ' + x.total + ' files';
+  }
   function median(list) {
     if (!list.length) return null;
     var s = list.slice().sort(function (x, y) { return x - y; });
@@ -149,7 +158,7 @@ export function dashboardPage(data: DashboardData, refPrefix = "!"): string {
     table($('recent'), [['Review'], ['Finished', 'num'], ['Total', 'num'], ['Getting the code', 'num'], ['Analysing', 'num'], ['Changed files', 'num'], ['Calls'], ['Result']], r.recent.map(function (a) {
       var result = el('span', a.ok ? 'ok' : 'bad', a.ok ? 'Ready' : 'Failed: ' + (a.error || 'unknown error'));
       return [review(a), ago(a.finishedAt, d.now), dur(a.totalMs), dur(a.downloadMs), a.ok ? dur(a.analysisMs) : '–',
-        a.ok ? String(a.changedFiles) : '–', a.indexState === 'found' ? 'exact (index)' : a.ok ? 'by name' : '–', result];
+        a.ok ? String(a.changedFiles) : '–', calls(a), result];
     }), 'No analysis has finished since the service started.');
     var cells = $('recent').querySelectorAll('td:last-child');
     for (var i = 0; i < cells.length; i++) cells[i].className = 'wrap';

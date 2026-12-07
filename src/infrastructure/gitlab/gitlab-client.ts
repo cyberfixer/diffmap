@@ -73,6 +73,8 @@ interface GlMergeRequestFull {
   source_branch: string;
   target_branch: string;
   project_id: number;
+  description?: string | null;
+  created_at?: string;
   diff_refs: { base_sha: string; head_sha: string; start_sha: string } | null;
   labels?: string[];
   assignees?: GlUser[];
@@ -370,6 +372,8 @@ export class GitLabClient implements MergeRequestHostPort {
       assignees: (mr.assignees ?? []).map(userRef),
       reviewers: (mr.reviewers ?? []).map(userRef),
       pipeline: toPipeline(mr.head_pipeline),
+      description: mr.description ?? "",
+      ...(mr.created_at ? { createdAt: mr.created_at } : {}),
     };
   }
 

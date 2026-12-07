@@ -129,6 +129,8 @@ describe("dashboard", () => {
     ]);
     const ok = d.review.recent[1];
     expect(ok).toMatchObject({ projectPath: "team/api", title: "Trim emails", changedFiles: 0, indexState: "unsupported" });
+    // How calls were found goes with it, so the dashboard can say "exact" for TypeScript without an index.
+    expect(ok.exactness).toEqual({ exact: 0, total: 0 });
     expect(ok.totalMs).toBe(ok.downloadMs + ok.analysisMs);
     expect(d.workers).toEqual({ running: 1, waiting: 2, max: 2, memoryMb: 2048 });
     expect(d.storage.projects[0].name).toBe("team_api");
