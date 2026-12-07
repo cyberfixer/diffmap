@@ -277,18 +277,20 @@ export function createApp(deps: AppDeps): Server {
   const projectLists = new WeakMap<Session, { at: number; list: Promise<{ items: ProjectSummary[]; truncated: boolean }> }>();
   const readAllProjects = async (s: Session) => {
     const client = deps.hostFor(tokenFor(s));
-    const first = await client.listProjects({ page: 1, perPage: 100, withSize: false });
+    // By id: the cheapest order for GitLab, and pages read side by side don't shift
+    // while someone works (the pages show the list sorted here, by name or activity).
+    const first = await client.listProjects({ page: 1, perPage: 100, withSize: false, order: "id" });
     const items = [...first.items];
     if (!first.hasMore) return { items, truncated: false };
     if (first.totalPages) {
       const last = Math.min(first.totalPages, MAX_PROJECT_PAGES);
       const pages = Array.from({ length: last - 1 }, (_, i) => i + 2);
-      for (const p of await mapLimit(pages, 4, (page) => client.listProjects({ page, perPage: 100, withSize: false }))) items.push(...p.items);
+      for (const p of await mapLimit(pages, 4, (page) => client.listProjects({ page, perPage: 100, withSize: false, order: "id" }))) items.push(...p.items);
       return { items, truncated: first.totalPages > MAX_PROJECT_PAGES };
     }
     // GitLab leaves the total out for very long lists: read on until the end.
     for (let page = 2; page <= MAX_PROJECT_PAGES; page++) {
-      const p = await client.listProjects({ page, perPage: 100, withSize: false });
+      const p = await client.listProjects({ page, perPage: 100, withSize: false, order: "id" });
       items.push(...p.items);
       if (!p.hasMore) return { items, truncated: false };
     }
