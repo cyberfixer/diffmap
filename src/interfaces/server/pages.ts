@@ -558,6 +558,8 @@ const OVERVIEW_STYLE = `
   .note + .note { border-top:1px solid var(--line); }
   .nh { display:flex; align-items:center; gap:6px; font-size:12.5px; color:var(--muted); margin-bottom:4px; }
   .nh b { color:var(--fg); font-weight:600; }
+  .nh .edit { margin-left:auto; }
+  .note > .composer { padding:6px 0 0; }
   .nb { overflow-wrap:anywhere; font-size:13.5px; }
   .tfoot { padding:0 12px 10px; }
   .link { border:0; background:none; padding:0; color:var(--accent); font:inherit; font-size:13px; cursor:pointer; }
@@ -578,21 +580,24 @@ function whereOf(d: ReviewDiscussion): string {
   return line === null ? p.path : `${p.path}:${line}`;
 }
 
-function noteHtml(n: ReviewDiscussion["notes"][number], base: string): string {
-  return `<div class="note"><div class="nh">${avatarHtml(n.author, "sm")}<b>${esc(n.author.name)}</b> @${esc(n.author.username)} · <span title="${esc(n.createdAt)}">${esc(ago(n.createdAt))}</span></div><div class="nb md" dir="auto">${renderMarkdown(n.body, { base })}</div></div>`;
+/** One comment; `editable` for the person's own (its text is kept in data-md for the edit box). */
+function noteHtml(n: ReviewDiscussion["notes"][number], base: string, editable: boolean): string {
+  const edit = editable ? `<button class="link edit" type="button" title="Edit your comment">Edit</button>` : "";
+  const data = editable ? ` data-note="${n.id}" data-md="${esc(n.body)}"` : "";
+  return `<div class="note"${data}><div class="nh">${avatarHtml(n.author, "sm")}<b>${esc(n.author.name)}</b> @${esc(n.author.username)} · <span title="${esc(n.createdAt)}">${esc(ago(n.createdAt))}</span>${edit}</div><div class="nb md" dir="auto">${renderMarkdown(n.body, { base })}</div></div>`;
 }
 
 /** The project's address on the host, for its own "/uploads/..." links in Markdown. */
 const projectWebOf = (mr: MergeRequestInfo): string => mr.webUrl.split("/-/merge_requests/")[0];
 
-function threadHtml(d: ReviewDiscussion, changesUrl: string | null, readOnly: boolean, base: string): string {
+function threadHtml(d: ReviewDiscussion, changesUrl: string | null, readOnly: boolean, base: string, me: string): string {
   const where = d.position
     ? `<div class="where">${changesUrl ? `<a href="${esc(changesUrl)}" title="Open the changes">${esc(whereOf(d))}</a>` : `<span>${esc(whereOf(d))}</span>`}${d.resolved ? `<span class="tag">Resolved</span>` : ""}</div>`
     : d.resolved
       ? `<div class="where"><span></span><span class="tag">Resolved</span></div>`
       : "";
   const reply = readOnly ? "" : `<div class="tfoot"><button class="link reply" type="button">Reply</button></div>`;
-  return `<div class="thread${d.resolved ? " resolved" : ""}" data-id="${esc(d.id)}">${where}${d.notes.map((n) => noteHtml(n, base)).join("")}${reply}</div>`;
+  return `<div class="thread${d.resolved ? " resolved" : ""}" data-id="${esc(d.id)}">${where}${d.notes.map((n) => noteHtml(n, base, !readOnly && n.author.username === me)).join("")}${reply}</div>`;
 }
 
 /**
@@ -640,10 +645,10 @@ ${avatarHtml(mr.author, "sm")}<span><b style="color:var(--fg);font-weight:500">$
 </dl>
 <section><h2>Description</h2>${mr.description?.trim() ? `<div class="desc md" dir="auto">${renderMarkdown(mr.description.trim(), { base })}</div>` : `<p class="desc none">No description.</p>`}</section>
 <section id="general"><h2>Comments <em id="gcount">${general.length}</em></h2>
-${general.length ? "" : `<p class="hint" id="gnone">No comments on the whole ${host.reviewName} yet.</p>`}<div id="glist">${general.map((d) => threadHtml(d, v.changesUrl, v.readOnly, base)).join("")}</div>
+${general.length ? "" : `<p class="hint" id="gnone">No comments on the whole ${host.reviewName} yet.</p>`}<div id="glist">${general.map((d) => threadHtml(d, v.changesUrl, v.readOnly, base, v.user.username)).join("")}</div>
 ${v.readOnly ? `<p class="hint">This diffmap is view-only. To comment, open the ${host.reviewName} in ${host.name}.</p>` : `<div class="composer" id="newc"><textarea placeholder="Write a comment… (Markdown, Ctrl+Enter to send)" aria-label="Comment" dir="auto"></textarea><div class="row2"><span class="err"></span><button class="btn" type="button">Comment</button></div></div>`}
 </section>
-${onCode.length ? `<section><h2>On the code <em>${onCode.length}</em></h2><p class="hint">Comments on lines and files. Open the changes to see them next to the code.</p>${onCode.map((d) => threadHtml(d, v.changesUrl, v.readOnly, base)).join("")}</section>` : ""}
+${onCode.length ? `<section><h2>On the code <em>${onCode.length}</em></h2><p class="hint">Comments on lines and files. Open the changes to see them next to the code.</p>${onCode.map((d) => threadHtml(d, v.changesUrl, v.readOnly, base, v.user.username)).join("")}</section>` : ""}
 ${footer(v.user, v.admin ?? false, ` · <a href="${esc(v.project.webUrl)}">Open project in ${host.name}</a>`)}
 <script>${BADGE_SCRIPT}</script>
 ${script}`,
@@ -669,11 +674,14 @@ function overviewScript(apiBase: string, projectWeb: string): string {
         });
       });
   }
+  /** A comment the person just wrote: theirs, so it can be edited. */
   function noteEl(n) {
     var d = h('div', 'note'), hd = h('div', 'nh');
+    d.dataset.note = n.id; d.dataset.md = n.body;
     if (window.diffmapBadges) hd.appendChild(window.diffmapBadges.avatar(n.author, 'sm'));
     hd.appendChild(h('b', '', n.author.name));
     hd.appendChild(document.createTextNode(' @' + n.author.username + ' · just now'));
+    var eb = h('button', 'link edit', 'Edit'); eb.type = 'button'; eb.title = 'Edit your comment'; hd.appendChild(eb);
     d.appendChild(hd);
     var b = h('div', 'nb md'); b.innerHTML = diffmapMarkdown(n.body, { base: projectWeb }); b.dir = 'auto'; d.appendChild(b);
     return d;
@@ -702,6 +710,30 @@ function overviewScript(apiBase: string, projectWeb: string): string {
     document.getElementById('glist').appendChild(t);
     var none = document.getElementById('gnone'); if (none) none.remove();
     count.textContent = String(Number(count.textContent) + 1);
+  });
+  // Edit one's own comment in place: the box opens with its Markdown, Save puts it back as GitLab will show it.
+  document.addEventListener('click', function (e) {
+    var eb = e.target.closest('.edit');
+    if (!eb) return;
+    var note = eb.closest('.note'), t = note.closest('.thread'), body = note.querySelector('.nb');
+    var c = h('div', 'composer');
+    var ta = h('textarea'); ta.value = note.dataset.md; ta.setAttribute('aria-label', 'Edit comment'); ta.dir = 'auto';
+    var row = h('div', 'row2'), err = h('span', 'err'), cancel = h('button', 'btn ghost', 'Cancel'), send = h('button', 'btn', 'Save');
+    cancel.type = send.type = 'button';
+    row.appendChild(err); row.appendChild(cancel); row.appendChild(send); c.appendChild(ta); c.appendChild(row);
+    function close() { c.remove(); body.hidden = false; eb.hidden = false; }
+    cancel.addEventListener('click', close);
+    wire(ta, send, err, function (text) {
+      return post('/discussions/' + encodeURIComponent(t.dataset.id) + '/notes/' + note.dataset.note, { body: text });
+    }, function (n) {
+      note.dataset.md = n.body;
+      body.innerHTML = diffmapMarkdown(n.body, { base: projectWeb });
+      close();
+    }, close);
+    body.hidden = true; eb.hidden = true;
+    note.appendChild(c);
+    ta.focus();
+    ta.setSelectionRange(ta.value.length, ta.value.length);
   });
   document.addEventListener('click', function (e) {
     var rb = e.target.closest('.reply');

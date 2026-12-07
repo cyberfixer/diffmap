@@ -87,25 +87,50 @@ export const MR_CLIENT_SCRIPT = `
   // ── threads ──
   /** The project on the host, for its own "/uploads/..." links in comments. */
   var projectWeb = String(M.webUrl || '').split('/-/merge_requests/')[0];
-  function noteEl(n) {
-    var d = h('div', 'note');
+  /** One comment of thread d; the person's own can be edited (d is null for one that can't). */
+  function noteEl(n, d) {
+    var el = h('div', 'note');
     var hd = h('div', 'nh');
     if (window.diffmapBadges) hd.appendChild(window.diffmapBadges.avatar(n.author, 'sm'));
     hd.appendChild(h('b', '', n.author.name));
     hd.appendChild(document.createTextNode(' @' + n.author.username + ' · ' + when(n.createdAt)));
-    d.appendChild(hd);
+    el.appendChild(hd);
     var body = h('div', 'nb md');
-    // Markdown, as GitLab shows it; the renderer escapes the text first, so this is safe as HTML.
-    body.innerHTML = diffmapMarkdown(n.body, { base: projectWeb });
+    function show(text) {
+      // Markdown, as GitLab shows it; the renderer escapes the text first, so this is safe as HTML.
+      body.innerHTML = diffmapMarkdown(text, { base: projectWeb });
+    }
+    show(n.body);
     body.dir = 'auto'; // Arabic and Hebrew comments read right to left
-    d.appendChild(body);
-    return d;
+    el.appendChild(body);
+    if (d && !M.readOnly && M.user && n.author.username === M.user.username) {
+      var eb = h('button', 'link nedit', 'Edit');
+      eb.type = 'button';
+      eb.title = 'Edit your comment';
+      hd.appendChild(eb);
+      eb.addEventListener('click', function () {
+        var c = composer({
+          label: 'Save',
+          value: n.body,
+          submit: function (text) { return post('/discussions/' + encodeURIComponent(d.id) + '/notes/' + n.id, { body: text }); },
+          done: function (saved) { n.body = saved.body; show(n.body); close(); indexThreads(); },
+          cancel: function () { close(); }
+        });
+        function close() { c.remove(); body.hidden = false; eb.hidden = false; }
+        body.hidden = true; eb.hidden = true;
+        el.appendChild(c);
+        var ta = c.querySelector('textarea');
+        ta.focus();
+        ta.setSelectionRange(ta.value.length, ta.value.length);
+      });
+    }
+    return el;
   }
   function threadEl(d) {
     var t = h('div', 'thread' + (d.resolved ? ' resolved' : ''));
     t.dataset.id = d.id;
     if (d.resolved) t.title = 'Resolved';
-    d.notes.forEach(function (n) { t.appendChild(noteEl(n)); });
+    d.notes.forEach(function (n) { t.appendChild(noteEl(n, d)); });
     if (M.readOnly) return t; // view mode: read the thread, answer on the host
     var rb = h('button', 'link', 'Reply');
     rb.type = 'button';
@@ -113,7 +138,7 @@ export const MR_CLIENT_SCRIPT = `
       var c = composer({
         label: 'Reply',
         submit: function (body) { return post('/discussions/' + encodeURIComponent(d.id) + '/notes', { body: body }); },
-        done: function (note) { t.insertBefore(noteEl(note), c); c.replaceWith(rb); },
+        done: function (note) { t.insertBefore(noteEl(note, d), c); c.replaceWith(rb); },
         cancel: function () { c.replaceWith(rb); }
       });
       rb.replaceWith(c);
@@ -130,6 +155,7 @@ export const MR_CLIENT_SCRIPT = `
     ta.placeholder = 'Write a comment… (Markdown, Ctrl+Enter to send)';
     ta.setAttribute('aria-label', 'Comment');
     ta.dir = 'auto';
+    if (opts.value) ta.value = opts.value;
     c.appendChild(ta);
     if (opts.hint) c.appendChild(h('div', 'hint', opts.hint));
     var row = h('div', 'row');

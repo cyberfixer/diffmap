@@ -233,6 +233,8 @@ export interface MergeRequestHostPort {
   listDiscussions(projectPath: string, iid: number): Promise<ReviewDiscussion[]>;
   createDiscussion(mr: MergeRequestInfo, comment: NewComment): Promise<ReviewDiscussion>;
   reply(projectPath: string, iid: number, discussionId: string, body: string): Promise<ReviewNote>;
+  /** Change the text of a comment; the host lets only its author do this. */
+  editNote?(projectPath: string, iid: number, discussionId: string, noteId: number, body: string): Promise<ReviewNote>;
   getApprovals(projectPath: string, iid: number): Promise<Approvals>;
   approve(mr: MergeRequestInfo): Promise<Approvals>;
   unapprove(mr: MergeRequestInfo): Promise<Approvals>;

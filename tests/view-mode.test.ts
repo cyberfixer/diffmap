@@ -53,6 +53,7 @@ beforeAll(async () => {
     getApprovals: async () => ({ userHasApproved: false, userCanApprove: true, approvedBy: [] }),
     createDiscussion: async () => { writes.push("comment"); throw new Error("must not be called"); },
     reply: async () => { writes.push("reply"); throw new Error("must not be called"); },
+    editNote: async () => { writes.push("edit"); throw new Error("must not be called"); },
     approve: async () => { writes.push("approve"); throw new Error("must not be called"); },
     unapprove: async () => { writes.push("unapprove"); throw new Error("must not be called"); },
   });
@@ -153,6 +154,7 @@ describe("view-only mode (no GitLab application)", () => {
     for (const [path, body] of [
       ["/discussions", { body: "x" }],
       ["/discussions/d1/notes", { body: "x" }],
+      ["/discussions/d1/notes/1", { body: "x" }],
       ["/approve", {}],
       ["/unapprove", {}],
       ["/details", { labels: ["bug"] }],

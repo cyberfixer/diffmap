@@ -323,6 +323,8 @@ export const STYLE = `
   .note { padding:8px 10px; } .note + .note { border-top:1px solid var(--line); }
   .nh { font-size:12px; color:var(--muted); margin-bottom:2px; } .nh b { color:var(--fg); font-weight:600; }
   .nh .av { margin-right:6px; vertical-align:-4px; }
+  .nh .nedit { float:right; font-size:12px; }
+  .note > .composer { margin:6px 0 0; padding:0; border:0; background:none; box-shadow:none; max-width:none; }
   .nb { overflow-wrap:anywhere; }
   .thread > .link { margin:0 10px 8px; }
   .composer { padding:8px; display:flex; flex-direction:column; gap:6px; }

@@ -418,6 +418,15 @@ export class GitLabClient implements MergeRequestHostPort {
     return toNote(n);
   }
 
+  async editNote(projectPath: string, iid: number, discussionId: string, noteId: number, body: string): Promise<ReviewNote> {
+    const n = await this.call<GlNote>(
+      "PUT",
+      `${this.mrPath(projectPath, iid)}/discussions/${encodeURIComponent(discussionId)}/notes/${noteId}`,
+      { body },
+    );
+    return toNote(n);
+  }
+
   async getApprovals(projectPath: string, iid: number): Promise<Approvals> {
     const a = await this.call<{
       user_has_approved: boolean;

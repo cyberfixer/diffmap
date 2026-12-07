@@ -30,6 +30,7 @@ let server: Server;
 let base = "";
 let mr: MergeRequestInfo;
 const posted: NewComment[] = [];
+const edits: { d: string; noteId: number; body: string }[] = [];
 let approved = false;
 const logs: string[] = [];
 const avatarFetches: string[] = [];
@@ -112,7 +113,10 @@ beforeAll(async () => {
     listDiscussions: async () => [
       {
         id: "g1", resolved: false, position: null,
-        notes: [{ id: 2, author: { name: "Omar H", username: "omar" }, body: "Looks **good** overall", createdAt: "2026-11-01T11:00:00Z" }],
+        notes: [
+          { id: 2, author: { name: "Omar H", username: "omar" }, body: "Looks **good** overall", createdAt: "2026-11-01T11:00:00Z" },
+          { id: 3, author: { name: "Ali R", username: "ali" }, body: "Thanks, \"fixed\" <it>", createdAt: "2026-11-01T12:00:00Z" },
+        ],
       },
       {
         id: "d1", resolved: false, position: { path: "src/auth.ts", oldLine: null, newLine: 2 },
@@ -125,6 +129,11 @@ beforeAll(async () => {
       return { id: "d" + posted.length, resolved: false, position: c.position ?? null, notes: [{ id: 9, author: { name: "Ali R", username: "ali" }, body: c.body, createdAt: "t" }] };
     },
     reply: async (_p, _i, _d, body) => ({ id: 10, author: { name: "Ali R", username: "ali" }, body, createdAt: "t" }),
+    editNote: async (_p, _i, d, noteId, body) => {
+      if (noteId !== 3) throw new HostError("403 Forbidden", 403); // only Ali's own note
+      edits.push({ d, noteId, body });
+      return { id: noteId, author: { name: "Ali R", username: "ali" }, body, createdAt: "t" };
+    },
     getApprovals: async () => ({
       userHasApproved: approved, userCanApprove: true, approvedBy: approved ? [{ name: "Ali R", username: "ali" }] : [], required: 2, left: approved ? 1 : 2,
     }),
@@ -278,6 +287,9 @@ describe("diffmap service", () => {
     expect(html).toContain("Looks <strong>good</strong> overall");
     expect(html).toContain('<div class="desc md" dir="auto"><p>Emails come in');
     expect(html).toContain('<em id="gcount">1</em>');
+    // Only one's own comments can be edited; the edit box starts from their Markdown.
+    expect(html).toContain('<div class="note" data-note="3" data-md="Thanks, &quot;fixed&quot; &lt;it&gt;">');
+    expect(html.match(/class="link edit"/g)).toHaveLength(1);
     expect(html).toContain('<a href="/team/api/-/merge_requests/42/diffs" title="Open the changes">src/auth.ts:2</a>');
     expect(html).toContain("Why trim here?");
     expect(html).toContain('id="approve"');
@@ -316,6 +328,19 @@ describe("diffmap service", () => {
 
     const c = await postJson(`${api}/discussions/d1/notes`, cookie, { body: "Because of pasted emails" });
     expect((await c.json()).body).toBe("Because of pasted emails");
+  });
+
+  it("edits one's own comment, and says so when GitLab refuses another's", async () => {
+    const cookie = await signIn();
+    const api = "/api/team/api/-/merge_requests/42";
+    const r = await postJson(`${api}/discussions/g1/notes/3`, cookie, { body: "  Thanks, **fixed**  " });
+    expect(r.status).toBe(200);
+    expect((await r.json()).body).toBe("Thanks, **fixed**");
+    expect(edits.at(-1)).toEqual({ d: "g1", noteId: 3, body: "Thanks, **fixed**" });
+    const other = await postJson(`${api}/discussions/g1/notes/2`, cookie, { body: "mine now" });
+    expect(other.status).toBe(403);
+    expect((await other.json()).error).toBe("You can only edit your own comments.");
+    expect((await postJson(`${api}/discussions/g1/notes/3`, cookie, { body: "  " })).status).toBe(400);
   });
 
   it("shows the pipeline, labels and approvals on the map, and who takes part", async () => {

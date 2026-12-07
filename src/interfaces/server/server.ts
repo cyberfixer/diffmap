@@ -56,7 +56,7 @@ export interface AppDeps {
 }
 
 const COOKIE = "diffmap_session";
-const MR_API = /^\/api\/(.+?)\/-\/merge_requests\/(\d+)\/(discussions|approve|unapprove|viewed|status|labels|members|details|discussions\/([^/]+)\/notes)$/;
+const MR_API = /^\/api\/(.+?)\/-\/merge_requests\/(\d+)\/(discussions|approve|unapprove|viewed|status|labels|members|details|discussions\/([^/]+)\/notes(?:\/(\d+))?)$/;
 /** Approvals and pipelines of a page of merge requests, asked for by the list after it shows. */
 const MR_SUMMARY_API = /^\/api\/(.+?)\/-\/merge_requests\/summary$/;
 const MAX_BODY = 64 * 1024;
@@ -653,6 +653,16 @@ export function createApp(deps: AppDeps): Server {
       }
       const text = typeof body.body === "string" ? body.body.trim() : "";
       if (!text) throw new HttpError(400, "The comment is empty.");
+      if (api[4] && api[5]) {
+        // Change a comment. The host allows only its author to; say so plainly when it refuses.
+        if (!host.editNote) throw new HttpError(501, "Not available.");
+        try {
+          return json(res, 200, await host.editNote(projectPath, iid, decodeURIComponent(api[4]), Number(api[5]), text));
+        } catch (err) {
+          if (err instanceof HostError && err.status === 403) throw new HttpError(403, "You can only edit your own comments.");
+          throw err;
+        }
+      }
       if (api[4]) {
         return json(res, 201, await host.reply(projectPath, iid, decodeURIComponent(api[4]), text));
       }

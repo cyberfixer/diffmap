@@ -257,7 +257,9 @@ In full mode you can also:
   as a file comment (GitLab 16.4 or newer; an older GitLab gets a
   general comment that names the file).
 - **Reply:** existing comments show under their lines, as Markdown like in GitLab
-  (bold, code, code blocks, lists, tables, links); click **Reply**. Comments on
+  (bold, code, code blocks, lists, tables, links); click **Reply**.
+- **Edit:** your own comments have **Edit** next to your name (on the map and on the
+  overview); change the text and **Save**. GitLab lets only a comment's author edit it. Comments on
   the merge request as a whole are on the overview and in the map's **Comments**
   tab; a comment on a line the map doesn't show (an older version of the code) is
   there too, with the file and line it was on.
