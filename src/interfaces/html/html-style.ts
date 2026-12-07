@@ -90,9 +90,13 @@ export const STYLE = `
   .mtab:hover { color:var(--fg); box-shadow:inset 0 -2px 0 var(--line-strong); }
   .mtab[aria-selected="true"] { color:var(--fg); font-weight:600; box-shadow:inset 0 -2px 0 var(--confirm); }
   .mtab em { font-style:normal; margin-left:6px; padding:0 6px; border-radius:999px; background:var(--hover); color:var(--fg2); font-size:12px; font-weight:500; line-height:18px; }
-  body.tab-ov .work, body.tab-ov footer.status { display:none; }
-  body:not(.tab-ov) .ov { display:none; }
-  .ov { flex:1; min-height:0; overflow:auto; background:var(--bg); }
+  /* Both tabs sit in the same place and stay laid out; switching only shows one and hides the
+     other, so the code (thousands of rows on a big merge request) is not laid out again each time. */
+  .panes { flex:1; min-height:0; display:grid; grid-template:minmax(0, 1fr) / minmax(0, 1fr); }
+  .panes > .ov, .panes > .work { grid-area:1 / 1; min-height:0; }
+  body.tab-ov .work { visibility:hidden; }
+  body:not(.tab-ov) .ov { visibility:hidden; }
+  .ov { overflow:auto; background:var(--bg); }
   .ovin { max-width:1200px; margin:0 auto; padding:24px; display:flex; flex-wrap:wrap; align-items:flex-start; gap:24px 32px; }
   .ovmain { flex:999 1 560px; min-width:0; display:flex; flex-direction:column; gap:12px; }
   .ovside { flex:1 1 280px; max-width:360px; display:flex; flex-direction:column; gap:16px; }

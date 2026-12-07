@@ -368,18 +368,34 @@ export const CLIENT_SCRIPT = `
   });
 
   // ── filter the explorer ──
-  byId('filter').addEventListener('input', function () {
-    var q = this.value.trim().toLowerCase();
-    qa('.sf').forEach(function (sf) {
-      var f = sf.querySelector('.sf-file'), all = !q || f.title.toLowerCase().indexOf(q) >= 0, any = all;
-      qa('.sf-sym', sf).forEach(function (b) {
-        var on = all || b.querySelector('.nm').textContent.toLowerCase().indexOf(q) >= 0;
-        b.hidden = !on;
+  // The names are read once; a key only waits for a short pause in typing, and only what
+  // changes is touched, so typing stays smooth on a merge request with hundreds of files.
+  var filterIndex = null, filterTimer = 0, filterLast = '';
+  function setHidden(el, off) { if (el.hidden !== off) el.hidden = off; }
+  function runFilter(q) {
+    if (q === filterLast) return;
+    filterLast = q;
+    filterIndex = filterIndex || qa('.sf').map(function (sf) {
+      return {
+        el: sf, name: sf.querySelector('.sf-file').title.toLowerCase(),
+        syms: qa('.sf-sym', sf).map(function (b) { return { el: b, name: b.querySelector('.nm').textContent.toLowerCase() }; })
+      };
+    });
+    filterIndex.forEach(function (f) {
+      var all = !q || f.name.indexOf(q) >= 0, any = all;
+      f.syms.forEach(function (sy) {
+        var on = all || sy.name.indexOf(q) >= 0;
+        setHidden(sy.el, !on);
         if (on) any = true;
       });
-      sf.hidden = !any;
+      setHidden(f.el, !any);
     });
-    qa('.tf').reverse().forEach(function (tf) { tf.hidden = !tf.querySelector('.sf:not([hidden])'); });
+    qa('.tf').reverse().forEach(function (tf) { setHidden(tf, !tf.querySelector('.sf:not([hidden])')); });
+  }
+  byId('filter').addEventListener('input', function () {
+    var q = this.value.trim().toLowerCase();
+    clearTimeout(filterTimer);
+    filterTimer = setTimeout(function () { runFilter(q); }, q ? 90 : 0);
   });
 
   // ── the panel under the code: usages of the selected symbol, and (merge requests) comments ──

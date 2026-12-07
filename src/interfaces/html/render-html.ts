@@ -631,8 +631,10 @@ export function renderHtml(
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>diffmap · ${esc(title)}</title>
 <script>${THEME_BOOT}</script>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:ital,wght@0,400;0,500;0,600;1,400&amp;display=swap">
+${mrPage
+    ? `<link rel="stylesheet" href="/fonts/fonts.css">`
+    : `<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:ital,wght@0,400;0,500;0,600;1,400&amp;display=swap" media="print" onload="this.media='all'">`}
 <style>${STYLE}${TOUR_STYLE}${mrPage ? BADGE_STYLE : ""}</style>
 </head>
 <body class="${mrPage ? "mr tab-ov" : ""}${mrPage && !mrPage.readOnly ? " mr-write" : ""}">
@@ -656,6 +658,7 @@ ${mrPage ? `<script>if (location.hash) document.body.classList.remove("tab-ov");
   </div>
   ${mrPage ? `<nav class="mrtabs" role="tablist" aria-label="Merge request"><button class="mtab" id="tabov" type="button" role="tab" aria-selected="true" aria-controls="ov">Overview</button><button class="mtab" id="tabch" type="button" role="tab" aria-selected="false" aria-controls="work">Changes<em>${views.length}</em></button></nav>` : ""}
 </header>
+<div class="panes">
 ${mrPage ? overviewHtml(mrPage, { files: views.length, add: addedLines, del: removedLines, symbols: changed.length }) : ""}
 <div class="work" id="work">
   <aside class="side">
@@ -698,12 +701,14 @@ ${mrPage ? overviewHtml(mrPage, { files: views.length, add: addedLines, del: rem
       ${broken ? `<div class="spane" id="bpane" hidden><div class="slist" id="blist"></div></div>` : ""}
       ${mrPage ? `<div class="cpane" id="cpane" hidden></div>` : ""}
     </section>
+  <footer class="status">
+    ${mrPage && !mrPage.readOnly ? `<span class="chint"><span class="plus" aria-hidden="true">+</span>Click a line number to comment on that line</span>` : ""}
+    <span class="keys" title="Keyboard shortcuts. The up and down arrows move through usages while a symbol is selected; otherwise they scroll."><span><kbd>←</kbd><kbd>→</kbd> back / forward</span><span><kbd>↑</kbd><kbd>↓</kbd> usages</span><span><kbd>N</kbd><kbd>P</kbd> next / previous file</span><span><kbd>/</kbd> search</span><span><kbd>V</kbd> viewed</span><span><kbd>C</kbd> collapse</span><span><kbd>Esc</kbd> close</span></span>
+  </footer>
   </main>
 </div>
-<footer class="status">
-  ${mrPage && !mrPage.readOnly ? `<span class="chint"><span class="plus" aria-hidden="true">+</span>Click a line number to comment on that line</span>` : ""}
-  <span class="keys" title="Keyboard shortcuts. The up and down arrows move through usages while a symbol is selected; otherwise they scroll."><span><kbd>←</kbd><kbd>→</kbd> back / forward</span><span><kbd>↑</kbd><kbd>↓</kbd> usages</span><span><kbd>N</kbd><kbd>P</kbd> next / previous file</span><span><kbd>/</kbd> search</span><span><kbd>V</kbd> viewed</span><span><kbd>C</kbd> collapse</span><span><kbd>Esc</kbd> close</span></span>
-</footer>
+</div>
+
 <div id="outsrc" hidden>
 ${outBlocks}
 </div>
