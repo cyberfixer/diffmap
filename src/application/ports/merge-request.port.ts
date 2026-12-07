@@ -200,12 +200,13 @@ export interface MergeRequestHostPort {
   /**
    * Projects the user is a member of; `search` narrows them by name or path.
    * `withSize: false` leaves sizes out (null), which GitLab answers much faster.
+   * `order: "id"` is the cheapest order for GitLab, for reading every page.
    */
   listProjects(opts: {
     search?: string;
     page?: number;
     perPage?: number;
-    order?: ProjectOrder;
+    order?: ProjectOrder | "id";
     withSize?: boolean;
   }): Promise<Page<ProjectSummary>>;
   getProject(projectPath: string): Promise<ProjectSummary>;

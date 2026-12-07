@@ -407,7 +407,7 @@ describe("diffmap service", () => {
     expect(r.status).toBe(200);
     expect(html).toContain("<h1>Projects</h1>");
     // Every page of projects is read, 100 at a time and without sizes (quicker); after the first, side by side.
-    expect(asked.projects.slice(-3)).toEqual([1, 2, 3].map((page) => ({ page, perPage: 100, withSize: false })));
+    expect(asked.projects.slice(-3)).toEqual([1, 2, 3].map((page) => ({ page, perPage: 100, withSize: false, order: "id" })));
     // The top holds only folders: a group and a personal namespace, by name.
     expect(html).toContain("Groups · 2");
     expect(html).toMatch(/href="\/groups\/sara"[\s\S]*href="\/groups\/team"/);

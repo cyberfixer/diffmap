@@ -100,7 +100,7 @@ function readableText(hex: string): string {
 const toPipeline = (p: GlPipeline | null | undefined): Pipeline | null =>
   p ? { id: p.id, status: p.status, webUrl: p.web_url } : null;
 
-const PROJECT_ORDER: Record<ProjectOrder, [string, string]> = { activity: ["last_activity_at", "desc"], name: ["name", "asc"] };
+const PROJECT_ORDER: Record<ProjectOrder | "id", [string, string]> = { activity: ["last_activity_at", "desc"], name: ["name", "asc"], id: ["id", "asc"] };
 const MR_ORDER: Record<MergeRequestOrder, [string, string]> = {
   updated: ["updated_at", "desc"],
   created: ["created_at", "desc"],
@@ -249,7 +249,22 @@ export class GitLabClient implements MergeRequestHostPort {
   }
 
   async listProjects(
-    opts: { search?: string; page?: number; perPage?: number; order?: ProjectOrder; withSize?: boolean } = {},
+    opts: { search?: string; page?: number; perPage?: number; order?: ProjectOrder | "id"; withSize?: boolean } = {},
+  ): Promise<Page<ProjectSummary>> {
+    try {
+      return await this.listProjectsOnce(opts);
+    } catch (err) {
+      // Some GitLab servers fail (500) sorting a person's projects by activity or name:
+      // the query times out on many projects. Sorting by id is GitLab's cheapest order.
+      if (err instanceof HostError && err.status >= 500 && (opts.order ?? "activity") !== "id") {
+        return this.listProjectsOnce({ ...opts, order: "id" });
+      }
+      throw err;
+    }
+  }
+
+  private listProjectsOnce(
+    opts: { search?: string; page?: number; perPage?: number; order?: ProjectOrder | "id"; withSize?: boolean },
   ): Promise<Page<ProjectSummary>> {
     const [orderBy, sort] = PROJECT_ORDER[opts.order ?? "activity"];
     const q = new URLSearchParams({

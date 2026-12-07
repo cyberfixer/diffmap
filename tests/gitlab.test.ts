@@ -239,6 +239,31 @@ describe("GitLabClient lists", () => {
     expect(page).toMatchObject({ page: 1, hasMore: true, totalPages: 7 });
   });
 
+  it("asks again by id when GitLab fails (500) to sort the projects", async () => {
+    const f = fakeFetch({
+      "GET /api/v4/projects?membership=true&archived=false&simple=true&order_by=last_activity_at&sort=desc&per_page=100&page=1":
+        () => [500, { message: "500 Internal Server Error" }],
+      "GET /api/v4/projects?membership=true&archived=false&simple=true&order_by=id&sort=asc&per_page=100&page=1":
+        () => [200, [PROJECT_JSON], { "x-total-pages": "1" }],
+    });
+    const page = await new GitLabClient("https://gitlab.test", async () => "tok", f.impl).listProjects({ perPage: 100, withSize: false, page: 1 });
+    expect(page.items).toHaveLength(1);
+    expect(f.calls.map((c) => c.url)).toEqual([
+      expect.stringContaining("order_by=last_activity_at"),
+      expect.stringContaining("order_by=id"),
+    ]);
+  });
+
+  it("does not ask again when sorting by id already failed", async () => {
+    const f = fakeFetch({
+      "GET /api/v4/projects?membership=true&archived=false&simple=true&order_by=id&sort=asc&per_page=100&page=1":
+        () => [500, { message: "500 Internal Server Error" }],
+    });
+    await expect(new GitLabClient("https://gitlab.test", async () => "tok", f.impl).listProjects({ perPage: 100, withSize: false, page: 1, order: "id" }))
+      .rejects.toThrow("(500)");
+    expect(f.calls).toHaveLength(1);
+  });
+
   it("reads labels with their colours, the people who can be picked, and the participants", async () => {
     const f = fakeFetch({
       "GET /api/v4/projects/team%2Fapi/labels?include_ancestor_groups=true&per_page=100&page=1": () => [
