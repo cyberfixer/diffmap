@@ -327,11 +327,11 @@ describe("diffmap service", () => {
     // The signed-in person, on the list pages and the map.
     const home = await (await get("/", cookie)).text();
     const src = "/avatar?src=" + encodeURIComponent("https://gitlab.example.com/uploads/-/system/user/avatar/1/avatar.png");
-    expect(home).toContain(`<span class="av" title="Ali R (@ali)" aria-hidden="true">AR<img src="${src.replace(/&/g, "&amp;")}" alt="" loading="lazy" onerror="this.remove()"></span>`);
+    expect(home).toContain(`<span class="av" title="Ali R (@ali)" aria-hidden="true" data-t="4">A<img src="${src.replace(/&/g, "&amp;")}" alt="" loading="lazy" onerror="this.remove()"></span>`);
     expect((await openMap(cookie)).html).toContain(`<img src="${src}"`);
     // Merge request rows: the author, and assignees and reviewers stacked.
     const list = await (await get("/team/api/-/merge_requests", cookie)).text();
-    expect(list).toContain('<span class="av sm" title="Sara K (@sara)" aria-hidden="true">SK</span> by Sara K');
+    expect(list).toContain('<span class="av sm" title="Sara K (@sara)" aria-hidden="true" data-t="3">S</span> by Sara K');
     expect(list).toContain('<span class="avstack" title="Assignees: Sara K"');
     expect(list).toContain('<span class="avstack" title="Reviewers: Omar H"');
     expect(list).toContain(encodeURIComponent("https://secure.gravatar.com/avatar/abc?s=80&d=identicon"));
@@ -495,7 +495,7 @@ describe("diffmap service", () => {
     expect(html).toContain('href="/team/api/-/merge_requests/42"');
     expect(html).toContain("Trim emails on login");
     expect(html).toContain('<span class="pill">Draft</span>');
-    expect(html).toContain("feature/creds → main");
+    expect(html).toContain('<span class="mono">feature/creds</span> → <span class="mono">main</span>');
     expect(html).toContain("2 comments");
     expect(html).toContain('<a href="/team/api/-/merge_requests?sort=updated" aria-current="page">Open</a>');
     expect(asked.mergeRequests.at(-1)).toEqual({ state: "opened", order: "updated", page: 1 });

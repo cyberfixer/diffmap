@@ -12,18 +12,32 @@ import {
 import type { PreparingStatus } from "../../application/use-cases/review-merge-request.js";
 import type { FolderSummary, FolderView } from "../../application/project-tree.js";
 import { THEME_BOOT, THEME_BUTTON } from "../html/theme.js";
-import { BADGE_SCRIPT, BADGE_STYLE, avatarHtml, labelPill } from "../html/badges.js";
+import { BADGE_SCRIPT, BADGE_STYLE, avatarHtml, avatarTint, initials, labelPill } from "../html/badges.js";
 import type { HostProfile } from "./host-profile.js";
 
 const esc = (s: string): string =>
   s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
-const DARK = "--bg:#141413; --panel:#1B1B19; --side:#171715; --line:#2C2B28; --line-strong:#45443F; --fg:#ECEBE6; --muted:#A3A199; --hover:#282724; --accent:#7AA2F7; --err:#F28B82;";
+const LIGHT =
+  "--bg:#ffffff; --panel:#ffffff; --side:#fbfafd; --line:#dcdcde; --line-strong:#bfbfc3; --input:#89888d; --fg:#28272d; --text:#3a383f; --muted:#626168;" +
+  " --faint:#a4a3a8; --hover:#ececef; --accent:#1068bf; --accent-bg:#e9f3fc; --err:#c91c00; --err-bg:#fdd4cd; --err-fg:#a31700; --confirm:#1f75cb;" +
+  " --confirm-edge:#1068bf; --ok:#108548; --logo:#6e49cb;";
+const DARK =
+  "--bg:#18171d; --panel:#18171d; --side:#1f1e24; --line:#3a383f; --line-strong:#535158; --input:#737278; --fg:#ececef; --text:#dcdcde; --muted:#bfbfc3;" +
+  " --faint:#737278; --hover:#28272d; --accent:#63a6e9; --accent-bg:#0b2c4f; --err:#f57f6c; --err-bg:#4a1c16; --err-fg:#fcb5aa; --confirm:#1f75cb;" +
+  " --confirm-edge:#428fdc; --ok:#52b87a; --logo:#ac93e6;";
 
-const LOGO = `<svg aria-hidden="true" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="5" cy="6" r="2.5"></circle><circle cx="19" cy="6" r="2.5"></circle><circle cx="12" cy="18" r="2.5"></circle><path d="M7.5 6h9M6.5 8.2l4.2 7.6M17.5 8.2l-4.2 7.6"></path></svg>`;
+const LOGO = `<svg aria-hidden="true" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="5" cy="6" r="2.5"></circle><circle cx="19" cy="6" r="2.5"></circle><circle cx="12" cy="18" r="2.5"></circle><path d="M7.5 6h9M6.5 8.2l4.2 7.6M17.5 8.2l-4.2 7.6"></path></svg>`;
 
-/** A small centred page in the same look as the report. */
-export function shell(title: string, body: string, maxWidth = 520, align: "center" | "top" = "center"): string {
+/** Fonts of every page: GitLab's look, Inter for text and JetBrains Mono for code. */
+export const FONTS_LINK = `<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap">`;
+
+/**
+ * A page of the service, in GitLab's look: a top bar (diffmap, the colour theme and,
+ * when signed in, who you are), then the page. "center" is a small card in the
+ * middle (sign-in, progress, errors); "top" a list page; "page" a wide page of its own.
+ */
+export function shell(title: string, body: string, maxWidth = 520, align: "center" | "top" | "page" = "center", me = ""): string {
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -31,9 +45,9 @@ export function shell(title: string, body: string, maxWidth = 520, align: "cente
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${esc(title)}</title>
 <script>${THEME_BOOT}</script>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400&amp;family=IBM+Plex+Sans:wght@400;500;600&amp;display=swap">
+${FONTS_LINK}
 <style>
-  :root { --bg:#F6F6F3; --panel:#FFFFFF; --side:#FAFAF7; --line:#E4E3DD; --line-strong:#C9C8C1; --fg:#1C1C1A; --muted:#66655F; --hover:#EDECE7; --accent:#2457C5; --err:#8E1B12; }
+  :root { ${LIGHT} }
   @media (prefers-color-scheme: dark) {
     :root:not([data-theme="light"]) { ${DARK} }
   }
@@ -42,41 +56,45 @@ export function shell(title: string, body: string, maxWidth = 520, align: "cente
   :root[data-theme="light"] { color-scheme: light; }
   :root[data-theme="dark"] { color-scheme: dark; }
   * { box-sizing:border-box; }
-  body { margin:0; min-height:100vh; display:flex; align-items:${align === "top" ? "flex-start" : "center"}; justify-content:center; padding:24px 16px;
-         background:var(--bg); color:var(--fg); font:14px/1.5 'IBM Plex Sans', system-ui, sans-serif; }
-  /* The same window look as the review page: a title bar on top of a plain panel. */
-  main { width:100%; max-width:${maxWidth}px; background:var(--panel); border:1px solid var(--line-strong); border-radius:8px; overflow:hidden; }
-  .brand { display:flex; align-items:center; gap:8px; min-height:44px; padding:6px 10px 6px 16px; font-weight:600; font-size:14px;
-           background:var(--side); border-bottom:1px solid var(--line); }
-  .brand svg { width:20px; height:20px; }
-  .brand .home { display:inline-flex; align-items:center; gap:8px; color:inherit; text-decoration:none; }
-  .brand .theme { margin-left:auto; display:inline-flex; align-items:center; gap:6px; min-height:30px; padding:0 9px;
-                  border:1px solid var(--line-strong); border-radius:6px; background:var(--panel); color:var(--muted);
-                  font:13px 'IBM Plex Sans', system-ui, sans-serif; font-weight:400; cursor:pointer; }
-  .brand .theme:hover { background:var(--hover); }
-  .brand .theme svg { width:15px; height:15px; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; }
-  .body { padding:24px 24px 28px; }
-  h1 { font-size:18px; line-height:1.3; margin:0 0 8px; text-wrap:balance; }
+  body { margin:0; min-height:100vh; background:var(${align === "center" ? "--side" : "--bg"}); color:var(--text); font:14px/20px 'Inter', system-ui, sans-serif; }
+  .topbar { display:flex; flex-wrap:wrap; align-items:center; gap:8px 16px; min-height:48px; padding:4px 16px; background:var(--side); border-bottom:1px solid var(--line); }
+  .topbar .home { display:inline-flex; align-items:center; gap:8px; color:var(--fg); font-weight:700; font-size:15px; text-decoration:none; }
+  .topbar .home svg { width:22px; height:22px; color:var(--logo); }
+  .topbar .sp { flex:1; }
+  .topbar .theme { display:inline-flex; align-items:center; gap:6px; min-height:32px; padding:0 10px;
+                   border:1px solid var(--line-strong); border-radius:4px; background:var(--panel); color:var(--text);
+                   font:500 14px 'Inter', system-ui, sans-serif; cursor:pointer; }
+  .topbar .theme:hover { background:var(--hover); }
+  .topbar .theme svg { width:16px; height:16px; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; }
+  .topbar .me { display:inline-flex; align-items:center; gap:8px; padding-left:16px; border-left:1px solid var(--line); color:var(--fg); }
+  .topbar .me .un { color:var(--muted); }
+  .topbar form { margin:0; }
+  .topbar .lnk { border:0; background:none; padding:0; color:var(--accent); font:inherit; cursor:pointer; }
+  .topbar .lnk:hover { text-decoration:underline; }
+  main { width:100%; max-width:${maxWidth}px; margin:0 auto; }
+  main.center { margin:72px auto 48px; padding:28px; background:var(--panel); border:1px solid var(--line); border-radius:8px; }
+  main.top, main.page { padding:24px 24px 48px; }
+  h1 { font-size:${align === "center" ? "20px; line-height:28px" : "24px; line-height:32px"}; font-weight:600; color:var(--fg); margin:0 0 8px; text-wrap:balance; }
   p { margin:0 0 16px; color:var(--muted); }
-  label { display:block; font-size:12px; font-weight:600; margin-bottom:6px; }
-  input { width:100%; min-height:38px; padding:0 10px; border:1px solid var(--line-strong); border-radius:6px;
-          background:var(--bg); color:var(--fg); font:13px 'IBM Plex Mono', ui-monospace, monospace; }
-  .btn { display:inline-flex; align-items:center; justify-content:center; min-height:38px; padding:0 16px; margin-top:14px;
-         border:1px solid var(--fg); border-radius:6px; background:var(--fg); color:var(--panel); font:inherit; font-weight:500;
+  label { display:block; font-size:14px; font-weight:600; color:var(--fg); margin-bottom:6px; }
+  input { width:100%; min-height:36px; padding:0 10px; border:1px solid var(--input); border-radius:4px;
+          background:var(--panel); color:var(--fg); font:14px 'Inter', system-ui, sans-serif; }
+  .btn { display:inline-flex; align-items:center; justify-content:center; min-height:36px; padding:0 16px; margin-top:16px;
+         border:1px solid var(--confirm-edge); border-radius:4px; background:var(--confirm); color:#fff; font:inherit; font-weight:600;
          text-decoration:none; cursor:pointer; }
-  .btn:hover { opacity:.9; }
-  .btn:focus-visible, input:focus-visible, .theme:focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
-  .foot { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:6px 16px; margin:24px -24px -28px; padding:8px 24px;
-          background:var(--side); border-top:1px solid var(--line); font-size:12px; color:var(--muted); }
-  .foot form { margin:0; }
-  .foot button { border:0; background:none; color:var(--accent); font:inherit; cursor:pointer; padding:0; }
-  code { font-family:'IBM Plex Mono', ui-monospace, monospace; font-size:12.5px; overflow-wrap:anywhere; }
+  main.center .btn { width:100%; min-height:40px; }
+  .btn:hover { background:var(--confirm-edge); }
+  .btn:focus-visible, input:focus-visible, .theme:focus-visible, select:focus-visible, a:focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
+  code { font-family:'JetBrains Mono', ui-monospace, monospace; font-size:13px; color:var(--text); overflow-wrap:anywhere; }
+  code, pre, .mono, .ref { font-variant-ligatures:none; font-feature-settings:"liga" 0, "calt" 0; }
   .err { color:var(--err); }
-  a { color:var(--accent); }
+  .info { padding:10px 12px; border-radius:4px; background:var(--accent-bg); color:var(--fg); }
+  a { color:var(--accent); text-decoration:none; }
+  a:hover { text-decoration:underline; }
 ${align === "top" ? LIST_STYLE + BADGE_STYLE : ""}
 </style>
 </head>
-<body><main><div class="brand"><a class="home" href="/" title="All projects">${LOGO}<span>diffmap</span></a>${THEME_BUTTON}</div><div class="body">${body}</div></main></body>
+<body><header class="topbar"><a class="home" href="/" title="All projects">${LOGO}<span>diffmap</span></a><span class="sp"></span>${THEME_BUTTON}${me}</header><main class="${align}">${body}</main></body>
 </html>`;
 }
 
@@ -93,8 +111,8 @@ export function signInPage(host: HostProfile, returnTo: string, mode: "full" | "
   return shell(
     "Sign in · diffmap",
     `<h1>Review ${host.reviewName}s as a map</h1>
-<p>This diffmap is <b>view-only</b>. Sign in with a ${host.name} access token of your own; diffmap only sees what you can see in ${host.name}.</p>
-<ol style="margin:0 0 16px; padding-left:20px; color:var(--muted)">
+<p class="info">This diffmap is <b>view-only</b>. Sign in with a ${host.name} access token of your own; diffmap only sees what you can see in ${host.name}.</p>
+<ol style="margin:0 0 16px; padding-left:20px; color:var(--muted); display:flex; flex-direction:column; gap:4px">
   <li><a href="${esc(host.token.createUrl)}" target="_blank" rel="noopener">Create a token in ${host.name}</a> (${esc(host.token.howTo)}).</li>
   <li>Paste it here. It stays in diffmap's memory only and is forgotten when you sign out.</li>
 </ol>
@@ -102,7 +120,7 @@ export function signInPage(host: HostProfile, returnTo: string, mode: "full" | "
   <input type="hidden" name="returnTo" value="${esc(returnTo)}">
   <label for="t">${host.name} access token</label>
   <input id="t" name="token" type="password" required autocomplete="off" spellcheck="false" autofocus>
-  ${error ? `<p class="err" style="margin:10px 0 0">${esc(error)}</p>` : ""}
+  ${error ? `<p class="err" style="margin:8px 0 0; font-size:13px">${esc(error)}</p>` : ""}
   <button class="btn" type="submit">Sign in</button>
 </form>`
   );
@@ -111,75 +129,89 @@ export function signInPage(host: HostProfile, returnTo: string, mode: "full" | "
 /** The style of the list pages (projects, merge requests). */
 const LIST_STYLE = `
   .sr { position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0 0 0 0); white-space:nowrap; }
-  .search { display:flex; gap:8px; margin:0 0 16px; }
-  .search .btn { margin-top:0; flex:none; }
-  .search input { font:14px 'IBM Plex Sans', system-ui, sans-serif; }
-  .crumbs { font-size:13px; color:var(--muted); overflow-wrap:anywhere; }
-  .nav { display:flex; align-items:center; gap:6px 12px; flex-wrap:wrap; margin:0 0 10px; }
+  .filters { display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; padding:12px; margin:0 0 20px;
+             background:var(--side); border:1px solid var(--line); border-radius:4px; }
+  .search { flex:1 1 420px; display:flex; gap:8px; margin:0; }
+  .search .btn { margin-top:0; flex:none; min-height:32px; }
+  .search input { min-height:32px; font:14px 'Inter', system-ui, sans-serif; }
+  .crumbs { font-size:14px; color:var(--muted); overflow-wrap:anywhere; }
+  .crumbs a { color:var(--muted); }
+  .crumbs span { color:var(--fg); font-weight:600; }
+  .nav { display:flex; align-items:center; gap:6px 12px; flex-wrap:wrap; margin:0 0 16px; }
   .back { display:inline-flex; align-items:center; gap:2px; min-height:28px; padding:0 10px 0 6px; border:1px solid var(--line-strong);
-          border-radius:6px; color:var(--fg); text-decoration:none; font-size:13px; }
-  .back:hover { background:var(--hover); }
-  .back:focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
+          border-radius:4px; color:var(--text); text-decoration:none; font-size:13px; font-weight:500; }
+  .back:hover { background:var(--hover); text-decoration:none; }
   .back svg { width:14px; height:14px; fill:none; stroke:currentColor; stroke-width:2; stroke-linecap:round; stroke-linejoin:round; }
-  .crumbs a { text-decoration:none; }
-  .crumbs a:hover { text-decoration:underline; }
-  .list { list-style:none; margin:0; padding:0; border:1px solid var(--line); border-radius:6px; overflow:hidden; }
-  .list li + li { border-top:1px solid var(--line); }
-  .row { display:flex; align-items:center; gap:16px; padding:10px 14px; color:inherit; text-decoration:none; min-height:56px; }
-  a.row:hover { background:var(--hover); }
+  .list { list-style:none; margin:0 0 28px; padding:0; border-top:1px solid var(--line); }
+  .list li { border-bottom:1px solid var(--line); }
+  .row { display:flex; align-items:center; gap:16px; padding:12px 16px; color:inherit; text-decoration:none; min-height:60px; }
+  a.row:hover { background:var(--side); text-decoration:none; }
   a.row:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
   .row.off { color:var(--muted); }
-  .row .ic { flex:none; width:32px; height:32px; display:flex; align-items:center; justify-content:center; border-radius:6px;
-             background:var(--side); border:1px solid var(--line); color:var(--muted); }
-  .row .ic svg { width:18px; height:18px; fill:none; stroke:currentColor; stroke-width:1.7; stroke-linecap:round; stroke-linejoin:round; }
-  .row .ic.folder { color:var(--accent); }
-  .row .chev { flex:none; color:var(--muted); font-size:16px; line-height:1; }
-  .count { margin:14px 0 6px; font-size:12px; font-weight:600; color:var(--muted); text-transform:uppercase; letter-spacing:.04em; }
-  .count:first-of-type { margin-top:0; }
-  .head { display:flex; align-items:baseline; justify-content:space-between; gap:12px; flex-wrap:wrap; margin-bottom:8px; }
-  .head a { font-size:13px; text-decoration:none; }
-  .head a:hover { text-decoration:underline; }
+  .row .ic { flex:none; width:32px; height:32px; display:flex; align-items:center; justify-content:center; border-radius:4px;
+             background:var(--av5b); color:var(--av5f); font-size:14px; font-weight:600; }
+  .row .ic[data-t="0"] { background:var(--av0b); color:var(--av0f); } .row .ic[data-t="1"] { background:var(--av1b); color:var(--av1f); }
+  .row .ic[data-t="2"] { background:var(--av2b); color:var(--av2f); } .row .ic[data-t="3"] { background:var(--av3b); color:var(--av3f); }
+  .row .ic[data-t="4"] { background:var(--av4b); color:var(--av4f); }
+  .row.off .ic { background:var(--hover); color:var(--muted); }
+  .row .chev { flex:none; color:var(--muted); font-size:18px; line-height:1; }
+  .count { margin:0; padding:0 0 8px; font-size:16px; font-weight:600; color:var(--fg); }
+  .head { display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; margin-bottom:12px; }
+  .head h1 { margin:0; }
+  .head .open { display:inline-flex; align-items:center; gap:6px; min-height:32px; padding:0 12px; border:1px solid var(--line-strong);
+                border-radius:4px; color:var(--text); font-weight:500; }
+  .head .open:hover { background:var(--hover); text-decoration:none; }
+  .proj { display:flex; align-items:center; gap:16px; min-width:0; }
+  .proj .ic { flex:none; width:48px; height:48px; border-radius:6px; display:flex; align-items:center; justify-content:center;
+              background:var(--av0b); color:var(--av0f); font-size:22px; font-weight:600; }
+  .proj p { margin:0; }
   .row .main { display:flex; flex-direction:column; gap:2px; min-width:0; flex:1; }
-  .row .name { font-weight:500; overflow-wrap:anywhere; }
-  .row .sub, .row .desc { font-size:12.5px; color:var(--muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-  .row .meta { flex:none; font-size:12.5px; color:var(--muted); text-align:right; display:flex; flex-direction:column; align-items:flex-end; gap:2px; }
-  .ref { color:var(--muted); font-weight:400; font-family:'IBM Plex Mono', ui-monospace, monospace; font-size:12.5px; }
-  .pill { display:inline-block; padding:0 6px; margin-left:6px; border:1px solid var(--line-strong); border-radius:999px;
-          font-size:11.5px; font-weight:500; color:var(--muted); vertical-align:1px; white-space:nowrap; }
-  .pill.big { border-color:var(--err); color:var(--err); margin-left:0; }
-  .notice { padding:10px 12px; border:1px solid var(--err); border-radius:6px; color:var(--err); }
-  .tabbar { display:flex; align-items:flex-end; justify-content:space-between; gap:8px 16px; flex-wrap:wrap; margin:0 0 12px; border-bottom:1px solid var(--line); }
+  .row .name { font-weight:600; color:var(--fg); overflow-wrap:anywhere; }
+  .row.off .name { color:var(--muted); }
+  .row .sub, .row .desc { font-size:13px; color:var(--muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .row .desc { color:var(--text); }
+  .row .meta { flex:none; font-size:13px; color:var(--muted); text-align:right; display:flex; flex-direction:column; align-items:flex-end; gap:4px; }
+  .mrs .row { align-items:flex-start; }
+  .mrs .row .main { gap:4px; }
+  .mrs .sub { display:flex; align-items:center; flex-wrap:wrap; gap:4px 6px; white-space:normal; }
+  .mrs .sub .mono { color:var(--accent); }
+  .mono { font-family:'JetBrains Mono', ui-monospace, monospace; font-size:12.5px; }
+  .ref { color:var(--muted); font-weight:400; font-family:'JetBrains Mono', ui-monospace, monospace; font-size:12.5px; }
+  .pill { display:inline-block; padding:0 8px; margin-left:8px; border-radius:999px; background:var(--hover);
+          font-size:12px; font-weight:500; line-height:20px; color:var(--text); vertical-align:1px; white-space:nowrap; }
+  .pill.big { background:var(--err-bg); color:var(--err-fg); margin-left:0; }
+  .notice { padding:10px 12px; border-radius:4px; background:var(--err-bg); color:var(--err-fg); }
+  .tabbar { display:flex; align-items:flex-end; justify-content:space-between; gap:8px 16px; flex-wrap:wrap; margin:20px 0 0; border-bottom:1px solid var(--line); }
   .tabbar .sort { margin-bottom:6px; }
-  .foot .me { display:inline-flex; align-items:center; gap:8px; }
-  .row .sub .av { margin-right:2px; vertical-align:-4px; }
+  .tabbar + .list, .tabbar + .empty { border-top:0; margin-top:0; }
+  .row .sub .av { margin-right:2px; }
   .people { display:inline-flex; align-items:center; gap:6px; }
   .people .sep { color:var(--muted); }
   .people .avstack .av { box-shadow:0 0 0 2px var(--panel); }
-  a.row:hover .avstack .av { box-shadow:0 0 0 2px var(--hover); }
-  .tabs { display:flex; gap:4px; }
-  .bar { display:flex; justify-content:flex-end; margin:-6px 0 10px; }
-  .sort { display:flex; align-items:center; gap:8px; margin:0; font-size:13px; color:var(--muted); }
-  .sort label { margin:0; font-size:13px; font-weight:400; }
-  .sort select { min-height:30px; padding:0 8px; border:1px solid var(--line-strong); border-radius:6px; background:var(--panel); color:var(--fg); font:13px 'IBM Plex Sans', system-ui, sans-serif; }
-  .sort select:focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
-  .mrs .labels { margin-top:4px; }
-  .status { display:inline-flex; align-items:center; gap:10px; min-height:16px; }
-  .appr { display:inline-flex; align-items:center; gap:3px; font-size:12.5px; color:var(--muted); }
+  a.row:hover .avstack .av { box-shadow:0 0 0 2px var(--side); }
+  .tabs { display:flex; }
+  .sort { display:flex; align-items:center; gap:8px; margin:0; font-size:14px; color:var(--muted); }
+  .sort label { margin:0; font-size:14px; font-weight:400; color:var(--muted); }
+  .sort select { min-height:32px; padding:0 8px; border:1px solid var(--line-strong); border-radius:4px; background:var(--panel); color:var(--text); font:500 14px 'Inter', system-ui, sans-serif; }
+  .mrs .status, .mrs .meta > .facts { display:inline-flex; align-items:center; gap:14px; min-height:20px; }
+  .appr { display:inline-flex; align-items:center; gap:3px; font-size:13px; color:var(--muted); }
   .appr.ok { color:var(--pipe-ok); }
-  .appr svg { width:14px; height:14px; fill:none; stroke:currentColor; stroke-width:2.2; stroke-linecap:round; stroke-linejoin:round; }
-  .tabs a { padding:6px 10px; margin-bottom:-1px; display:block; color:var(--muted); text-decoration:none; border-bottom:2px solid transparent; }
-  .tabs a:hover { color:var(--fg); }
-  .tabs a[aria-current="page"] { color:var(--fg); font-weight:500; border-bottom-color:var(--accent); }
-  .empty { padding:24px 14px; text-align:center; color:var(--muted); border:1px dashed var(--line-strong); border-radius:6px; margin:0; }
-  .pager { display:flex; justify-content:space-between; align-items:center; margin-top:12px; font-size:13px; color:var(--muted); }
-  .pager a { text-decoration:none; }
-  .pager a:hover { text-decoration:underline; }
+  .appr svg, .cm svg { width:14px; height:14px; fill:none; stroke:currentColor; stroke-width:2.2; stroke-linecap:round; stroke-linejoin:round; }
+  .cm { display:inline-flex; align-items:center; gap:4px; }
+  .tabs a { padding:10px 14px; display:block; color:var(--muted); text-decoration:none; }
+  .tabs a:hover { color:var(--fg); text-decoration:none; box-shadow:inset 0 -2px 0 var(--line-strong); }
+  .tabs a[aria-current="page"] { color:var(--fg); font-weight:600; box-shadow:inset 0 -2px 0 var(--confirm); }
+  .empty { padding:32px 16px; text-align:center; color:var(--muted); border:1px dashed var(--line-strong); border-radius:4px; margin:0 0 28px; }
+  .pager { display:flex; justify-content:center; align-items:center; gap:12px; margin-top:-8px; font-size:14px; color:var(--muted); }
+  .pager a { display:inline-flex; align-items:center; min-height:32px; padding:0 12px; border:1px solid var(--line-strong); border-radius:4px; color:var(--text); }
+  .pager a:hover { background:var(--hover); text-decoration:none; }
   @media (max-width:560px) {
     .row { flex-wrap:wrap; gap:4px 12px; }
-    .row .main { flex-basis:calc(100% - 44px); }
+    .row .main { flex-basis:calc(100% - 48px); }
     .row .chev { display:none; }
-    .row .meta { flex-basis:100%; padding-left:44px; flex-direction:row; justify-content:flex-start; gap:8px; text-align:left; }
+    .row .meta { flex-basis:100%; padding-left:48px; flex-direction:row; flex-wrap:wrap; justify-content:flex-start; gap:8px; text-align:left; }
     .search { flex-direction:column; }
+    .topbar .me .un { display:none; }
   }`;
 
 /** "5 min ago", "3 days ago": how long ago a time was. */
@@ -210,13 +242,20 @@ function pager(page: Page<unknown>, href: (page: number) => string): string {
 </nav>`;
 }
 
-function footer(user: Person, admin: boolean, extra = ""): string {
-  return `<div class="foot"><span class="me">${avatarHtml(user)}<span>Signed in as <b>${esc(user.name)}</b> (@${esc(user.username)})${extra}${admin ? ` · <a href="/dashboard">Dashboard</a>` : ""}</span></span>
-<form method="post" action="/auth/logout"><button type="submit">Sign out</button></form></div>`;
+const EXT_ICON = `<svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"></path></svg>`;
+const COMMENT_ICON = `<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 5h16v11H9l-5 4z"></path></svg>`;
+
+/** Who is signed in, at the right of the top bar: Dashboard (admins), the person, Sign out. */
+function userMenu(user: Person, admin: boolean): string {
+  return `${admin ? `<a href="/dashboard">Dashboard</a>` : ""}<span class="me">${avatarHtml(user)}<span>${esc(user.name)} <span class="un">@${esc(user.username)}</span></span></span>
+<form method="post" action="/auth/logout"><button type="submit" class="lnk">Sign out</button></form>`;
 }
 
-const FOLDER_ICON = `<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M3 7.5A1.5 1.5 0 0 1 4.5 6h4.4l2 2h8.6A1.5 1.5 0 0 1 21 9.5v8a1.5 1.5 0 0 1-1.5 1.5h-15A1.5 1.5 0 0 1 3 17.5z"></path></svg>`;
-const PROJECT_ICON = `<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 4.5A1.5 1.5 0 0 1 6.5 3H19v15H6.5A1.5 1.5 0 0 0 5 19.5z"></path><path d="M5 19.5A1.5 1.5 0 0 0 6.5 21H19v-3"></path><path d="M9 7h6"></path></svg>`;
+/** A square letter picture for a group or project, tinted like GitLab's. */
+function letterIcon(name: string, path: string): string {
+  return `<span class="ic" aria-hidden="true" data-t="${avatarTint({ name, username: path })}">${esc(initials({ name, username: path }))}</span>`;
+}
+
 
 /**
  * A back button to the level above, then the breadcrumb links of a group or
@@ -284,11 +323,12 @@ export function projectsPage(v: ProjectsView): string {
   const { host } = v;
   const tooBig = (p: ProjectSummary) => v.maxRepoBytes !== null && p.repositoryBytes !== null && p.repositoryBytes > v.maxRepoBytes;
   const projectRow = (p: ProjectSummary, fullPath: boolean): string => {
-    const main = `<span class="ic">${PROJECT_ICON}</span><span class="main"><span class="name"><bdi>${esc(fullPath ? p.name : p.name.split(" / ").pop()!)}</bdi></span><span class="sub mono">${esc(p.path)}</span>${
+    const shown = fullPath ? p.name : p.name.split(" / ").pop()!;
+    const main = `${letterIcon(shown, p.path)}<span class="main"><span class="name"><bdi>${esc(shown)}</bdi></span><span class="sub">${esc(p.path)}</span>${
       p.description ? `<span class="desc"><bdi>${esc(p.description)}</bdi></span>` : ""
     }</span>`;
     const size = p.repositoryBytes !== null ? formatBytes(p.repositoryBytes) : "";
-    const when = `<span>${esc(ago(p.lastActivityAt))}</span>`;
+    const when = `<span>Updated ${esc(ago(p.lastActivityAt))}</span>`;
     if (tooBig(p)) {
       const why = `Its code is ${size}; diffmap opens projects up to ${formatBytes(v.maxRepoBytes!)}.`;
       return `<li class="row off" title="${esc(why)}">${main}<span class="meta"><span class="pill big">Too big · ${esc(size)}</span>${when}</span></li>`;
@@ -302,7 +342,7 @@ export function projectsPage(v: ProjectsView): string {
       f.folderCount ? `${f.folderCount} subgroup${f.folderCount === 1 ? "" : "s"}` : "",
       `${f.projectCount} project${f.projectCount === 1 ? "" : "s"}`,
     ].filter(Boolean).join(" · ");
-    return `<li><a class="row" href="${esc(host.groupPathFor(f.path))}"><span class="ic folder">${FOLDER_ICON}</span><span class="main"><span class="name"><bdi>${esc(f.name)}</bdi></span><span class="sub mono">${esc(f.path)}</span></span><span class="meta"><span>${esc(counts)}</span><span>${esc(ago(f.lastActivityAt))}</span></span><span class="chev" aria-hidden="true">›</span></a></li>`;
+    return `<li><a class="row" href="${esc(host.groupPathFor(f.path))}">${letterIcon(f.name, f.path)}<span class="main"><span class="name"><bdi>${esc(f.name)}</bdi></span><span class="sub">${esc(f.path)}</span></span><span class="meta"><span>${esc(counts)}</span><span>Updated ${esc(ago(f.lastActivityAt))}</span></span><span class="chev" aria-hidden="true">›</span></a></li>`;
   };
 
   const searchBox = `<form method="get" action="/" class="search" role="search">
@@ -327,7 +367,7 @@ export function projectsPage(v: ProjectsView): string {
   } else {
     const f = v.folder!;
     head = f.path
-      ? `${crumbs(host, f.parents, f.name)}<div class="head"><h1><bdi>${esc(f.name)}</bdi></h1><a href="${esc(`${host.url}/${f.path}`)}">Open in ${host.name}</a></div>`
+      ? `${crumbs(host, f.parents, f.name)}<div class="head"><div class="proj">${letterIcon(f.name, f.path)}<h1><bdi>${esc(f.name)}</bdi></h1></div><a class="open" href="${esc(`${host.url}/${f.path}`)}">Open in ${host.name}${EXT_ICON}</a></div>`
       : `<h1>Projects</h1><p>Your groups and projects in ${host.name} at <code>${esc(host.url.replace(/^https?:\/\//, ""))}</code>. Open a group to see what is in it, and a project to see its ${host.reviewName}s.${limit}</p>`;
     sort = sortMenu("sort", PROJECT_ORDERS, v.order, {});
     // Folders first, then projects, FOLDER_PAGE_SIZE entries a page.
@@ -348,13 +388,12 @@ export function projectsPage(v: ProjectsView): string {
   return shell(
     `${v.folder?.path ? v.folder.name : "Projects"} · diffmap`,
     `${head}
-${searchBox}
-<div class="bar">${sort}</div>
+<div class="filters">${searchBox}${sort}</div>
 ${body}
-${footer(v.user, v.admin ?? false)}
 ${sizesScript(v.maxRepoBytes)}`,
     LIST_WIDTH,
     "top",
+    userMenu(v.user, v.admin ?? false),
   );
 }
 
@@ -431,9 +470,12 @@ export function mergeRequestsPage(v: MergeRequestsView): string {
   const row = (m: MergeRequestSummary): string => {
     const pills = `${m.draft ? `<span class="pill">Draft</span>` : ""}${v.state === "all" && stateLabel(m.state) ? `<span class="pill">${stateLabel(m.state)}</span>` : ""}`;
     const labels = m.labels?.length ? `<span class="labels">${m.labels.map(labelPill).join("")}</span>` : "";
-    const inner = `<span class="main"><span class="name"><span class="ref">${esc(host.refPrefix)}${m.iid}</span> <bdi>${esc(m.title)}</bdi>${pills}</span>
-<span class="sub">${avatarHtml(m.author, "sm")} by ${esc(m.author.name)} · <span class="mono">${esc(m.sourceBranch)} → ${esc(m.targetBranch)}</span></span>${labels}</span>
-<span class="meta"><span class="status" data-iid="${m.iid}"></span>${people(m)}<span>${esc(ago(m.updatedAt))}</span>${m.comments ? `<span>${m.comments} comment${m.comments === 1 ? "" : "s"}</span>` : ""}</span>`;
+    const comments = m.comments
+      ? `<span class="cm" title="${m.comments} comment${m.comments === 1 ? "" : "s"}">${COMMENT_ICON}<span class="sr">${m.comments} comment${m.comments === 1 ? "" : "s"}</span><span aria-hidden="true">${m.comments}</span></span>`
+      : "";
+    const inner = `<span class="main"><span class="name"><bdi>${esc(m.title)}</bdi>${pills}</span>
+<span class="sub"><span class="ref">${esc(host.refPrefix)}${m.iid}</span> · ${avatarHtml(m.author, "sm")} by ${esc(m.author.name)} · <span class="mono">${esc(m.sourceBranch)}</span> → <span class="mono">${esc(m.targetBranch)}</span></span>${labels}</span>
+<span class="meta"><span class="facts"><span class="status" data-iid="${m.iid}"></span>${people(m)}${comments}</span><span>Updated ${esc(ago(m.updatedAt))}</span></span>`;
     // A project too big to download: the merge requests open in GitLab instead.
     return tooBig
       ? `<li><a class="row" href="${esc(m.webUrl)}" title="Opens in ${host.name}">${inner}</a></li>`
@@ -454,8 +496,7 @@ export function mergeRequestsPage(v: MergeRequestsView): string {
   return shell(
     `${project.name} · diffmap`,
     `${crumbs(host, projectParents(project), project.name.split(" / ").pop()!)}
-<h1><bdi>${esc(project.name.split(" / ").pop()!)}</bdi></h1>
-${project.description ? `<p><bdi>${esc(project.description)}</bdi></p>` : ""}
+<div class="head"><div class="proj">${letterIcon(project.name.split(" / ").pop()!, project.path)}<div><h1><bdi>${esc(project.name.split(" / ").pop()!)}</bdi></h1>${project.description ? `<p><bdi>${esc(project.description)}</bdi></p>` : ""}</div></div><a class="open" href="${esc(project.webUrl)}">Open in ${host.name}${EXT_ICON}</a></div>
 ${
   tooBig
     ? `<p class="notice">This project's code is ${formatBytes(project.repositoryBytes!)}, and diffmap opens projects up to ${formatBytes(v.maxRepoBytes!)}, so its ${host.reviewName}s can't be shown as a map. They open in ${host.name}.</p>`
@@ -464,7 +505,6 @@ ${
 <div class="tabbar"><nav class="tabs" aria-label="${host.reviewName}s by state">${tabs}</nav>${sortMenu("sort", MR_ORDERS, v.order, { state: v.state === "opened" ? "" : v.state })}</div>
 ${list}
 ${pager(v.mergeRequests, (page) => query({ page: String(page) }))}
-${footer(v.user, v.admin ?? false, ` · <a href="${esc(project.webUrl)}">Open in ${host.name}</a>`)}
 <script>${BADGE_SCRIPT}</script>
 <script>
 (function () {
@@ -494,11 +534,15 @@ ${footer(v.user, v.admin ?? false, ` · <a href="${esc(project.webUrl)}">Open in
 </script>`,
     LIST_WIDTH,
     "top",
+    userMenu(v.user, v.admin ?? false),
   );
 }
 
 export function errorPage(title: string, message: string, back = "/"): string {
-  return shell(`${title} · diffmap`, `<h1>${esc(title)}</h1><p>${esc(message)}</p><a class="btn" href="${esc(back)}">Back</a>`);
+  return shell(
+    `${title} · diffmap`,
+    `<div style="text-align:center"><span aria-hidden="true" style="display:inline-flex; align-items:center; justify-content:center; width:64px; height:64px; margin-bottom:12px; border-radius:50%; background:var(--err-bg); color:var(--err-fg)"><svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"></circle><path d="M12 7.5v5.5M12 16.5v.01"></path></svg></span><h1>${esc(title)}</h1><p>${esc(message)}</p><a class="btn" href="${esc(back)}">Back</a></div>`,
+  );
 }
 
 /**
@@ -509,20 +553,23 @@ export function loadingPage(title: string, statusUrl: string, status: PreparingS
   return shell(
     `${title} · diffmap`,
     `<style>
-  .steps { list-style:none; padding:0; margin:20px 0 16px; display:flex; flex-direction:column; gap:10px; }
-  .steps li { display:flex; align-items:center; gap:10px; color:var(--muted); }
-  .steps li::before { content:""; width:12px; height:12px; border-radius:999px; border:2px solid var(--line-strong); flex:none; }
-  .steps li.on { color:var(--fg); font-weight:500; }
-  .steps li.on::before { border-color:var(--accent); background:var(--accent); animation:pulse 1.2s infinite; }
+  .steps { list-style:none; padding:0; margin:20px 0 16px; display:flex; flex-direction:column; gap:4px; }
+  .steps li { display:flex; align-items:center; gap:12px; min-height:32px; color:var(--muted); }
+  .steps li::before { content:""; width:20px; height:20px; border-radius:999px; border:2px solid var(--line-strong); flex:none; }
+  .steps li.on { color:var(--fg); font-weight:600; }
+  .steps li.on::before { border-color:color-mix(in srgb, var(--confirm) 30%, var(--panel)); border-top-color:var(--confirm); animation:spin .8s linear infinite; }
   @media (prefers-reduced-motion: reduce) { .steps li.on::before, .fill.unknown { animation:none; } }
-  .steps li.done::before { border-color:var(--accent); background:var(--accent); }
-  @keyframes pulse { 50% { opacity:.4; } }
-  .track { height:4px; border-radius:2px; background:var(--line); overflow:hidden; position:relative; }
-  .fill { height:4px; width:0; background:var(--accent); transition:width .4s; }
+  .steps li.done { color:var(--text); }
+  .steps li.done::before { border-color:var(--ok); background:var(--ok) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='3.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 12.5l4.5 4.5L19 7.5'/%3E%3C/svg%3E") center / 12px no-repeat; }
+  @keyframes spin { to { transform:rotate(360deg); } }
+  .track { height:8px; border-radius:4px; background:var(--hover); overflow:hidden; position:relative; }
+  .fill { height:8px; width:0; border-radius:4px; background:var(--confirm); transition:width .4s; }
   .fill.unknown { width:30%; position:absolute; animation:slide 1.4s ease-in-out infinite; }
   @keyframes slide { from { left:-30%; } to { left:100%; } }
   .detail { display:flex; justify-content:space-between; gap:12px; margin-top:8px; font-size:13px; color:var(--muted); }
+  .detail #step { color:var(--text); }
   #err { display:none; }
+  #err .btn { width:auto; }
 </style>
 <h1>${esc(title)}</h1>
 <p>Getting this review ready. Big projects take longer the first time; after that only new commits are fetched.</p>

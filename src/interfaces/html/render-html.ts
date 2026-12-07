@@ -631,19 +631,25 @@ export function renderHtml(
 <title>diffmap · ${esc(title)}</title>
 <script>${THEME_BOOT}</script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&amp;family=IBM+Plex+Sans:wght@400;500;600&amp;display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:ital,wght@0,400;0,500;0,600;1,400&amp;display=swap">
 <style>${STYLE}${mrPage ? BADGE_STYLE : ""}</style>
 </head>
 <body class="${mrPage ? "mr" : ""}${mrPage && !mrPage.readOnly ? " mr-write" : ""}">
 <header class="top">
+  <div class="bar1">
   ${mrPage?.projectUrl ? `<a class="hbtn back" href="${esc(mrPage.projectUrl)}" title="Back to the merge requests of ${esc(mrPage.mr.projectPath)}"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"></path></svg>Merge requests</a>` : ""}
-  <${mrPage?.projectUrl ? 'a href="/" title="All projects"' : "div"} class="brand"><svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="5" cy="6" r="2.5"></circle><circle cx="19" cy="6" r="2.5"></circle><circle cx="12" cy="18" r="2.5"></circle><path d="M7.5 6h9M6.5 8.2l4.2 7.6M17.5 8.2l-4.2 7.6"></path></svg><span>diffmap</span></${mrPage?.projectUrl ? "a" : "div"}>
-  <div class="title"><div class="t">${mrPage ? `<a href="${esc(mrPage.mr.webUrl)}" title="Open in ${esc(mrPage.hostName ?? "GitLab")}">${esc(`${mrPage.refPrefix ?? "!"}${mrPage.mr.iid}`)} · <bdi>${esc(mrPage.mr.title)}</bdi></a>` : `<bdi>${esc(title)}</bdi>`}</div>${mrPage ? mrMeta(mrPage) : ""}<div class="s mono">${mrPage?.projectUrl ? `<a href="${esc(mrPage.projectUrl)}" title="All merge requests of ${esc(mrPage.mr.projectPath)}">${esc(mrPage.mr.projectPath)}</a> · ` : ""}${esc(sub)}</div></div>
+  <${mrPage?.projectUrl ? 'a href="/" title="All projects"' : "div"} class="brand"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="5" cy="6" r="2.5"></circle><circle cx="19" cy="6" r="2.5"></circle><circle cx="12" cy="18" r="2.5"></circle><path d="M7.5 6h9M6.5 8.2l4.2 7.6M17.5 8.2l-4.2 7.6"></path></svg><span>diffmap</span></${mrPage?.projectUrl ? "a" : "div"}>
+  <span class="sp"></span>
+  ${STYLE_BUTTON}
+  ${THEME_BUTTON}
+  ${mrPage ? mrWho(mrPage) : ""}
+  </div>
+  <div class="bar2">
+  <div class="title"><div class="t">${mrPage ? `<a href="${esc(mrPage.mr.webUrl)}" title="Open in ${esc(mrPage.hostName ?? "GitLab")}">${esc(`${mrPage.refPrefix ?? "!"}${mrPage.mr.iid}`)} · <bdi>${esc(mrPage.mr.title)}</bdi></a>` : `<bdi>${esc(title)}</bdi>`}</div><div class="s mono">${mrPage?.projectUrl ? `<a href="${esc(mrPage.projectUrl)}" title="All merge requests of ${esc(mrPage.mr.projectPath)}">${esc(mrPage.mr.projectPath)}</a> · ` : ""}${esc(sub)}</div>${mrPage ? mrMeta(mrPage) : ""}</div>
   <div class="acts">
     ${warnPill}
     ${mrPage ? mrActions(mrPage) : ""}
-    ${STYLE_BUTTON}
-    ${THEME_BUTTON}
+  </div>
   </div>
 </header>
 ${mrPage ? `<aside class="mrside" id="mrside" hidden aria-label="Merge request details"></aside>` : ""}
@@ -654,6 +660,14 @@ ${mrPage ? `<aside class="mrside" id="mrside" hidden aria-label="Merge request d
     <nav class="side-list mono" aria-label="Changed files">${sidebar}</nav>
   </aside>
   <main class="main" id="main">
+    <div class="dbar">
+      <span>${views.length} changed file${views.length === 1 ? "" : "s"} with</span>
+      <span class="mono"><span class="add">+${addedLines}</span> <span class="del">−${removedLines}</span></span>
+      <span>· ${changed.length} symbol${changed.length === 1 ? "" : "s"}</span>
+      ${outSummary}
+      ${exactNote(result, mrPage?.indexState)}
+      <span class="vprog"><span><b id="vcount">0</b> of ${views.length} file${views.length === 1 ? "" : "s"} viewed</span><span class="bar"><span id="vbar"></span></span></span>
+    </div>
     <div class="ed" id="ed">
       ${empty ? `<p class="empty">No changed files in this range.</p>` : ""}
       ${fileSections}
@@ -683,13 +697,8 @@ ${mrPage ? `<aside class="mrside" id="mrside" hidden aria-label="Merge request d
   </main>
 </div>
 <footer class="status">
-  <span class="mono"><span class="add">+${addedLines}</span> <span class="del">−${removedLines}</span></span>
-  <span>${views.length} file${views.length === 1 ? "" : "s"} · ${changed.length} symbol${changed.length === 1 ? "" : "s"}</span>
-  ${outSummary}
-  ${exactNote(result, mrPage?.indexState)}
   ${mrPage && !mrPage.readOnly ? `<span class="chint"><span class="plus" aria-hidden="true">+</span>Click a line number to comment on that line</span>` : ""}
   <span class="keys" title="Keyboard shortcuts. The up and down arrows move through usages while a symbol is selected; otherwise they scroll."><span><kbd>←</kbd><kbd>→</kbd> back / forward</span><span><kbd>↑</kbd><kbd>↓</kbd> usages</span><span><kbd>N</kbd><kbd>P</kbd> next / previous file</span><span><kbd>/</kbd> search</span><span><kbd>V</kbd> viewed</span><span><kbd>C</kbd> collapse</span><span><kbd>Esc</kbd> close</span></span>
-  <span class="vprog">Viewed <span><span id="vcount">0</span> of ${views.length} file${views.length === 1 ? "" : "s"}</span><span class="bar"><span id="vbar"></span></span></span>
 </footer>
 <div id="outsrc" hidden>
 ${outBlocks}
@@ -725,8 +734,12 @@ function mrActions(p: MrPage): string {
   return `${approvedNote}
     <button class="hbtn" id="detailsbtn" type="button" aria-expanded="false" aria-controls="mrside">Details</button>
     <a class="hbtn" href="${esc(p.mr.webUrl)}">Open in ${esc(p.hostName ?? "GitLab")}</a>
-    ${p.readOnly ? `<span class="pill" title="This diffmap is view-only: comment and approve in ${esc(p.hostName ?? "GitLab")}">View only</span>` : `<button class="hbtn ${a.userHasApproved ? "" : "primary"}" id="approve" type="button" aria-pressed="${a.userHasApproved}"${disabled}>${label}</button>`}
-    <form method="post" action="/auth/logout" class="who">${avatarHtml(p.user)}<span title="Signed in as @${esc(p.user.username)}">${esc(p.user.name)}</span><button type="submit" class="link">Sign out</button></form>`;
+    ${p.readOnly ? `<span class="pill" title="This diffmap is view-only: comment and approve in ${esc(p.hostName ?? "GitLab")}">View only</span>` : `<button class="hbtn ${a.userHasApproved ? "" : "primary"}" id="approve" type="button" aria-pressed="${a.userHasApproved}"${disabled}>${label}</button>`}`;
+}
+
+/** The signed-in user and Sign out, at the right of the top bar (service mode). */
+function mrWho(p: MrPage): string {
+  return `<form method="post" action="/auth/logout" class="who">${avatarHtml(p.user)}<span title="Signed in as @${esc(p.user.username)}">${esc(p.user.name)}</span><button type="submit" class="link">Sign out</button></form>`;
 }
 
 /** Whether usages come from a compiler (exact) or from matching names. */
@@ -734,13 +747,13 @@ function exactNote(result: AnalysisResult, indexState?: string): string {
   const x = result.exactness;
   if (!x || x.total === 0) return "";
   if (indexState === "pending" && x.exact < x.total) {
-    return `<span title="The CI job diffmap-index is still running for this commit. Reload in a minute for exact calls.">Calls: by name · exact index still building</span>`;
+    return `<span class="calls" title="The CI job diffmap-index is still running for this commit. Reload in a minute for exact calls.">Calls: by name · exact index still building</span>`;
   }
   if (x.exact === x.total) {
-    return `<span title="Calls are resolved by a compiler (TypeScript, or an index from CI)">Calls: exact</span>`;
+    return `<span class="calls ok" title="Calls are resolved by a compiler (TypeScript, or an index from CI)">Calls: exact</span>`;
   }
   const title = "Calls in some languages are matched by name, so two functions with the same name can both be linked. Add a diffmap-index CI job for exact results (see README).";
   return x.exact === 0
-    ? `<span title="${title}">Calls: matched by name</span>`
-    : `<span title="${title}">Calls: exact in ${x.exact} of ${x.total} files</span>`;
+    ? `<span class="calls" title="${title}">Calls: matched by name</span>`
+    : `<span class="calls" title="${title}">Calls: exact in ${x.exact} of ${x.total} files</span>`;
 }

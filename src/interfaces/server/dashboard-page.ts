@@ -33,32 +33,31 @@ export function dashboardPage(data: DashboardData, refPrefix = "!"): string {
   return shell(
     "Dashboard · diffmap",
     `<style>
-  body { align-items:flex-start; }
   .top { display:flex; flex-wrap:wrap; align-items:baseline; justify-content:space-between; gap:4px 16px; margin-bottom:16px; }
   .top h1 { margin:0; }
-  .top span { font-size:12px; color:var(--muted); }
-  .tiles { display:grid; grid-template-columns:repeat(auto-fit, minmax(130px, 1fr)); gap:10px; margin-bottom:24px; }
-  .tile { border:1px solid var(--line); border-radius:6px; padding:10px 12px; background:var(--side); min-width:0; }
-  .tile b { display:block; font-size:20px; line-height:1.25; font-weight:600; font-variant-numeric:tabular-nums; }
-  .tile span { display:block; font-size:12px; color:var(--muted); }
-  .tile small { display:block; font-size:12px; color:var(--muted); margin-top:2px; }
-  h2 { font-size:13px; margin:24px 0 8px; }
-  .scroll { overflow-x:auto; border:1px solid var(--line); border-radius:6px; }
-  table { width:100%; border-collapse:collapse; font-size:13px; }
-  th, td { text-align:left; padding:7px 10px; border-bottom:1px solid var(--line); white-space:nowrap; }
+  .top span { font-size:13px; color:var(--muted); }
+  .tiles { display:grid; grid-template-columns:repeat(auto-fit, minmax(150px, 1fr)); gap:12px; margin-bottom:8px; }
+  .tile { border:1px solid var(--line); border-radius:4px; padding:14px 16px; background:var(--panel); min-width:0; }
+  .tile b { display:block; font-size:24px; line-height:32px; font-weight:600; color:var(--fg); font-variant-numeric:tabular-nums; }
+  .tile span { display:block; font-size:14px; color:var(--fg); }
+  .tile small { display:block; font-size:13px; color:var(--muted); margin-top:2px; }
+  h2 { font-size:16px; font-weight:600; color:var(--fg); margin:28px 0 10px; }
+  .scroll { overflow-x:auto; border:1px solid var(--line); border-radius:4px; }
+  table { width:100%; border-collapse:collapse; font-size:14px; }
+  th, td { text-align:left; padding:10px 12px; border-bottom:1px solid var(--line); white-space:nowrap; vertical-align:top; }
   tr:last-child td { border-bottom:0; }
-  th { font-size:12px; font-weight:600; color:var(--muted); background:var(--side); }
+  th { font-size:13px; font-weight:600; color:var(--muted); background:var(--side); }
   td.num, th.num { text-align:right; font-variant-numeric:tabular-nums; }
   td.wrap { white-space:normal; min-width:180px; overflow-wrap:anywhere; }
-  td .sub { display:block; font-size:12px; color:var(--muted); }
-  .ok { color:var(--muted); }
+  td .sub { display:block; font-size:13px; color:var(--muted); }
+  .ok { display:inline-block; padding:0 8px; border-radius:999px; background:color-mix(in srgb, var(--ok) 22%, var(--panel)); color:var(--fg); font-size:12px; font-weight:500; line-height:20px; }
   .bad { color:var(--err); font-weight:500; }
-  .empty { padding:12px; color:var(--muted); font-size:13px; }
-  .bar { height:4px; border-radius:2px; background:var(--line); overflow:hidden; margin-top:6px; }
-  .bar i { display:block; height:4px; background:var(--accent); }
-  pre { margin:0; padding:10px 12px; max-height:260px; overflow:auto; border:1px solid var(--line); border-radius:6px; background:var(--side);
-        font:12px/1.5 'IBM Plex Mono', ui-monospace, monospace; white-space:pre-wrap; overflow-wrap:anywhere; }
-  .foot a { color:var(--accent); }
+  .empty { padding:16px; color:var(--muted); font-size:14px; }
+  .bar { height:6px; border-radius:3px; background:var(--hover); overflow:hidden; margin-top:8px; }
+  .bar i { display:block; height:6px; background:var(--confirm); }
+  pre { margin:0; padding:12px 16px; max-height:260px; overflow:auto; border:1px solid var(--line); border-radius:4px; background:var(--side); color:var(--fg);
+        font:13px/20px 'JetBrains Mono', ui-monospace, monospace; white-space:pre-wrap; overflow-wrap:anywhere; }
+  .foot { display:flex; flex-wrap:wrap; justify-content:space-between; gap:8px 16px; margin-top:28px; padding-top:14px; border-top:1px solid var(--line); font-size:13px; color:var(--muted); }
 </style>
 <div class="top"><h1>Dashboard</h1><span id="fresh" aria-live="polite"></span></div>
 <div class="tiles" id="tiles"></div>
@@ -181,6 +180,7 @@ export function dashboardPage(data: DashboardData, refPrefix = "!"): string {
   setTimeout(poll, 5000);
 })();
 </script>`,
-    1080,
+    1200,
+    "page",
   );
 }

@@ -122,7 +122,7 @@ describe("renderHtml", () => {
 
   it("tracks 'viewed' per file, not 'approved'", () => {
     const html = renderHtml(result);
-    expect(html).toContain("of 1 file<");
+    expect(html).toContain("of 1 file viewed<");
     expect(html.match(/<input type="checkbox" class="fv">/g)).toHaveLength(1);
     expect(html).toContain("'file:' + sec.dataset.path");
     expect(pageData(html).key).toBe(`diffmap:viewed:${sha("a")}..${sha("b")}`);

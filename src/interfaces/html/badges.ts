@@ -11,10 +11,17 @@ const esc = (s: string): string =>
 /** Where the page loads a profile picture from: diffmap fetches it from GitLab (see /avatar). */
 export const avatarSrc = (url: string): string => `/avatar?src=${encodeURIComponent(url)}`;
 
-/** "Sara K" -> "SK". */
+/** "Sara K" -> "S": one letter, like GitLab's own avatars. */
 export function initials(p: Pick<Person, "name" | "username">): string {
-  const parts = (p.name || p.username || "?").trim().split(/\s+/);
-  return ((parts[0] ?? "").charAt(0) + (parts.length > 1 ? parts[parts.length - 1].charAt(0) : "")).toUpperCase();
+  return (p.name || p.username || "?").trim().charAt(0).toUpperCase();
+}
+
+/** Which of GitLab's six avatar tints a person gets: always the same one for the same username. */
+export function avatarTint(p: Pick<Person, "name" | "username">): number {
+  const n = p.username || p.name || "";
+  let h = 0;
+  for (let i = 0; i < n.length; i++) h = (h * 31 + n.charCodeAt(i)) >>> 0;
+  return h % 6;
 }
 
 /**
@@ -23,7 +30,7 @@ export function initials(p: Pick<Person, "name" | "username">): string {
  */
 export function avatarHtml(p: Person, extraClass = ""): string {
   const img = p.avatarUrl ? `<img src="${esc(avatarSrc(p.avatarUrl))}" alt="" loading="lazy" onerror="this.remove()">` : "";
-  return `<span class="av${extraClass ? ` ${extraClass}` : ""}" title="${esc(`${p.name} (@${p.username})`)}" aria-hidden="true">${esc(initials(p))}${img}</span>`;
+  return `<span class="av${extraClass ? ` ${extraClass}` : ""}" title="${esc(`${p.name} (@${p.username})`)}" aria-hidden="true" data-t="${avatarTint(p)}">${esc(initials(p))}${img}</span>`;
 }
 
 /** Only plain hex colours go into a style attribute. */
@@ -85,8 +92,10 @@ export function pipelineBadge(p: Pipeline, compact = false): string {
   return `<a class="pipe t-${tone}${compact ? " compact" : ""}" href="${esc(p.webUrl)}" title="Pipeline #${p.id}: ${esc(text)}" target="_blank" rel="noopener"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"></circle>${ICONS[tone]}</svg><span${compact ? ' class="sr"' : ""}>${esc(text)}</span></a>`;
 }
 
-const LIGHT = "--pipe-ok:#217645; --pipe-bad:#C91C00; --pipe-run:#1F75CB; --pipe-wait:#9E5400; --pipe-neutral:#737278;";
-const DARK = "--pipe-ok:#52B87A; --pipe-bad:#F57F6C; --pipe-run:#63A6E9; --pipe-wait:#E9BE74; --pipe-neutral:#A4A3A8;";
+const LIGHT = "--pipe-ok:#217645; --pipe-bad:#C91C00; --pipe-run:#1F75CB; --pipe-wait:#9E5400; --pipe-neutral:#737278;" +
+  " --av0b:#e9f3fc; --av0f:#0b5cad; --av1b:#f4f0ff; --av1f:#5c47a6; --av2b:#ecf4ee; --av2f:#24663b; --av3b:#fdf1dd; --av3f:#8f4700; --av4b:#fcf1ef; --av4f:#a31700; --av5b:#ececef; --av5f:#535158;";
+const DARK = "--pipe-ok:#52B87A; --pipe-bad:#F57F6C; --pipe-run:#63A6E9; --pipe-wait:#E9BE74; --pipe-neutral:#A4A3A8;" +
+  " --av0b:#0b2c4f; --av0f:#9dc7f1; --av1b:#2c2660; --av1f:#cbbcff; --av2b:#0f3a22; --av2f:#91d4a8; --av3b:#4d2600; --av3f:#f5c48a; --av4b:#4a1c16; --av4f:#fcb5aa; --av5b:#3a383f; --av5f:#dcdcde;";
 
 /** Styles for labels and pipeline badges (both colour themes). */
 export const BADGE_STYLE = `
@@ -94,7 +103,7 @@ export const BADGE_STYLE = `
   @media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) { ${DARK} } }
   :root[data-theme="dark"] { ${DARK} }
   .gl-label { display:inline-flex; align-items:center; max-width:100%; min-height:20px; padding:0 8px; border-radius:999px;
-              font-size:12px; font-weight:500; line-height:20px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; vertical-align:middle; }
+              font-size:12px; font-weight:400; line-height:20px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; vertical-align:middle; }
   .gl-label.scoped { padding:0; border:2px solid var(--lb); background:var(--panel, transparent); gap:0; }
   .gl-label.scoped .k { padding:0 6px 0 7px; line-height:16px; border-radius:999px 0 0 999px; }
   .gl-label.scoped .v { padding:0 7px 0 5px; line-height:16px; color:var(--fg); }
@@ -106,11 +115,12 @@ export const BADGE_STYLE = `
   .pipe.t-wait { color:var(--pipe-wait); } .pipe.t-neutral { color:var(--pipe-neutral); }
   .pipe.t-run svg circle { stroke-dasharray:42 15; }
   .sr { position:absolute; width:1px; height:1px; overflow:hidden; clip:rect(0 0 0 0); white-space:nowrap; }
-  .av { position:relative; flex:none; display:inline-flex; align-items:center; justify-content:center; width:22px; height:22px;
-        border-radius:50%; overflow:hidden; background:var(--chip, var(--hover)); color:var(--fg2, var(--muted));
-        font-size:10px; font-weight:600; line-height:1; vertical-align:middle; }
+  .av { position:relative; flex:none; display:inline-flex; align-items:center; justify-content:center; width:24px; height:24px;
+        border-radius:50%; overflow:hidden; background:var(--hover); color:var(--fg2, var(--muted));
+        font-size:12px; font-weight:600; line-height:1; vertical-align:middle; }
+  .av[data-t="0"] { background:var(--av0b); color:var(--av0f); } .av[data-t="1"] { background:var(--av1b); color:var(--av1f); } .av[data-t="2"] { background:var(--av2b); color:var(--av2f); } .av[data-t="3"] { background:var(--av3b); color:var(--av3f); } .av[data-t="4"] { background:var(--av4b); color:var(--av4f); } .av[data-t="5"] { background:var(--av5b); color:var(--av5f); }
   .av img { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; background:var(--panel); }
-  .av.sm { width:18px; height:18px; font-size:8.5px; }
+  .av.sm { width:20px; height:20px; font-size:11px; }
   .avstack { display:inline-flex; vertical-align:middle; }
   .avstack .av { box-shadow:0 0 0 2px var(--panel); }
   .avstack .av + .av { margin-left:-5px; }`;
@@ -133,15 +143,18 @@ export const BADGE_SCRIPT = `
     return 'neutral';
   }
   function text(s) { return TEXT[s] || (s.charAt(0).toUpperCase() + s.slice(1)).replace(/_/g, ' '); }
-  function initials(u) {
-    var p = (u.name || u.username || '?').trim().split(/\\s+/);
-    return ((p[0] || '').charAt(0) + (p.length > 1 ? p[p.length - 1].charAt(0) : '')).toUpperCase();
+  function initials(u) { return (u.name || u.username || '?').trim().charAt(0).toUpperCase(); }
+  function tint(u) {
+    var h = 0, n = u.username || u.name || '';
+    for (var i = 0; i < n.length; i++) h = (h * 31 + n.charCodeAt(i)) >>> 0;
+    return h % 6;
   }
   window.diffmapBadges = {
     /** A round profile picture over the person's initials (shown when there is no picture). */
     avatar: function (u, cls) {
       var e = el('span', 'av' + (cls ? ' ' + cls : ''), initials(u));
       e.title = u.name + ' (@' + u.username + ')';
+      e.setAttribute('data-t', String(tint(u)));
       if (u.avatarUrl) {
         var i = document.createElement('img');
         i.alt = ''; i.loading = 'lazy';
