@@ -19,7 +19,7 @@ There are two ways to use it:
 |---|---|---|---|
 | TypeScript | everything | **exact** (TypeScript compiler, with the repo's `tsconfig.json` aliases) | — |
 | JavaScript | functions, classes, methods, arrow functions | matched by name | ✅ scip-typescript |
-| Java | classes, records, interfaces, enums, methods, constructors, method references | matched by name | ✅ scip-java |
+| Java | classes, records, interfaces, enums, methods, constructors, method references | matched by name, [through the class only](#java) | ✅ scip-java |
 | Kotlin | classes, interfaces, enums, objects, functions, constructors, properties with a getter | matched by name | ✅ scip-java |
 | Swift | classes, structs, enums, actors, protocols and what they require, extensions, functions, `init`, subscripts, properties with code (computed, set up by a closure, with `didSet`) | matched by name and [argument labels](#swift-and-ios) | — |
 | Objective-C (`.m`, `.mm`) | classes, categories, methods, protocols, C functions | matched by name and argument labels, [together with Swift](#swift-and-ios) | — |
@@ -53,6 +53,17 @@ interface, protocol or trait method (or overrides a parent's) gets an
 "implemented by" link, so changing it also shows who calls the interface. It is
 usually right, but not compiler-exact. The page header always says which
 applies: *Calls: exact* or *Calls: matched by name*.
+
+<a id="java"></a>**Java is stricter.** A method is linked only through the class it
+belongs to, never just because another class has a method of the same name:
+a plain `save()` → the calling class's own `save`, a parent's, or that of a class it
+is nested in (or a parent of that one), or one a `import static` brings in;
+`this.save()` → the class or its parents; `repo.save()` → `save` of `repo`'s type
+when it is written down (in the method, on a field of the class or of a parent
+class). When the type can't be seen (a lambda parameter, the result of a library
+call), the call is linked only if one method in the whole repo has that name and
+the calling file can see it; otherwise it is left out. A [CI index](#exact-calls-from-ci)
+links those too.
 
 ---
 
@@ -191,7 +202,17 @@ subgroups, then its projects, each with the size of its code; the path at the to
 leads back up. Its address mirrors GitLab's (`/groups/team/backend`). Type in the
 box to search all your projects at once. Click a project to see its **merge
 requests** (Open, Merged, Closed or All), each with its labels in GitLab's colours,
-its pipeline's status and how many have approved, and click one to open it as a map.
+its pipeline's status and how many have approved, and click one to open its
+**overview**.
+
+The overview is a plain page about the merge request: its title and state, who
+wants to merge which branch into which, the pipeline, approvals, assignees,
+reviewers and labels, the description, and **every comment**: those on the merge
+request as a whole first (with a box to write one, and Reply), then those on lines
+and files, each saying where it is. **View changes** opens the changes as a map
+(`…/merge_requests/42/diffs`, like GitLab's Changes tab); diffmap starts getting the
+map ready as soon as the overview opens, so it is often ready by the time you click.
+On the map, **Overview** at the top left goes back.
 
 **Sort by** next to each list picks the order: projects and groups by name or last
 activity, merge requests by last updated, newest or title. The last pick is
@@ -200,20 +221,23 @@ merge requests). The folders open quickly: diffmap reads your projects without t
 sizes and fills the sizes in after the page shows.
 
 Every page has a **back button** at the top left to the level above: from a map to
-its project's merge requests, from there to the project's group, from a group to
+its overview, from there to its project's merge requests, from there to the project's group, from a group to
 the group above it, and up to the list of projects. The breadcrumbs next to it
 jump to any level, and the diffmap logo goes straight to the list of projects.
 
 Projects bigger than `MAX_REPO_GB` (10 GB by default) are marked **Too big** and
-can't be opened; their merge requests link to GitLab instead.
+can't be opened; their merge requests link to GitLab instead (the overview still
+opens, and its **View changes** goes to GitLab).
 
 Links work too. Paste a GitLab link into the box on the start page (a merge
-request opens as a map, any other page of a project opens its list), or change
+request opens on its overview, a link to its changes as a map, any other page of a
+project opens its list), or change
 only the host of a merge request's URL to your diffmap:
 
 | On GitLab | On diffmap |
 |---|---|
-| `https://gitlab.company.com/team/api/-/merge_requests/42` | `http://localhost:8080/team/api/-/merge_requests/42` |
+| `https://gitlab.company.com/team/api/-/merge_requests/42` | `http://localhost:8080/team/api/-/merge_requests/42` (overview) |
+| `https://gitlab.company.com/team/api/-/merge_requests/42/diffs` | `http://localhost:8080/team/api/-/merge_requests/42/diffs` (the map) |
 | `https://gitlab.company.com/team/api/-/merge_requests` | `http://localhost:8080/team/api/-/merge_requests` |
 
 The first time, you sign in. If the review isn't ready yet, a progress screen
@@ -232,7 +256,10 @@ In full mode you can also:
   the file as a whole. It shows under the name, above the code, and in GitLab
   as a file comment (GitLab 16.4 or newer; an older GitLab gets a
   general comment that names the file).
-- **Reply:** existing comments show under their lines; click **Reply**.
+- **Reply:** existing comments show under their lines; click **Reply**. Comments on
+  the merge request as a whole are on the overview and in the map's **Comments**
+  tab; a comment on a line the map doesn't show (an older version of the code) is
+  there too, with the file and line it was on.
 - **Approve:** works like GitLab's button; **Revoke approval** takes it back. The
   top bar shows how many have approved, against how many the rules ask for
   ("1 of 2 approvals").

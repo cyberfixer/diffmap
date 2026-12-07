@@ -1,5 +1,9 @@
 import {
   formatBytes,
+  type Approvals,
+  type Label,
+  type MergeRequestInfo,
+  type ReviewDiscussion,
   type MergeRequestOrder,
   type MergeRequestState,
   type MergeRequestSummary,
@@ -12,7 +16,7 @@ import {
 import type { PreparingStatus } from "../../application/use-cases/review-merge-request.js";
 import type { FolderSummary, FolderView } from "../../application/project-tree.js";
 import { THEME_BOOT, THEME_BUTTON } from "../html/theme.js";
-import { BADGE_SCRIPT, BADGE_STYLE, avatarHtml, labelPill } from "../html/badges.js";
+import { BADGE_SCRIPT, BADGE_STYLE, avatarHtml, labelPill, pipelineBadge } from "../html/badges.js";
 import type { HostProfile } from "./host-profile.js";
 
 const esc = (s: string): string =>
@@ -222,11 +226,13 @@ const PROJECT_ICON = `<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 4.
  * A back button to the level above, then the breadcrumb links of a group or
  * project path: [‹ Backend]  Projects / Team / Backend / API.
  */
-function crumbs(host: HostProfile, parents: { path: string; name: string }[], last?: string): string {
+function crumbs(host: HostProfile, parents: { path: string; name: string }[], last?: string, upTo?: { href: string; name: string }): string {
   const links = [`<a href="/">Projects</a>`, ...parents.map((p) => `<a href="${esc(host.groupPathFor(p.path))}"><bdi>${esc(p.name)}</bdi></a>`)];
+  // A last link below the groups (a project's merge requests), which the back button goes to.
+  if (upTo) links.push(`<a href="${esc(upTo.href)}"><bdi>${esc(upTo.name)}</bdi></a>`);
   if (last) links.push(`<span><bdi>${esc(last)}</bdi></span>`);
   const up = parents.at(-1);
-  const [href, label] = up ? [host.groupPathFor(up.path), up.name] : ["/", "Projects"];
+  const [href, label] = upTo ? [upTo.href, upTo.name] : up ? [host.groupPathFor(up.path), up.name] : ["/", "Projects"];
   const back = `<a class="back" href="${esc(href)}" title="Back to ${esc(label)}"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"></path></svg><bdi>${esc(label)}</bdi></a>`;
   return `<div class="nav">${back}<nav class="crumbs" aria-label="Breadcrumb">${links.join(" / ")}</nav></div>`;
 }
@@ -495,6 +501,235 @@ ${footer(v.user, v.admin ?? false, ` · <a href="${esc(project.webUrl)}">Open in
     LIST_WIDTH,
     "top",
   );
+}
+
+export interface OverviewView {
+  user: Person;
+  host: HostProfile;
+  mr: MergeRequestInfo;
+  /** The project, for the breadcrumbs (its full name). */
+  project: Pick<ProjectSummary, "path" | "name" | "webUrl">;
+  discussions: ReviewDiscussion[];
+  approvals: Approvals;
+  labels: Label[];
+  /** Where the changes open as a map; null when the project is too big for diffmap (they open in GitLab). */
+  changesUrl: string | null;
+  /** Base of the merge request's API on diffmap, for commenting and approving. */
+  apiBase: string;
+  readOnly: boolean;
+  admin?: boolean;
+}
+
+const OVERVIEW_STYLE = `
+  .mrhead h1 { margin:0 0 6px; font-size:20px; }
+  .mrhead h1 .ref { font-size:16px; margin-right:4px; }
+  .by { display:flex; align-items:center; flex-wrap:wrap; gap:4px 6px; font-size:13px; color:var(--muted); margin:0 0 16px; }
+  .by .av { vertical-align:-4px; }
+  .by .mono { font-family:'IBM Plex Mono', ui-monospace, monospace; font-size:12.5px; color:var(--fg); overflow-wrap:anywhere; }
+  .state { display:inline-block; padding:1px 8px; border-radius:999px; font-size:12px; font-weight:500; color:#fff; background:#217645; }
+  .state.merged { background:#6E49CB; } .state.closed, .state.locked { background:#C91C00; }
+  .actions { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin:0 0 20px; }
+  .actions .btn { margin-top:0; gap:8px; }
+  .actions .btn svg { width:16px; height:16px; fill:none; stroke:currentColor; stroke-width:2; stroke-linecap:round; stroke-linejoin:round; }
+  .btn.ghost { background:var(--panel); color:var(--fg); border-color:var(--line-strong); }
+  .btn.ghost:hover { background:var(--hover); opacity:1; }
+  .btn.ghost.on { border-color:var(--pipe-ok); color:var(--pipe-ok); }
+  .facts { display:grid; grid-template-columns:repeat(auto-fit, minmax(170px, 1fr)); gap:1px; margin:0 0 24px; padding:0;
+           background:var(--line); border:1px solid var(--line); border-radius:6px; overflow:hidden; }
+  .facts > div { background:var(--panel); padding:10px 12px; min-width:0; }
+  .facts dt { font-size:12px; font-weight:600; color:var(--muted); margin:0 0 4px; }
+  .facts dd { margin:0; font-size:13px; display:flex; flex-wrap:wrap; align-items:center; gap:4px 6px; }
+  .facts .none { color:var(--muted); }
+  .facts .who { display:inline-flex; align-items:center; gap:5px; }
+  h2 { font-size:14px; margin:0 0 8px; display:flex; align-items:baseline; gap:8px; }
+  h2 em { font-style:normal; font-weight:400; color:var(--muted); font-size:13px; }
+  section { margin:0 0 24px; }
+  .desc { white-space:pre-wrap; overflow-wrap:anywhere; margin:0; padding:12px 14px; border:1px solid var(--line); border-radius:6px; font-size:13.5px; }
+  .desc.none { color:var(--muted); }
+  .thread { border:1px solid var(--line); border-radius:6px; margin:0 0 10px; overflow:hidden; }
+  .thread.resolved { opacity:.75; }
+  .thread .where { display:flex; align-items:center; justify-content:space-between; gap:8px; padding:6px 12px; background:var(--side);
+                   border-bottom:1px solid var(--line); font:12.5px 'IBM Plex Mono', ui-monospace, monospace; overflow-wrap:anywhere; }
+  .thread .where a { text-decoration:none; }
+  .thread .where a:hover { text-decoration:underline; }
+  .thread .where .tag { font:12px 'IBM Plex Sans', system-ui, sans-serif; color:var(--muted); }
+  .note { padding:10px 12px; }
+  .note + .note { border-top:1px solid var(--line); }
+  .nh { display:flex; align-items:center; gap:6px; font-size:12.5px; color:var(--muted); margin-bottom:4px; }
+  .nh b { color:var(--fg); font-weight:600; }
+  .nb { white-space:pre-wrap; overflow-wrap:anywhere; font-size:13.5px; }
+  .tfoot { padding:0 12px 10px; }
+  .link { border:0; background:none; padding:0; color:var(--accent); font:inherit; font-size:13px; cursor:pointer; }
+  .composer { padding:10px 12px; }
+  section > .composer { padding:0; }
+  .composer textarea { display:block; width:100%; min-height:80px; padding:8px 10px; border:1px solid var(--line-strong); border-radius:6px;
+                       background:var(--bg); color:var(--fg); font:13.5px/1.5 'IBM Plex Sans', system-ui, sans-serif; resize:vertical; }
+  .composer textarea:focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
+  .composer .row2 { display:flex; align-items:center; justify-content:flex-end; gap:8px; margin-top:8px; }
+  .composer .row2 .err { margin-right:auto; font-size:13px; }
+  .composer .btn { margin-top:0; min-height:32px; padding:0 12px; }
+  .hint { font-size:13px; color:var(--muted); margin:0 0 10px; }`;
+
+/** The place a comment on the code sits: "src/a.ts:12", or the file alone. */
+function whereOf(d: ReviewDiscussion): string {
+  const p = d.position!;
+  const line = p.newLine ?? p.oldLine;
+  return line === null ? p.path : `${p.path}:${line}`;
+}
+
+function noteHtml(n: ReviewDiscussion["notes"][number]): string {
+  return `<div class="note"><div class="nh">${avatarHtml(n.author, "sm")}<b>${esc(n.author.name)}</b> @${esc(n.author.username)} · <span title="${esc(n.createdAt)}">${esc(ago(n.createdAt))}</span></div><div class="nb" dir="auto">${esc(n.body)}</div></div>`;
+}
+
+function threadHtml(d: ReviewDiscussion, changesUrl: string | null, readOnly: boolean): string {
+  const where = d.position
+    ? `<div class="where">${changesUrl ? `<a href="${esc(changesUrl)}" title="Open the changes">${esc(whereOf(d))}</a>` : `<span>${esc(whereOf(d))}</span>`}${d.resolved ? `<span class="tag">Resolved</span>` : ""}</div>`
+    : d.resolved
+      ? `<div class="where"><span></span><span class="tag">Resolved</span></div>`
+      : "";
+  const reply = readOnly ? "" : `<div class="tfoot"><button class="link reply" type="button">Reply</button></div>`;
+  return `<div class="thread${d.resolved ? " resolved" : ""}" data-id="${esc(d.id)}">${where}${d.notes.map(noteHtml).join("")}${reply}</div>`;
+}
+
+/**
+ * A merge request's overview: what it is, who is on it, its pipeline and approvals,
+ * its description and every comment, with a button that opens the changes as a map.
+ */
+export function overviewPage(v: OverviewView): string {
+  const { host, mr } = v;
+  const stateText = mr.state === "opened" ? "Open" : mr.state === "merged" ? "Merged" : mr.state === "closed" ? "Closed" : mr.state === "locked" ? "Locked" : mr.state;
+  const general = v.discussions.filter((d) => !d.position);
+  const onCode = v.discussions.filter((d) => d.position);
+  const people = (list: Person[] | undefined) =>
+    list?.length ? list.map((u) => `<span class="who">${avatarHtml(u, "sm")}${esc(u.name)}</span>`).join("") : `<span class="none">None</span>`;
+  const a = v.approvals;
+  const approvalText = a.required ? `${a.approvedBy.length} of ${a.required}` : `${a.approvedBy.length}`;
+  const approvedBy = a.approvedBy.length ? ` · ${a.approvedBy.map((p) => `<span class="who">${avatarHtml(p, "sm")}${esc(p.name)}</span>`).join("")}` : "";
+  const changes = v.changesUrl
+    ? `<a class="btn" id="changes" href="${esc(v.changesUrl)}"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="5" cy="6" r="2.5"></circle><circle cx="19" cy="6" r="2.5"></circle><circle cx="12" cy="18" r="2.5"></circle><path d="M7.5 6h9M6.5 8.2l4.2 7.6M17.5 8.2l-4.2 7.6"></path></svg>View changes</a>`
+    : `<a class="btn" id="changes" href="${esc(mr.webUrl)}" title="Too big for diffmap: opens in ${host.name}">View changes in ${host.name}</a>`;
+  const approve =
+    v.readOnly || !a.userCanApprove && !a.userHasApproved
+      ? ""
+      : `<button class="btn ghost${a.userHasApproved ? " on" : ""}" id="approve" type="button" data-approved="${a.userHasApproved}">${a.userHasApproved ? "Approved · Revoke" : "Approve"}</button>`;
+  const project = v.project.name.split(" / ").pop()!;
+  const created = mr.createdAt ? ` · opened <span title="${esc(mr.createdAt)}">${esc(ago(mr.createdAt))}</span>` : "";
+  const updated = mr.updatedAt ? ` · updated <span title="${esc(mr.updatedAt)}">${esc(ago(mr.updatedAt))}</span>` : "";
+  const script = v.readOnly ? "" : `<script>${overviewScript(v.apiBase)}</script>`;
+  return shell(
+    `${host.refPrefix}${mr.iid} · ${mr.title} · diffmap`,
+    `<style>${OVERVIEW_STYLE}</style>
+${crumbs(host, projectParents(v.project), `${host.refPrefix}${mr.iid}`, { href: host.projectPathFor(mr.projectPath), name: project })}
+<div class="mrhead">
+<h1><span class="ref">${esc(host.refPrefix)}${mr.iid}</span> <bdi>${esc(mr.title)}</bdi></h1>
+<div class="by"><span class="state ${esc(mr.state)}">${esc(stateText)}</span>${mr.draft ? `<span class="pill" style="margin:0">Draft</span>` : ""}
+${avatarHtml(mr.author, "sm")}<span><b style="color:var(--fg);font-weight:500">${esc(mr.author.name)}</b> wants to merge <span class="mono">${esc(mr.sourceBranch)}</span> into <span class="mono">${esc(mr.targetBranch)}</span>${created}${updated}</span></div>
+</div>
+<div class="actions">${changes}${approve}<a class="btn ghost" href="${esc(mr.webUrl)}">Open in ${host.name}</a></div>
+<dl class="facts">
+  <div><dt>Pipeline</dt><dd>${mr.pipeline ? pipelineBadge(mr.pipeline) : `<span class="none">None</span>`}</dd></div>
+  <div><dt>Approvals</dt><dd id="appr">${esc(approvalText)}${approvedBy}</dd></div>
+  <div><dt>Assignees</dt><dd>${people(mr.assignees)}</dd></div>
+  <div><dt>Reviewers</dt><dd>${people(mr.reviewers)}</dd></div>
+  <div><dt>Labels</dt><dd>${v.labels.length ? v.labels.map(labelPill).join("") : `<span class="none">None</span>`}</dd></div>
+</dl>
+<section><h2>Description</h2>${mr.description?.trim() ? `<div class="desc" dir="auto">${esc(mr.description.trim())}</div>` : `<p class="desc none">No description.</p>`}</section>
+<section id="general"><h2>Comments <em id="gcount">${general.length}</em></h2>
+${general.length ? "" : `<p class="hint" id="gnone">No comments on the whole ${host.reviewName} yet.</p>`}<div id="glist">${general.map((d) => threadHtml(d, v.changesUrl, v.readOnly)).join("")}</div>
+${v.readOnly ? `<p class="hint">This diffmap is view-only. To comment, open the ${host.reviewName} in ${host.name}.</p>` : `<div class="composer" id="newc"><textarea placeholder="Write a comment… (Markdown, Ctrl+Enter to send)" aria-label="Comment" dir="auto"></textarea><div class="row2"><span class="err"></span><button class="btn" type="button">Comment</button></div></div>`}
+</section>
+${onCode.length ? `<section><h2>On the code <em>${onCode.length}</em></h2><p class="hint">Comments on lines and files. Open the changes to see them next to the code.</p>${onCode.map((d) => threadHtml(d, v.changesUrl, v.readOnly)).join("")}</section>` : ""}
+${footer(v.user, v.admin ?? false, ` · <a href="${esc(v.project.webUrl)}">Open project in ${host.name}</a>`)}
+<script>${BADGE_SCRIPT}</script>
+${script}`,
+    960,
+    "top",
+  );
+}
+
+/** Comment, reply and approve on the overview page; talks to diffmap's API, like the map does. */
+function overviewScript(apiBase: string): string {
+  return `
+(function () {
+  var base = ${JSON.stringify(apiBase).replace(/</g, "\\u003c")};
+  function h(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
+  function post(path, body) {
+    return fetch(base + path, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) })
+      .then(function (r) {
+        return r.json().catch(function () { return {}; }).then(function (j) {
+          if (r.status === 401) throw new Error('Your sign-in has expired. Reload the page to sign in again.');
+          if (!r.ok) throw new Error(j.error || ('Request failed (' + r.status + ')'));
+          return j;
+        });
+      });
+  }
+  function noteEl(n) {
+    var d = h('div', 'note'), hd = h('div', 'nh');
+    if (window.diffmapBadges) hd.appendChild(window.diffmapBadges.avatar(n.author, 'sm'));
+    hd.appendChild(h('b', '', n.author.name));
+    hd.appendChild(document.createTextNode(' @' + n.author.username + ' · just now'));
+    d.appendChild(hd);
+    var b = h('div', 'nb', n.body); b.dir = 'auto'; d.appendChild(b);
+    return d;
+  }
+  /** Wire a comment box: send(body) -> Promise, done(result). */
+  function wire(ta, btn, err, send, done, cancel) {
+    function go() {
+      var body = ta.value.trim();
+      if (!body) { ta.focus(); return; }
+      btn.disabled = true; err.textContent = '';
+      send(body).then(function (r) { ta.value = ''; btn.disabled = false; done(r); }, function (e) { err.textContent = e.message; btn.disabled = false; });
+    }
+    btn.addEventListener('click', go);
+    ta.addEventListener('keydown', function (e) {
+      if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) go();
+      if (e.key === 'Escape' && cancel) cancel();
+    });
+  }
+  var count = document.getElementById('gcount');
+  var newc = document.getElementById('newc');
+  if (newc) wire(newc.querySelector('textarea'), newc.querySelector('.btn'), newc.querySelector('.err'), function (body) { return post('/discussions', { body: body }); }, function (r) {
+    var d = r.discussion, t = h('div', 'thread');
+    t.dataset.id = d.id;
+    d.notes.forEach(function (n) { t.appendChild(noteEl(n)); });
+    var f = h('div', 'tfoot'), b = h('button', 'link reply', 'Reply'); b.type = 'button'; f.appendChild(b); t.appendChild(f);
+    document.getElementById('glist').appendChild(t);
+    var none = document.getElementById('gnone'); if (none) none.remove();
+    count.textContent = String(Number(count.textContent) + 1);
+  });
+  document.addEventListener('click', function (e) {
+    var rb = e.target.closest('.reply');
+    if (!rb) return;
+    var t = rb.closest('.thread'), foot = rb.parentNode;
+    var c = h('div', 'composer');
+    var ta = h('textarea'); ta.placeholder = 'Reply… (Markdown, Ctrl+Enter to send)'; ta.setAttribute('aria-label', 'Reply'); ta.dir = 'auto';
+    var row = h('div', 'row2'), err = h('span', 'err'), cancel = h('button', 'btn ghost', 'Cancel'), send = h('button', 'btn', 'Reply');
+    cancel.type = send.type = 'button';
+    row.appendChild(err); row.appendChild(cancel); row.appendChild(send); c.appendChild(ta); c.appendChild(row);
+    function close() { c.replaceWith(foot); }
+    cancel.addEventListener('click', close);
+    wire(ta, send, err, function (body) { return post('/discussions/' + encodeURIComponent(t.dataset.id) + '/notes', { body: body }); }, function (n) {
+      t.insertBefore(noteEl(n), c); close();
+    }, close);
+    foot.replaceWith(c);
+    ta.focus();
+  });
+  var ap = document.getElementById('approve');
+  if (ap) ap.addEventListener('click', function () {
+    var on = ap.dataset.approved === 'true';
+    ap.disabled = true;
+    post(on ? '/unapprove' : '/approve').then(function (a) {
+      ap.disabled = false;
+      ap.dataset.approved = String(a.userHasApproved);
+      ap.textContent = a.userHasApproved ? 'Approved · Revoke' : 'Approve';
+      ap.classList.toggle('on', a.userHasApproved);
+      var cell = document.getElementById('appr');
+      cell.textContent = (a.required ? a.approvedBy.length + ' of ' + a.required : String(a.approvedBy.length)) +
+        (a.approvedBy.length ? ' · ' + a.approvedBy.map(function (p) { return p.name; }).join(', ') : '');
+    }, function (e) { ap.disabled = false; alert(e.message); });
+  });
+})();
+`;
 }
 
 export function errorPage(title: string, message: string, back = "/"): string {

@@ -224,7 +224,15 @@ export const MR_CLIENT_SCRIPT = `
     var card = d.position && onFile(d.position) ? cardByPath[d.position.path] : null;
     if (row) { insertAfterRow(row, threadEl(d)); row.classList.add('has-c'); }
     else if (card) fileBox(card).appendChild(threadEl(d));
-    else genList.appendChild(threadEl(d));
+    else {
+      var t = threadEl(d);
+      // On a line the map doesn't show (an older version of the code, or a part of the file left out): say where.
+      if (d.position) {
+        var line = d.position.newLine !== null ? d.position.newLine : d.position.oldLine;
+        t.insertBefore(h('div', 'twhere', G.lp(d.position.path) + (line !== null ? ':' + line : '') + ' · not shown in the map'), t.firstChild);
+      }
+      genList.appendChild(t);
+    }
   });
   indexThreads();
 

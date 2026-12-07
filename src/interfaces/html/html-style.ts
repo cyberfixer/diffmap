@@ -309,6 +309,7 @@ export const STYLE = `
   .thread, .composer { margin:4px 16px 8px 96px; max-width:720px; border:1px solid var(--line-strong); border-radius:6px; background:var(--panel);
                        font:13px/1.45 var(--sans); color:var(--fg); cursor:auto; }
   .thread.resolved { opacity:.65; }
+  .thread .twhere { padding:5px 10px; border-bottom:1px solid var(--line); color:var(--muted); font:12px var(--mono); overflow-wrap:anywhere; }
   /* Comments on a file as a whole: under its name, above its code. */
   .fcs { background:var(--side); border-bottom:1px solid var(--line); }
   .fcs:empty, .fsec.shut .fcs { display:none; }

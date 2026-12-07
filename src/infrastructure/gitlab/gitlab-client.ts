@@ -78,6 +78,11 @@ interface GlMergeRequestFull {
   assignees?: GlUser[];
   reviewers?: GlUser[];
   head_pipeline?: GlPipeline | null;
+  description?: string | null;
+  draft?: boolean;
+  work_in_progress?: boolean; // GitLab before 14
+  created_at?: string;
+  updated_at?: string;
 }
 
 const person = (u: GlUser): Person => ({ name: u.name, username: u.username, ...(u.avatar_url ? { avatarUrl: u.avatar_url } : {}) });
@@ -355,6 +360,10 @@ export class GitLabClient implements MergeRequestHostPort {
       assignees: (mr.assignees ?? []).map(userRef),
       reviewers: (mr.reviewers ?? []).map(userRef),
       pipeline: toPipeline(mr.head_pipeline),
+      description: mr.description ?? "",
+      draft: Boolean(mr.draft ?? mr.work_in_progress),
+      ...(mr.created_at ? { createdAt: mr.created_at } : {}),
+      ...(mr.updated_at ? { updatedAt: mr.updated_at } : {}),
     };
   }
 

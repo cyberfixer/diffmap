@@ -330,8 +330,9 @@ describe("return types and chains (roadmap 22.4)", () => {
       ...repoAndCache,
       "app/Use.java": "class Use {\n  void a(List<Order> items) { items.get(0).total(); }\n}\n",
     };
-    // items.get(0) could be anything: name matching still links (to both, as before).
-    expect(callersOf(java, "app/Order.java#Order.total")).toEqual(["app/Use.java#Use.a"]);
+    // items.get(0) could be anything: Java links a method only to a known type, so neither total().
+    expect(callersOf(java, "app/Order.java#Order.total")).toEqual([]);
+    expect(callersOf(java, "app/Invoice.java#Invoice.total")).toEqual([]);
   });
 
   it("a global: let AF = Session.default; AF.request()", () => {
@@ -974,5 +975,66 @@ describe("where a type is used, in every language (roadmap 41)", () => {
     };
     const r = graph.build({ files: Object.entries(files).map(([path, source]) => ({ path, source })), changedIds: ["app/Pay.java#Pay.all"], removed: [], depth: 1 });
     expect(r.nodes.map((n) => n.id)).toEqual(["app/Pay.java#Pay.all"]);
+  });
+});
+
+describe("Java: a method is linked only through its class", () => {
+  it("a plain save() is the class's own, a parent's, or an outer class's, never another class's", () => {
+    const files = {
+      "app/A.java": "class A {\n  void save() {}\n  void run() { save(); }\n  class Inner {\n    void go() { save(); }\n  }\n}\n",
+      "app/B.java": "class B {\n  void save() {}\n}\n",
+      "app/C.java": "class C {\n  void run() { save(); }\n}\n",
+      "app/D.java": "class D extends A {\n  void run() { save(); }\n}\n",
+    };
+    expect(callersOf(files, "app/A.java#A.save")).toEqual(["app/A.java#A.Inner.go", "app/A.java#A.run", "app/D.java#D.run"]);
+    expect(callersOf(files, "app/B.java#B.save")).toEqual([]);
+  });
+
+  it("this.save() with no save in the class or its parents links to nothing", () => {
+    const files = {
+      "app/A.java": "class A {\n  void run() { this.save(); }\n}\n",
+      "app/B.java": "class B {\n  void save() {}\n}\n",
+    };
+    expect(callersOf(files, "app/B.java#B.save")).toEqual([]);
+  });
+
+  it("a static import brings a class's method in", () => {
+    const files = {
+      "app/util/Strings.java": "package app.util;\nclass Strings {\n  static String slug(String s) { return s; }\n}\n",
+      "app/other/Names.java": "package app.other;\nclass Names {\n  static String slug(String s) { return s; }\n}\n",
+      "app/Use.java": "import static app.util.Strings.slug;\nclass Use {\n  void run() { slug(\"a\"); }\n}\n",
+    };
+    expect(callersOf(files, "app/util/Strings.java#Strings.slug")).toEqual(["app/Use.java#Use.run"]);
+    expect(callersOf(files, "app/other/Names.java#Names.slug")).toEqual([]);
+  });
+
+  it("on a value of unknown type, only a name the repo has once", () => {
+    const files = {
+      "app/A.java": "class A {\n  void save() {}\n  void archiveAll() {}\n}\n",
+      "app/B.java": "class B {\n  void save() {}\n}\n",
+      "app/Use.java": "class Use {\n  void run() { each(x -> x.save()); each(x -> x.archiveAll()); }\n}\n",
+    };
+    expect(callersOf(files, "app/A.java#A.save")).toEqual([]);
+    expect(callersOf(files, "app/B.java#B.save")).toEqual([]);
+    expect(callersOf(files, "app/A.java#A.archiveAll")).toEqual(["app/Use.java#Use.run"]);
+  });
+
+  it("a field a parent class declares gives the type", () => {
+    const files = {
+      "app/Repo.java": "class Repo {\n  void save() {}\n}\n",
+      "app/Cache.java": "class Cache {\n  void save() {}\n}\n",
+      "app/Base.java": "class Base {\n  protected Repo repo;\n}\n",
+      "app/Svc.java": "class Svc extends Base {\n  void run() { repo.save(); }\n}\n",
+    };
+    expect(callersOf(files, "app/Repo.java#Repo.save")).toEqual(["app/Svc.java#Svc.run"]);
+    expect(callersOf(files, "app/Cache.java#Cache.save")).toEqual([]);
+  });
+
+  it("new B() still links to the class", () => {
+    const files = {
+      "app/B.java": "class B {\n  B() {}\n}\n",
+      "app/Use.java": "class Use {\n  void run() { new B(); }\n}\n",
+    };
+    expect(callersOf(files, "app/B.java#B")).toEqual(["app/Use.java#Use.run"]);
   });
 });

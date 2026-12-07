@@ -13,6 +13,10 @@ export interface HostProfile {
   parseProjectPath(path: string): string | null;
   /** diffmap path of a merge request, mirroring GitLab's own URL. */
   pathFor(projectPath: string, number: number): string;
+  /** diffmap path of a merge request's changes as a map (the overview is at pathFor), like GitLab's /diffs. */
+  changesPathFor(projectPath: string, number: number): string;
+  /** True for the path of a merge request's changes (…/merge_requests/42/diffs). */
+  isChangesPath(path: string): boolean;
   /** diffmap path of a project's list of merge requests, mirroring GitLab's own URL. */
   projectPathFor(projectPath: string): string;
   /** Find "<group>" in a path of a group's page, e.g. /groups/team/backend. */
@@ -44,6 +48,8 @@ export function gitlabProfile(url: string): HostProfile {
       return m ? decodePath(m[1]) : null;
     },
     pathFor: (p, n) => `/${encodePath(p)}/-/merge_requests/${n}`,
+    changesPathFor: (p, n) => `/${encodePath(p)}/-/merge_requests/${n}/diffs`,
+    isChangesPath: (path) => /\/-\/merge_requests\/\d+\/diffs\/?$/.test(path),
     projectPathFor: (p) => `/${encodePath(p)}/-/merge_requests`,
     parseGroupPath(path) {
       const m = path.match(/^\/groups\/(.+?)\/?$/);

@@ -511,7 +511,10 @@ export class TreeSitterCallGraph implements CallGraphPort {
     const caller = meta.get(from);
     const receiver = caller ? scope.plainReceiver(c.receiver, caller) : c.receiver;
     // The type the calling code is in: the owner of a method, or the type itself (a property's initial value).
-    const cls = !caller ? "" : TYPE_KINDS.has(caller.kind) && spec?.implicitSelf ? caller.name : owner(caller.name);
+    const strict = !!spec?.callsNeedType;
+    const cls = !caller ? "" : TYPE_KINDS.has(caller.kind) && (spec?.implicitSelf || strict) ? caller.name : owner(caller.name);
+    // A type whose parents include one the repo doesn't define: an unknown method may well be that one's.
+    const fromLibrary = (type: string) => scope.ancestorsOf(simple(type)).some((t) => !scope.isRepoType(t));
     // Members of that type, also from its extensions in other files of the module.
     const ownMembers = () =>
       all.filter((id) => scope.ownerOf(id) === cls && (node(id).file === c.file || visibility.canSee(c.file, node(id).file)));
@@ -542,6 +545,8 @@ export class TreeSitterCallGraph implements CallGraphPort {
       if (inherited.length) return { ids: inherited };
       // self.init(...) with no init written out is the type's own (memberwise) one, not another type's.
       if (c.name === spec?.constructorName) return { ids: [] };
+      // Java: this.x() is this class's x or a parent's, never another class's of that name.
+      if (strict) return fromLibrary(cls) ? null : { ids: [] };
       const others = all.filter((id) => scope.ownerOf(id) !== "" && visibility.canSee(c.file, node(id).file));
       return { ids: others, unsure: spec?.moduleScope };
     }
@@ -564,6 +569,27 @@ export class TreeSitterCallGraph implements CallGraphPort {
         return o === "" || caller.name === o || caller.name.startsWith(o + ".");
       });
       if (all.length === 0) return { ids: [] };
+    }
+
+    // Java: a plain x() is a method of the class the call is in, of a parent, of a class it is nested
+    // in (and that one's parents), or a static import. Never another class's x that shares the name.
+    if (strict && receiver === "" && caller) {
+      // new Svc(), Svc(...): the class, or its constructor, found as before.
+      const made = all.filter((id) => TYPE_KINDS.has(node(id).kind) || simple(node(id).name) === scope.ownerSimpleOf(id));
+      if (made.length) all = made;
+      else {
+        for (let o = cls; o; o = owner(o)) {
+          const own = all.filter((id) => scope.ownerOf(id) === o && node(id).file === c.file);
+          if (own.length) return { ids: own };
+          const inherited = scope.inAncestors(all, simple(o), c.file);
+          if (inherited.length) return { ids: inherited };
+        }
+        const imported = scope.staticImports(c.file, c.name);
+        const fromImport = all.filter((id) => imported.includes(scope.ownerSimpleOf(id)));
+        if (fromImport.length) return { ids: fromImport };
+        for (let o = cls; o; o = owner(o)) if (fromLibrary(o)) return null;
+        return { ids: [] };
+      }
     }
 
     // Svc.x() or v.x() where v's type is written down: that class's x
@@ -602,6 +628,12 @@ export class TreeSitterCallGraph implements CallGraphPort {
     // Nobody wrote the type down. A name nearly every type has (Rust's `clone`, `into`, `iter`)
     // says nothing about whose it is.
     if (receiver !== "" && receiver !== "self" && spec?.everyTypeHas?.has(c.name)) return null;
+
+    // Java, on something whose type is not written down: a guess by name links same-named methods of
+    // unrelated classes, so only a name the repo has once, in code the caller can see, is linked.
+    if (strict && receiver !== "") {
+      return { ids: all.length === 1 && visibility.canSee(c.file, node(all[0]).file) ? [...all] : [] };
+    }
 
     // Same file first, then files the caller imports or shares a folder with.
     const local = all.filter((id) => node(id).file === c.file);
@@ -746,6 +778,25 @@ class TypeScope {
       return visible.length ? visible : found;
     }
     return [];
+  }
+
+  private readonly staticImportCache = new Map<string, { owner: string; name: string }[]>();
+
+  /**
+   * Java: the classes whose `name` a file brings in by a static import
+   * (`import static com.x.Util.save;`, `import static com.x.Util.*;`): ["Util"].
+   */
+  staticImports(file: string, name: string): string[] {
+    let list = this.staticImportCache.get(file);
+    if (!list) {
+      list = [];
+      for (const line of this.linesOf.get(file) ?? []) {
+        const m = /^\s*import\s+static\s+([\w.]+)\.(\w+|\*)\s*;/.exec(line);
+        if (m) list.push({ owner: m[1].split(".").pop()!, name: m[2] });
+      }
+      this.staticImportCache.set(file, list);
+    }
+    return list.filter((i) => i.name === name || i.name === "*").map((i) => i.owner);
   }
 
   isRepoType(name: string): boolean {
@@ -911,7 +962,7 @@ class TypeScope {
         if (found) break;
       }
       // ...or a field a parent class declares (where a bare name can be one).
-      if (!found && this.specOf(caller.file)?.implicitSelf) {
+      if (!found && (this.specOf(caller.file)?.implicitSelf || this.specOf(caller.file)?.callsNeedType)) {
         for (const a of this.ancestorsOf(simple(cls))) {
           for (const decl of this.typesByName.get(a) ?? []) found ??= this.fieldType(variable, decl);
           if (found) break;

@@ -97,10 +97,10 @@ describe("exact calls from an index", () => {
   const into = (r: Awaited<ReturnType<typeof analyse>>, id: string) =>
     r.edges.filter((e) => e.to === id).map((e) => `${e.kind} ${e.from}`).sort();
 
-  it("without an index, a.update() is linked to every update() (name matching)", async () => {
+  it("without an index, a.update() is linked to no update(): its type is not written down (name matching)", async () => {
     const r = await analyse(false);
-    expect(into(r, "A.java#A.update")).toContain("calls Use.java#Use.run");
-    expect(into(r, "B.java#B.update")).toContain("calls Use.java#Use.run");
+    expect(into(r, "A.java#A.update")).not.toContain("calls Use.java#Use.run");
+    expect(into(r, "B.java#B.update")).not.toContain("calls Use.java#Use.run");
     expect(r.exactness).toEqual({ exact: 0, total: 3 });
   });
 

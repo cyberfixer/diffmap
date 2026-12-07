@@ -156,6 +156,13 @@ export interface LanguageSpec {
    * interface nobody declares they implement (Go).
    */
   methodsAreWritten?: boolean;
+  /**
+   * A method is linked only to the type it is called on (Java): a plain `x()` to the caller's
+   * own class, its parents, the classes it is nested in, or a static import; `obj.x()` to obj's
+   * type when it is written down. A same-named method of another class is never taken for it;
+   * with no type in sight, only a name the repo has once (and the caller can see) is linked.
+   */
+  callsNeedType?: boolean;
   /** Method names the standard library gives nearly every type: never linked on a receiver of unknown type. */
   everyTypeHas?: ReadonlySet<string>;
   /** Words the grammar reads as names or types but the language keeps for itself (Objective-C `self`, `YES`, `@end`): coloured as keywords. */

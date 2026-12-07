@@ -61,7 +61,7 @@ async function start(adminUsers: string, logStore?: LogFile) {
   const cookie = (await get(`/auth/callback?code=good&state=${state}`)).headers.get("set-cookie")!.split(";")[0];
   /** Open a review and wait until its analysis has ended, one way or the other. */
   const open = async (iid: number) => {
-    await get(`/team/api/-/merge_requests/${iid}`, cookie);
+    await get(`/team/api/-/merge_requests/${iid}/diffs`, cookie);
     for (let i = 0; i < 100; i++) {
       const s = await (await get(`/api/team/api/-/merge_requests/${iid}/status`, cookie)).json();
       if (s.state === "ready" || s.state === "error") return;
@@ -96,7 +96,7 @@ describe("dashboard", () => {
     const first = new LogFile(path);
     const a = await start("ali", first);
     await a.open(1);
-    await a.get("/team/api/-/merge_requests/1", a.cookie); // ready now: logs "map: team/api!1 for @Ali"
+    await a.get("/team/api/-/merge_requests/1/diffs", a.cookie); // ready now: logs "map: team/api!1 for @Ali"
     await first.close();
 
     // A new process: the same file, a new service.
@@ -116,7 +116,7 @@ describe("dashboard", () => {
     expect(await (await app.get("/", app.cookie)).text()).toContain('href="/dashboard"');
     await app.open(1);
     await app.open(2);
-    await app.get("/team/api/-/merge_requests/1", app.cookie); // again: from memory
+    await app.get("/team/api/-/merge_requests/1/diffs", app.cookie); // again: from memory
 
     const d = await (await app.get("/api/dashboard", app.cookie)).json();
     expect(d.review.totals).toEqual({ analysed: 1, failed: 1, servedFromMemory: 1 });

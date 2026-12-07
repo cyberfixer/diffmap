@@ -20,7 +20,7 @@ import type { SyntaxHighlighterPort } from "../../application/ports/syntax-highl
 import { pkcePair, type OAuthTokens } from "../../infrastructure/gitlab/gitlab-oauth.js";
 import { renderHtml } from "../html/render-html.js";
 import type { ServerConfig } from "./config.js";
-import { errorPage, loadingPage, mergeRequestsPage, projectsPage, signInPage } from "./pages.js";
+import { errorPage, loadingPage, mergeRequestsPage, overviewPage, projectsPage, signInPage } from "./pages.js";
 import { dashboardPage, type DashboardData } from "./dashboard-page.js";
 import type { RepoCacheUsage } from "../../infrastructure/git/git-repo-cache.js";
 import { SessionStore, type Session } from "./sessions.js";
@@ -82,6 +82,15 @@ export function parseReviewLink(input: string, host: HostProfile): { projectPath
     /* not a full URL: treat it as a path */
   }
   return host.parsePath(path.replace(/^\/?/, "/"));
+}
+
+/** The path of a pasted link or path, without the site. */
+function linkPath(input: string): string {
+  try {
+    return new URL(input.trim()).pathname;
+  } catch {
+    return input.trim().split(/[?#]/)[0];
+  }
 }
 
 /**
@@ -497,7 +506,8 @@ export function createApp(deps: AppDeps): Server {
       const q = (url.searchParams.get("q") ?? "").trim().slice(0, 200);
       // One box for both: a pasted link opens it, anything else searches the projects.
       const link = q ? parseReviewLink(q, host) : null;
-      if (link) return redirect(res, host.pathFor(link.projectPath, link.number));
+      // A link to the changes opens the changes; any other link to a merge request, its overview.
+      if (link) return redirect(res, (host.isChangesPath(linkPath(q)) ? host.changesPathFor : host.pathFor)(link.projectPath, link.number));
       const project = q ? parseProjectLink(q) : null;
       if (project) return redirect(res, host.projectPathFor(project));
       const { order, cookie: sortCookie } = sortOf(req, url, "projects", PROJECT_ORDERS);
@@ -675,6 +685,39 @@ export function createApp(deps: AppDeps): Server {
     }
 
     const page = method === "GET" && !path.startsWith("/api/") ? host.parsePath(path) : null;
+    // A merge request opens on its overview; its changes, as a map, at …/diffs.
+    if (page && !host.isChangesPath(path)) {
+      if (!session) return redirect(res, loginUrl(path));
+      const token = tokenFor(session);
+      const client = deps.hostFor(token);
+      const mr = await client.getMergeRequest(page.projectPath, page.number); // checks access, gives the canonical path
+      const fits = deps.review.fits(mr.repositoryBytes);
+      // Get the map ready while the person reads the overview.
+      if (fits) deps.review.prefetch(client, await token(), mr);
+      const [project, discussions, approvals, labels] = await Promise.all([
+        client.getProject(mr.projectPath).catch(() => null),
+        client.listDiscussions(mr.projectPath, mr.iid),
+        client.getApprovals(mr.projectPath, mr.iid),
+        withColors(session, mr.projectPath, mr.labels ?? []),
+      ]);
+      return send(
+        res,
+        200,
+        overviewPage({
+          user: session.user,
+          host,
+          mr,
+          project: project ?? { path: mr.projectPath, name: mr.projectPath.split("/").join(" / "), webUrl: mr.webUrl.replace(/\/-\/merge_requests\/\d+.*$/, "") },
+          discussions,
+          approvals,
+          labels,
+          changesUrl: fits ? host.changesPathFor(mr.projectPath, mr.iid) : null,
+          apiBase: `/api/${encodePath(mr.projectPath)}/-/merge_requests/${mr.iid}`,
+          readOnly: viewOnly,
+          admin: isAdmin(session),
+        }),
+      );
+    }
     if (page) {
       if (!session) return redirect(res, loginUrl(path));
       const projectPath = page.projectPath;
@@ -700,6 +743,7 @@ export function createApp(deps: AppDeps): Server {
           hostName: host.name,
           refPrefix: host.refPrefix,
           projectUrl: host.projectPathFor(review.mr.projectPath),
+          overviewUrl: host.pathFor(review.mr.projectPath, iid),
           mr: review.mr,
           discussions: review.discussions,
           approvals: review.approvals,

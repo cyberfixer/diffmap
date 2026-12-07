@@ -222,8 +222,10 @@ One diffmap serves one GitLab (`GITLAB_URL`). A signed-in person starts on the
 groups and projects as folders (`/`, then `/groups/<group>`; built by
 [project-tree.ts](src/application/project-tree.ts) from all the projects they are
 a member of, kept for a minute per session), opens a project's list of merge requests
-(`/<project>/-/merge_requests`), and from there a merge request as a map
-(`/<project>/-/merge_requests/<iid>`). The paths mirror GitLab's own, so a GitLab
+(`/<project>/-/merge_requests`), from there a merge request's overview
+(`/<project>/-/merge_requests/<iid>`: description, people, every comment; opening it
+starts the analysis in the background) and its changes as a map
+(`/<project>/-/merge_requests/<iid>/diffs`). The paths mirror GitLab's own, so a GitLab
 link with its host swapped for diffmap's opens the same thing.
 
 Projects bigger than `MAX_REPO_GB` (default 10 GB) are refused before anything is
@@ -243,7 +245,7 @@ sequenceDiagram
   participant RC as git-repo-cache.ts
   participant W as worker thread
 
-  B->>S: GET /team/api/-/merge_requests/42
+  B->>S: GET /team/api/-/merge_requests/42/diffs
   S-->>B: not signed in → GitLab sign-in (OAuth + PKCE)
   B->>GL: sign in, authorize
   GL-->>S: /auth/callback?code=…
@@ -271,8 +273,8 @@ sequenceDiagram
 | Jobs and cache | [review-merge-request.ts](src/application/use-cases/review-merge-request.ts) | Getting an MR ready runs as a background job with a status the progress screen polls. Results are cached per `project@base..head` (last 20). Without an index, it looks again after a minute in case CI finished. |
 | Worker threads | [worker/](src/infrastructure/worker/) | The analysis is heavy, synchronous work; it runs in worker threads (`ANALYSIS_WORKERS`, default 2, each limited to `ANALYSIS_MEMORY_MB`, default 2048) so the server keeps answering everyone else and one huge change cannot take it down. |
 | Dashboard | [server/dashboard-page.ts](src/interfaces/server/dashboard-page.ts) | `/dashboard` and `/api/dashboard`, for `ADMIN_USERS` only (it names projects and review titles). The review use case keeps what is running and the last 50 analyses; the worker pool and the repo cache report load and disk use; the server keeps its latest log lines. All in memory. |
-| Routes | [server/server.ts](src/interfaces/server/server.ts) | Pages (project list, a project's merge requests, the MR map), sign-in, and the JSON API used by the page (`/api/<project>/-/merge_requests/<iid>/…`: discussions, notes, approve, unapprove, viewed, status). In view-only mode the write routes answer 403 and the page has no comment box or Approve button. |
-| Pages | [server/pages.ts](src/interfaces/server/pages.ts) | Sign-in, the project list (start page), a project's merge requests, errors, the progress screen. To show quickly, the lists leave out what costs GitLab most and ask for it after the page shows: project sizes (`/api/projects/sizes`) and each merge request's approvals and pipeline (`/api/<project>/-/merge_requests/summary`). The chosen sort order is kept in a cookie. |
+| Routes | [server/server.ts](src/interfaces/server/server.ts) | Pages (project list, a project's merge requests, an MR's overview, the MR map), sign-in, and the JSON API used by the page (`/api/<project>/-/merge_requests/<iid>/…`: discussions, notes, approve, unapprove, viewed, status). In view-only mode the write routes answer 403 and the page has no comment box or Approve button. |
+| Pages | [server/pages.ts](src/interfaces/server/pages.ts) | Sign-in, the project list (start page), a project's merge requests, a merge request's overview (with its own small script to comment, reply and approve), errors, the progress screen. To show quickly, the lists leave out what costs GitLab most and ask for it after the page shows: project sizes (`/api/projects/sizes`) and each merge request's approvals and pipeline (`/api/<project>/-/merge_requests/summary`). The chosen sort order is kept in a cookie. |
 | Labels and pipelines | [html/badges.ts](src/interfaces/html/badges.ts) | Labels in GitLab's colours (scoped labels split in two) and pipeline status badges, drawn the same on the server and in the browser. |
 | Profile pictures | [server/server.ts](src/interfaces/server/server.ts) (`/avatar`), [html/badges.ts](src/interfaces/html/badges.ts) | The pages load pictures from `/avatar?src=<GitLab's avatar URL>`. The server only fetches GitLab uploads (from `GITLAB_URL`, whatever host GitLab wrote) and Gravatar, only for signed-in people, only PNG, JPEG, GIF or WebP up to 1 MB, and keeps them in memory for a day. Initials show under each picture until it loads, and stay when it can't. |
 | Details panel | [html/html-client-mr.ts](src/interfaces/html/html-client-mr.ts) | The review page's Details panel and its pickers; they use `GET …/labels`, `GET …/members?q=` and `POST …/details`. |

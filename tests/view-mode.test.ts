@@ -46,6 +46,7 @@ beforeAll(async () => {
     },
     tokenScopes: async () => ((await token()) === GOOD ? ["read_api", "read_repository"] : ["read_api"]),
     getMergeRequest: async () => mr,
+    getProject: async () => ({ path: "team/api", name: "Team / API", description: "", webUrl: "https://gitlab.test/team/api", lastActivityAt: "t", repositoryBytes: null }),
     listDiscussions: async () => [
       { id: "d1", resolved: false, position: null, notes: [{ id: 1, author: { name: "Sara", username: "sara" }, body: "Looks good", createdAt: "t" }] },
     ],
@@ -88,7 +89,7 @@ const cookieOf = (r: Response) => r.headers.get("set-cookie")!.split(";")[0];
 
 async function openMap(cookie: string): Promise<string> {
   for (let i = 0; i < 100; i++) {
-    const html = await (await get("/team/api/-/merge_requests/7", cookie)).text();
+    const html = await (await get("/team/api/-/merge_requests/7/diffs", cookie)).text();
     if (!html.includes('id="s1"')) return html;
     await get("/api/team/api/-/merge_requests/7/status", cookie);
     await new Promise((r) => setTimeout(r, 30));
@@ -125,6 +126,15 @@ describe("view-only mode (no GitLab application)", () => {
     const r = await signIn(GOOD, "/team/api/-/merge_requests/7");
     expect(r.status).toBe(302);
     expect(r.headers.get("location")).toBe("/team/api/-/merge_requests/7");
+
+    // The overview: no way to comment or approve.
+    const overview = await (await get("/team/api/-/merge_requests/7", cookieOf(r))).text();
+    expect(overview).toContain("<bdi>Return two</bdi>");
+    expect(overview).toContain('href="/team/api/-/merge_requests/7/diffs"');
+    expect(overview).toContain("This diffmap is view-only.");
+    expect(overview).not.toContain('id="newc"');
+    expect(overview).not.toContain('id="approve"');
+    expect(overview).not.toContain("<script>\n(function () {\n  var base");
 
     const html = await openMap(cookieOf(r));
     expect(html).toContain("!7 · Return two");

@@ -185,6 +185,21 @@ export class ReviewMergeRequestUseCase {
     }
   }
 
+  /**
+   * Start getting an MR's map ready in the background, so that it is (nearly) ready when
+   * the person opens its changes. Does nothing when it is ready, too big, or already started.
+   */
+  prefetch(host: MergeRequestHostPort, token: string, mr: MergeRequestInfo): void {
+    const key = keyOf(mr);
+    if (this.cache.has(key) || this.jobs.has(key) || !this.fits(mr.repositoryBytes)) return;
+    try {
+      // A failure shows (and is retried) when the changes are opened.
+      this.start(mr, token, host).promise.catch(() => {});
+    } catch {
+      /* the same */
+    }
+  }
+
   /** Progress of getting an MR ready; starts (or retries) the work if needed. */
   async progress(host: MergeRequestHostPort, token: string, projectPath: string, iid: number): Promise<PreparingStatus> {
     const mr = await host.getMergeRequest(projectPath, iid);

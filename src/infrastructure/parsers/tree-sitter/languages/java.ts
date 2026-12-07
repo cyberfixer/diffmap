@@ -16,6 +16,7 @@ export const java: LanguageSpec = {
     constructor_declaration: { kind: "method" },
   },
   methodsAreWritten: true,
+  callsNeedType: true,
   typeName: (n) => typeIdentifier(n) ?? (n.type === "field_access" ? capitalised(n.childForFieldName("object")) : null),
   calls: {
     method_invocation: field("name"),

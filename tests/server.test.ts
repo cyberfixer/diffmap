@@ -62,6 +62,7 @@ beforeAll(async () => {
     diffRefs: { baseSha, headSha, startSha: baseSha }, cloneUrl: "",
     labels: ["bug", "gone"], assignees: [{ id: 5, name: "Sara K", username: "sara", avatarUrl: null }], reviewers: [],
     pipeline: { id: 900, status: "failed", webUrl: "https://gitlab.test/team/api/-/pipelines/900" },
+    description: "Emails come in with spaces <b>from</b> the app.",
   };
 
   const host: MergeRequestHostPort = {
@@ -109,6 +110,10 @@ beforeAll(async () => {
       };
     },
     listDiscussions: async () => [
+      {
+        id: "g1", resolved: false, position: null,
+        notes: [{ id: 2, author: { name: "Omar H", username: "omar" }, body: "Looks good overall", createdAt: "2026-11-01T11:00:00Z" }],
+      },
       {
         id: "d1", resolved: false, position: { path: "src/auth.ts", oldLine: null, newLine: 2 },
         notes: [{ id: 1, author: { name: "Sara K", username: "sara" }, body: "Why trim here?", createdAt: "2026-11-01T10:00:00Z" }],
@@ -172,7 +177,7 @@ const postJson = (path: string, cookie: string, body: unknown) =>
 /** Open the MR page, waiting through the progress screen like the browser does. */
 async function openMap(cookie: string): Promise<{ status: number; html: string; headers: Headers }> {
   for (let i = 0; i < 100; i++) {
-    const r = await get("/team/api/-/merge_requests/42", cookie);
+    const r = await get("/team/api/-/merge_requests/42/diffs", cookie);
     const html = await r.text();
     if (!html.includes('id="s1"')) return { status: r.status, html, headers: r.headers };
     const s = await (await get("/api/team/api/-/merge_requests/42/status", cookie)).json();
@@ -222,7 +227,7 @@ describe("diffmap service", () => {
 
   it("shows download progress first, then the map", async () => {
     const cookie = await signIn();
-    const first = await get("/team/api/-/merge_requests/42", cookie);
+    const first = await get("/team/api/-/merge_requests/42/diffs", cookie);
     const page = await first.text();
     expect(page).toContain("Download the code");
     expect(page).toContain("/api/team/api/-/merge_requests/42/status");
@@ -240,8 +245,8 @@ describe("diffmap service", () => {
     expect(html).toContain("Sara K · feature/creds → main · 1 commit");
     // The project's name leads back to its list of merge requests.
     expect(html).toContain('<a href="/team/api/-/merge_requests" title="All merge requests of team/api">team/api</a>');
-    // A back button to the project's merge requests, and the logo to all projects.
-    expect(html).toContain('<a class="hbtn back" href="/team/api/-/merge_requests" title="Back to the merge requests of team/api">');
+    // A back button to the merge request's overview, and the logo to all projects.
+    expect(html).toContain('<a class="hbtn back" href="/team/api/-/merge_requests/42" title="Back to the overview of !42: description and comments">');
     expect(html).toContain('<a href="/" title="All projects" class="brand">');
     expect(html).toContain('<button class="cbtn fcomment" type="button" title="Comment on this file as a whole">Comment</button>');
     expect(html).toContain('id="approve"');
@@ -254,6 +259,27 @@ describe("diffmap service", () => {
     expect(html).toContain('id="theme"');
     expect(html).toContain('id="codestyle"');
     expect(r.headers.get("content-security-policy")).toContain("frame-ancestors 'none'");
+  });
+
+  it("opens an MR on its overview: description, people, comments, and a button to the changes", async () => {
+    const cookie = await signIn();
+    const r = await get("/team/api/-/merge_requests/42", cookie);
+    expect(r.status).toBe(200);
+    const html = await r.text();
+    expect(html).toContain("<bdi>Trim emails on login</bdi>");
+    expect(html).toContain('<a class="btn" id="changes" href="/team/api/-/merge_requests/42/diffs">');
+    expect(html).toContain("Emails come in with spaces &lt;b&gt;from&lt;/b&gt; the app.");
+    expect(html).toContain("wants to merge <span class=\"mono\">feature/creds</span> into <span class=\"mono\">main</span>");
+    // Back to the project's merge requests.
+    expect(html).toContain('<a class="back" href="/team/api/-/merge_requests" title="Back to Api">');
+    // General comments are shown on their own; comments on the code say where they are.
+    expect(html).toContain("Looks good overall");
+    expect(html).toContain('<em id="gcount">1</em>');
+    expect(html).toContain('<a href="/team/api/-/merge_requests/42/diffs" title="Open the changes">src/auth.ts:2</a>');
+    expect(html).toContain("Why trim here?");
+    expect(html).toContain('id="approve"');
+    expect(html).toContain("0 of 2");
+    expect(html).toContain('id="newc"');
   });
 
   it("shows a friendly page for an MR you can't see", async () => {
@@ -381,10 +407,12 @@ describe("diffmap service", () => {
     expect(r.status).toBe(415);
   });
 
-  it("turns a pasted GitLab link into the map URL", async () => {
+  it("turns a pasted GitLab link into the overview, or the map for a link to the changes", async () => {
     const cookie = await signIn();
     const r = await get("/?q=" + encodeURIComponent("https://gitlab.test/team/api/-/merge_requests/42/diffs#abc"), cookie);
-    expect(r.headers.get("location")).toBe("/team/api/-/merge_requests/42");
+    expect(r.headers.get("location")).toBe("/team/api/-/merge_requests/42/diffs");
+    const o = await get("/?q=" + encodeURIComponent("https://gitlab.test/team/api/-/merge_requests/42#note_1"), cookie);
+    expect(o.headers.get("location")).toBe("/team/api/-/merge_requests/42");
     // A link to any other page of a project opens its list of merge requests.
     const p = await get("/?q=" + encodeURIComponent("https://gitlab.test/team/api/-/tree/main"), cookie);
     expect(p.headers.get("location")).toBe("/team/api/-/merge_requests");
@@ -529,8 +557,14 @@ describe("diffmap service", () => {
     expect(list).toContain("This project's code is 12 GB, and diffmap opens projects up to 10 GB");
     expect(list).toContain('href="https://gitlab.test/team/huge/-/merge_requests/42"');
     expect(list).not.toContain('href="/team/huge/-/merge_requests/42"');
-    // Opening one anyway is refused before anything is downloaded.
-    const r = await get("/team/huge/-/merge_requests/42", cookie);
+    // Its overview opens, with the changes in GitLab.
+    const overview = await get("/team/huge/-/merge_requests/42", cookie);
+    expect(overview.status).toBe(200);
+    const ov = await overview.text();
+    expect(ov).toContain('id="changes" href="https://gitlab.test/team/api/-/merge_requests/42"');
+    expect(ov).not.toContain('href="/team/huge/-/merge_requests/42/diffs"');
+    // Opening the changes anyway is refused before anything is downloaded.
+    const r = await get("/team/huge/-/merge_requests/42/diffs", cookie);
     expect(r.status).toBe(413);
     const html = await r.text();
     expect(html).toContain("Project too big");
