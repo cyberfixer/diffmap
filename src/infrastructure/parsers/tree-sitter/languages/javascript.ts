@@ -6,6 +6,8 @@ export const javascript: LanguageSpec = {
   id: "javascript",
   extensions: [".js", ".jsx", ".mjs", ".cjs"],
   variableTypes: ["constructed"],
+  // save(id) calls function save(id, force): force is undefined, not an error.
+  argumentsOptional: true,
   defs: {
     function_declaration: { kind: "function" },
     generator_function_declaration: { kind: "function" },

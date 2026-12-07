@@ -50,7 +50,10 @@ export class TsMorphCallGraph implements CallGraphPort {
       linesOf.set(file, sf.getFullText().split("\n").map((l) => l.replace(/\r$/, "")));
       for (const sn of listSymbolNodes(sf)) {
         const id = `${file}#${sn.info.name}`;
-        if (meta.has(id)) continue; // overloads: keep the first
+        if (meta.has(id)) {
+          idOf.set(sn.node, id); // overloads: one symbol, reached from each of its signatures
+          continue;
+        }
         idOf.set(sn.node, id);
         meta.set(id, {
           id,
@@ -74,6 +77,20 @@ export class TsMorphCallGraph implements CallGraphPort {
 
     // Resolve every call / new expression to the symbol it targets.
     const collector = new CallCollector();
+    const checker = project.getTypeChecker();
+    /**
+     * The declaration the compiler picks for this call: the constructor for `new Store()`, the
+     * function behind another name (`const f = pick; f()`). Asked only when the name alone does
+     * not lead to a symbol of the map, since it costs a full check of the call.
+     */
+    const signatureTarget = (call: Node): string | undefined => {
+      try {
+        const decl = checker.getResolvedSignature(call as never)?.getDeclaration();
+        return decl ? idOf.get(decl) : undefined;
+      } catch {
+        return undefined; // a call the checker cannot resolve: matched by name below, as before
+      }
+    };
     const addEdge = (from: string, to: string, kind: GraphEdge["kind"], call: Node): void => {
       const line = call.getStartLineNumber();
       const file = call.getSourceFile().getFilePath().replace(/^\//, "");
@@ -95,8 +112,16 @@ export class TsMorphCallGraph implements CallGraphPort {
         const decls = sym?.getDeclarations() ?? [];
 
         const to = decls.map((d) => idOf.get(d)).find((id) => id !== undefined);
+        // `new Store()` uses the class and runs its constructor: a usage of both, with or without arguments.
+        const ctor = Node.isNewExpression(call) ? signatureTarget(call) : undefined;
+        if (ctor && ctor !== to) addEdge(from, ctor, "calls", call);
+        const viaSignature = !to && decls.length > 0 && !ctor ? signatureTarget(call) : undefined;
         if (to) {
           addEdge(from, to, "calls", call);
+        } else if (viaSignature) {
+          addEdge(from, viaSignature, "calls", call);
+        } else if (ctor) {
+          // already linked to the constructor above
         } else if (decls.length === 0) {
           // Unresolved: if the name matches a removed symbol, it is probably
           // a call to code this diff deleted.
