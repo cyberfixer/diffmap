@@ -599,6 +599,9 @@ export const CLIENT_SCRIPT = `
     b.dataset.act = act; b.title = title;
     return b;
   }
+  /** The nearest code line before a row, or from a row on (comments and bars in between are passed over). */
+  function lineBefore(r) { for (r = r.previousElementSibling; r && !r.classList.contains('dl'); r = r.previousElementSibling); return r; }
+  function lineFrom(r) { for (; r && !r.classList.contains('dl'); r = r.nextElementSibling); return r; }
   /** Put a bar wherever a file has a run of folded lines, and set its Whole file / Changes only button. */
   function regap(sec) {
     qa('.gap', sec).forEach(function (g) { g.remove(); });
@@ -607,10 +610,13 @@ export const CLIENT_SCRIPT = `
       if (!hiddenRow(n)) { n = n.nextElementSibling; continue; }
       var first = n, count = 0;
       while (n && hiddenRow(n)) { count++; n = n.nextElementSibling; }
+      // Lines are opened next to the code that shows: at the start of the file there is
+      // nothing above them to open "from the top" onto, at its end nothing below.
+      var atStart = !lineBefore(first), atEnd = !lineFrom(n);
       var g = h('div', 'gap');
-      if (count > STEP) g.appendChild(gapButton('top', '↓ Show ' + STEP + ' from the top', 'Show the first ' + STEP + ' of these lines'));
+      if (count > STEP && !atStart) g.appendChild(gapButton('top', '↓ Show ' + STEP + ' from the top', 'Show the first ' + STEP + ' of these lines'));
       g.appendChild(gapButton('all', '⋯ ' + plural(count, 'unchanged line', 'unchanged lines') + (count > STEP ? ' · show all' : ''), 'Show all of these lines'));
-      if (count > STEP) g.appendChild(gapButton('bottom', '↑ Show ' + STEP + ' from the bottom', 'Show the last ' + STEP + ' of these lines'));
+      if (count > STEP && !atEnd) g.appendChild(gapButton('bottom', '↑ Show ' + STEP + ' from the bottom', 'Show the last ' + STEP + ' of these lines'));
       code.insertBefore(g, first);
     }
     var b = sec.querySelector('.expand');

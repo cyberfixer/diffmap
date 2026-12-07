@@ -112,7 +112,7 @@ beforeAll(async () => {
     listDiscussions: async () => [
       {
         id: "g1", resolved: false, position: null,
-        notes: [{ id: 2, author: { name: "Omar H", username: "omar" }, body: "Looks good overall", createdAt: "2026-11-01T11:00:00Z" }],
+        notes: [{ id: 2, author: { name: "Omar H", username: "omar" }, body: "Looks **good** overall", createdAt: "2026-11-01T11:00:00Z" }],
       },
       {
         id: "d1", resolved: false, position: { path: "src/auth.ts", oldLine: null, newLine: 2 },
@@ -250,6 +250,7 @@ describe("diffmap service", () => {
     expect(html).toContain('<a href="/" title="All projects" class="brand">');
     expect(html).toContain('<button class="cbtn fcomment" type="button" title="Comment on this file as a whole">Comment</button>');
     expect(html).toContain('id="approve"');
+    expect(html).toContain("function diffmapMarkdown(");
     expect(html).toContain("Click a line number to comment on that line");
     expect(html).toContain(">Approve</button>");
     expect(html).toContain("Why trim here?");
@@ -273,7 +274,9 @@ describe("diffmap service", () => {
     // Back to the project's merge requests.
     expect(html).toContain('<a class="back" href="/team/api/-/merge_requests" title="Back to Api">');
     // General comments are shown on their own; comments on the code say where they are.
-    expect(html).toContain("Looks good overall");
+    // Comments and the description are Markdown.
+    expect(html).toContain("Looks <strong>good</strong> overall");
+    expect(html).toContain('<div class="desc md" dir="auto"><p>Emails come in');
     expect(html).toContain('<em id="gcount">1</em>');
     expect(html).toContain('<a href="/team/api/-/merge_requests/42/diffs" title="Open the changes">src/auth.ts:2</a>');
     expect(html).toContain("Why trim here?");

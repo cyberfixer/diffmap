@@ -6,7 +6,7 @@ const DARK_TOKENS = `
 --fg:#ECEBE6; --fg2:#D3D2CC; --muted:#A3A199; --faint:#7D7B74; --chip:#232220; --hover:#282724;
 --mod-fg:#E5C07B; --add-bg:#10291A; --add-gut:#173823; --add-fg:#6FD08C; --add-edge:#2F6B43; --add-hl:#236B3C;
 --del-bg:#33161A; --del-gut:#4A1E22; --del-fg:#F28B82; --del-edge:#7A3A3A; --del-hl:#8A2F36;
---use-bg:#15233D; --use-gut:#1D3157; --ed-bg:#0B0B0A; --gap-bg:#16202F; --gap-gut:#1F2C42; --gap-edge:#2C3B57; --accent:#7AA2F7; --accent-bg:#1A2A4A;
+--use-bg:#15233D; --use-gut:#1D3157; --note-bg:#22262F; --note-edge:#4A5670; --ed-bg:#0B0B0A; --gap-bg:#16202F; --gap-gut:#1F2C42; --gap-edge:#2C3B57; --accent:#7AA2F7; --accent-bg:#1A2A4A;
 --tk-keyword:#ff7b72; --tk-string:#a5d6ff; --tk-comment:#8b949e; --tk-number:#79c0ff;
 --tk-function:#d2a8ff; --tk-type:#ffa657; --tk-decorator:#7ee787;
 `;
@@ -22,7 +22,7 @@ export const STYLE = `
     --fg:#1C1C1A; --fg2:#3A3935; --muted:#66655F; --faint:#8F8D85; --chip:#F2F1EC; --hover:#EDECE7;
     --mod-fg:#8A5A00; --add-bg:#E6F4EA; --add-gut:#D3ECDB; --add-fg:#14532D; --add-edge:#8CC79E; --add-hl:#A3DDB6;
     --del-bg:#FDECEC; --del-gut:#F8D8D8; --del-fg:#8E1B12; --del-edge:#E7A9A3; --del-hl:#F5B5B0;
-    --use-bg:#EAF0FC; --use-gut:#D9E4F8; --ed-bg:#E6E5DF; --gap-bg:#EEF3FC; --gap-gut:#DCE6F8; --gap-edge:#C6D4EF; --accent:#2457C5; --accent-bg:#E8F0FE;
+    --use-bg:#EAF0FC; --use-gut:#D9E4F8; --note-bg:#F1F3F8; --note-edge:#AEB8CC; --ed-bg:#E6E5DF; --gap-bg:#EEF3FC; --gap-gut:#DCE6F8; --gap-edge:#C6D4EF; --accent:#2457C5; --accent-bg:#E8F0FE;
     --tk-keyword:#cf222e; --tk-string:#0a3069; --tk-comment:#6e7781; --tk-number:#0550ae;
     --tk-function:#8250df; --tk-type:#953800; --tk-decorator:#116329;
     --sans:'IBM Plex Sans', system-ui, sans-serif; --mono:'IBM Plex Mono', ui-monospace, monospace;
@@ -308,6 +308,11 @@ export const STYLE = `
   .dl.has-c .lo { box-shadow:inset 3px 0 0 var(--accent); }
   .thread, .composer { margin:4px 16px 8px 96px; max-width:720px; border:1px solid var(--line-strong); border-radius:6px; background:var(--panel);
                        font:13px/1.45 var(--sans); color:var(--fg); cursor:auto; }
+  /* In the code, a thread is a card of its own colour with a bar at its side, so it stands out from the lines. */
+  .code > .thread, .code > .composer { background:var(--note-bg); border-color:var(--note-edge); border-left:3px solid var(--accent);
+                    box-shadow:0 1px 3px rgba(0,0,0,.12); }
+  .code > .thread .note + .note { border-top-color:var(--note-edge); }
+  .code > .thread .md code, .code > .thread .md pre { background:var(--panel); }
   .thread.resolved { opacity:.65; }
   .thread .twhere { padding:5px 10px; border-bottom:1px solid var(--line); color:var(--muted); font:12px var(--mono); overflow-wrap:anywhere; }
   /* Comments on a file as a whole: under its name, above its code. */
@@ -318,7 +323,7 @@ export const STYLE = `
   .note { padding:8px 10px; } .note + .note { border-top:1px solid var(--line); }
   .nh { font-size:12px; color:var(--muted); margin-bottom:2px; } .nh b { color:var(--fg); font-weight:600; }
   .nh .av { margin-right:6px; vertical-align:-4px; }
-  .nb { white-space:pre-wrap; overflow-wrap:anywhere; }
+  .nb { overflow-wrap:anywhere; }
   .thread > .link { margin:0 10px 8px; }
   .composer { padding:8px; display:flex; flex-direction:column; gap:6px; }
   .composer textarea { width:100%; min-height:64px; resize:vertical; padding:6px 8px; border:1px solid var(--line-strong);

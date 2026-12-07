@@ -17,6 +17,7 @@ import type { PreparingStatus } from "../../application/use-cases/review-merge-r
 import type { FolderSummary, FolderView } from "../../application/project-tree.js";
 import { THEME_BOOT, THEME_BUTTON } from "../html/theme.js";
 import { BADGE_SCRIPT, BADGE_STYLE, avatarHtml, labelPill, pipelineBadge } from "../html/badges.js";
+import { MARKDOWN_SOURCE, MARKDOWN_STYLE, renderMarkdown } from "../html/markdown.js";
 import type { HostProfile } from "./host-profile.js";
 
 const esc = (s: string): string =>
@@ -544,7 +545,7 @@ const OVERVIEW_STYLE = `
   h2 { font-size:14px; margin:0 0 8px; display:flex; align-items:baseline; gap:8px; }
   h2 em { font-style:normal; font-weight:400; color:var(--muted); font-size:13px; }
   section { margin:0 0 24px; }
-  .desc { white-space:pre-wrap; overflow-wrap:anywhere; margin:0; padding:12px 14px; border:1px solid var(--line); border-radius:6px; font-size:13.5px; }
+  .desc { overflow-wrap:anywhere; margin:0; padding:12px 14px; border:1px solid var(--line); border-radius:6px; font-size:13.5px; }
   .desc.none { color:var(--muted); }
   .thread { border:1px solid var(--line); border-radius:6px; margin:0 0 10px; overflow:hidden; }
   .thread.resolved { opacity:.75; }
@@ -557,7 +558,7 @@ const OVERVIEW_STYLE = `
   .note + .note { border-top:1px solid var(--line); }
   .nh { display:flex; align-items:center; gap:6px; font-size:12.5px; color:var(--muted); margin-bottom:4px; }
   .nh b { color:var(--fg); font-weight:600; }
-  .nb { white-space:pre-wrap; overflow-wrap:anywhere; font-size:13.5px; }
+  .nb { overflow-wrap:anywhere; font-size:13.5px; }
   .tfoot { padding:0 12px 10px; }
   .link { border:0; background:none; padding:0; color:var(--accent); font:inherit; font-size:13px; cursor:pointer; }
   .composer { padding:10px 12px; }
@@ -577,18 +578,21 @@ function whereOf(d: ReviewDiscussion): string {
   return line === null ? p.path : `${p.path}:${line}`;
 }
 
-function noteHtml(n: ReviewDiscussion["notes"][number]): string {
-  return `<div class="note"><div class="nh">${avatarHtml(n.author, "sm")}<b>${esc(n.author.name)}</b> @${esc(n.author.username)} · <span title="${esc(n.createdAt)}">${esc(ago(n.createdAt))}</span></div><div class="nb" dir="auto">${esc(n.body)}</div></div>`;
+function noteHtml(n: ReviewDiscussion["notes"][number], base: string): string {
+  return `<div class="note"><div class="nh">${avatarHtml(n.author, "sm")}<b>${esc(n.author.name)}</b> @${esc(n.author.username)} · <span title="${esc(n.createdAt)}">${esc(ago(n.createdAt))}</span></div><div class="nb md" dir="auto">${renderMarkdown(n.body, { base })}</div></div>`;
 }
 
-function threadHtml(d: ReviewDiscussion, changesUrl: string | null, readOnly: boolean): string {
+/** The project's address on the host, for its own "/uploads/..." links in Markdown. */
+const projectWebOf = (mr: MergeRequestInfo): string => mr.webUrl.split("/-/merge_requests/")[0];
+
+function threadHtml(d: ReviewDiscussion, changesUrl: string | null, readOnly: boolean, base: string): string {
   const where = d.position
     ? `<div class="where">${changesUrl ? `<a href="${esc(changesUrl)}" title="Open the changes">${esc(whereOf(d))}</a>` : `<span>${esc(whereOf(d))}</span>`}${d.resolved ? `<span class="tag">Resolved</span>` : ""}</div>`
     : d.resolved
       ? `<div class="where"><span></span><span class="tag">Resolved</span></div>`
       : "";
   const reply = readOnly ? "" : `<div class="tfoot"><button class="link reply" type="button">Reply</button></div>`;
-  return `<div class="thread${d.resolved ? " resolved" : ""}" data-id="${esc(d.id)}">${where}${d.notes.map(noteHtml).join("")}${reply}</div>`;
+  return `<div class="thread${d.resolved ? " resolved" : ""}" data-id="${esc(d.id)}">${where}${d.notes.map((n) => noteHtml(n, base)).join("")}${reply}</div>`;
 }
 
 /**
@@ -597,6 +601,7 @@ function threadHtml(d: ReviewDiscussion, changesUrl: string | null, readOnly: bo
  */
 export function overviewPage(v: OverviewView): string {
   const { host, mr } = v;
+  const base = projectWebOf(mr);
   const stateText = mr.state === "opened" ? "Open" : mr.state === "merged" ? "Merged" : mr.state === "closed" ? "Closed" : mr.state === "locked" ? "Locked" : mr.state;
   const general = v.discussions.filter((d) => !d.position);
   const onCode = v.discussions.filter((d) => d.position);
@@ -615,10 +620,10 @@ export function overviewPage(v: OverviewView): string {
   const project = v.project.name.split(" / ").pop()!;
   const created = mr.createdAt ? ` · opened <span title="${esc(mr.createdAt)}">${esc(ago(mr.createdAt))}</span>` : "";
   const updated = mr.updatedAt ? ` · updated <span title="${esc(mr.updatedAt)}">${esc(ago(mr.updatedAt))}</span>` : "";
-  const script = v.readOnly ? "" : `<script>${overviewScript(v.apiBase)}</script>`;
+  const script = v.readOnly ? "" : `<script>${MARKDOWN_SOURCE}</script><script>${overviewScript(v.apiBase, base)}</script>`;
   return shell(
     `${host.refPrefix}${mr.iid} · ${mr.title} · diffmap`,
-    `<style>${OVERVIEW_STYLE}</style>
+    `<style>${OVERVIEW_STYLE}${MARKDOWN_STYLE}</style>
 ${crumbs(host, projectParents(v.project), `${host.refPrefix}${mr.iid}`, { href: host.projectPathFor(mr.projectPath), name: project })}
 <div class="mrhead">
 <h1><span class="ref">${esc(host.refPrefix)}${mr.iid}</span> <bdi>${esc(mr.title)}</bdi></h1>
@@ -633,12 +638,12 @@ ${avatarHtml(mr.author, "sm")}<span><b style="color:var(--fg);font-weight:500">$
   <div><dt>Reviewers</dt><dd>${people(mr.reviewers)}</dd></div>
   <div><dt>Labels</dt><dd>${v.labels.length ? v.labels.map(labelPill).join("") : `<span class="none">None</span>`}</dd></div>
 </dl>
-<section><h2>Description</h2>${mr.description?.trim() ? `<div class="desc" dir="auto">${esc(mr.description.trim())}</div>` : `<p class="desc none">No description.</p>`}</section>
+<section><h2>Description</h2>${mr.description?.trim() ? `<div class="desc md" dir="auto">${renderMarkdown(mr.description.trim(), { base })}</div>` : `<p class="desc none">No description.</p>`}</section>
 <section id="general"><h2>Comments <em id="gcount">${general.length}</em></h2>
-${general.length ? "" : `<p class="hint" id="gnone">No comments on the whole ${host.reviewName} yet.</p>`}<div id="glist">${general.map((d) => threadHtml(d, v.changesUrl, v.readOnly)).join("")}</div>
+${general.length ? "" : `<p class="hint" id="gnone">No comments on the whole ${host.reviewName} yet.</p>`}<div id="glist">${general.map((d) => threadHtml(d, v.changesUrl, v.readOnly, base)).join("")}</div>
 ${v.readOnly ? `<p class="hint">This diffmap is view-only. To comment, open the ${host.reviewName} in ${host.name}.</p>` : `<div class="composer" id="newc"><textarea placeholder="Write a comment… (Markdown, Ctrl+Enter to send)" aria-label="Comment" dir="auto"></textarea><div class="row2"><span class="err"></span><button class="btn" type="button">Comment</button></div></div>`}
 </section>
-${onCode.length ? `<section><h2>On the code <em>${onCode.length}</em></h2><p class="hint">Comments on lines and files. Open the changes to see them next to the code.</p>${onCode.map((d) => threadHtml(d, v.changesUrl, v.readOnly)).join("")}</section>` : ""}
+${onCode.length ? `<section><h2>On the code <em>${onCode.length}</em></h2><p class="hint">Comments on lines and files. Open the changes to see them next to the code.</p>${onCode.map((d) => threadHtml(d, v.changesUrl, v.readOnly, base)).join("")}</section>` : ""}
 ${footer(v.user, v.admin ?? false, ` · <a href="${esc(v.project.webUrl)}">Open project in ${host.name}</a>`)}
 <script>${BADGE_SCRIPT}</script>
 ${script}`,
@@ -648,10 +653,11 @@ ${script}`,
 }
 
 /** Comment, reply and approve on the overview page; talks to diffmap's API, like the map does. */
-function overviewScript(apiBase: string): string {
+function overviewScript(apiBase: string, projectWeb: string): string {
   return `
 (function () {
   var base = ${JSON.stringify(apiBase).replace(/</g, "\\u003c")};
+  var projectWeb = ${JSON.stringify(projectWeb).replace(/</g, "\\u003c")};
   function h(tag, cls, text) { var e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; }
   function post(path, body) {
     return fetch(base + path, { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body || {}) })
@@ -669,7 +675,7 @@ function overviewScript(apiBase: string): string {
     hd.appendChild(h('b', '', n.author.name));
     hd.appendChild(document.createTextNode(' @' + n.author.username + ' · just now'));
     d.appendChild(hd);
-    var b = h('div', 'nb', n.body); b.dir = 'auto'; d.appendChild(b);
+    var b = h('div', 'nb md'); b.innerHTML = diffmapMarkdown(n.body, { base: projectWeb }); b.dir = 'auto'; d.appendChild(b);
     return d;
   }
   /** Wire a comment box: send(body) -> Promise, done(result). */

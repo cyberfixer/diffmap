@@ -85,6 +85,8 @@ export const MR_CLIENT_SCRIPT = `
   }
 
   // ── threads ──
+  /** The project on the host, for its own "/uploads/..." links in comments. */
+  var projectWeb = String(M.webUrl || '').split('/-/merge_requests/')[0];
   function noteEl(n) {
     var d = h('div', 'note');
     var hd = h('div', 'nh');
@@ -92,7 +94,9 @@ export const MR_CLIENT_SCRIPT = `
     hd.appendChild(h('b', '', n.author.name));
     hd.appendChild(document.createTextNode(' @' + n.author.username + ' · ' + when(n.createdAt)));
     d.appendChild(hd);
-    var body = h('div', 'nb', n.body);
+    var body = h('div', 'nb md');
+    // Markdown, as GitLab shows it; the renderer escapes the text first, so this is safe as HTML.
+    body.innerHTML = diffmapMarkdown(n.body, { base: projectWeb });
     body.dir = 'auto'; // Arabic and Hebrew comments read right to left
     d.appendChild(body);
     return d;

@@ -10,6 +10,7 @@ import { STYLE } from "./html-style.js";
 import { CLIENT_SCRIPT } from "./html-client.js";
 import { STYLE_BUTTON, THEME_BOOT, THEME_BUTTON } from "./theme.js";
 import { MR_CLIENT_SCRIPT } from "./html-client-mr.js";
+import { MARKDOWN_SOURCE, MARKDOWN_STYLE } from "./markdown.js";
 import { BADGE_SCRIPT, BADGE_STYLE, avatarHtml, labelPill, pipelineBadge } from "./badges.js";
 import type {
   Approvals,
@@ -634,7 +635,7 @@ export function renderHtml(
 <script>${THEME_BOOT}</script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;600&amp;family=IBM+Plex+Sans:wght@400;500;600&amp;display=swap">
-<style>${STYLE}${mrPage ? BADGE_STYLE : ""}</style>
+<style>${STYLE}${mrPage ? BADGE_STYLE + MARKDOWN_STYLE : ""}</style>
 </head>
 <body class="${mrPage ? "mr" : ""}${mrPage && !mrPage.readOnly ? " mr-write" : ""}">
 <header class="top">
@@ -697,7 +698,7 @@ ${mrPage ? `<aside class="mrside" id="mrside" hidden aria-label="Merge request d
 ${outBlocks}
 </div>
 <script>var DIFFMAP = ${scriptJson(data)};</script>
-<script>${CLIENT_SCRIPT}</script>${mrPage ? `\n<script>${BADGE_SCRIPT}</script>\n<script>${MR_CLIENT_SCRIPT}</script>` : ""}
+<script>${CLIENT_SCRIPT}</script>${mrPage ? `\n<script>${BADGE_SCRIPT}</script>\n<script>${MARKDOWN_SOURCE}</script>\n<script>${MR_CLIENT_SCRIPT}</script>` : ""}
 </body>
 </html>
 `;
