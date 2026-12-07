@@ -247,6 +247,12 @@ In full mode you can also:
 
 In view-only mode the Overview shows the same, without Edit or the comment box.
 
+The first time someone opens a review, a short tour points out what diffmap adds to
+GitLab's page: Overview and Changes, the functions under each file, names you can
+click, the Usages panel, how sure the calls are, viewed files and the keys. It can be
+skipped at any step and comes back with **?** in the top bar. It is remembered per
+browser.
+
 People show with their GitLab profile pictures (in the lists, the Overview,
 comments and the top bar). diffmap fetches each picture from your GitLab (or from
 Gravatar, if GitLab uses it) and passes it on, so pages only load from diffmap
