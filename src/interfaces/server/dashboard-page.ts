@@ -1,3 +1,4 @@
+import type { StoredReport } from "../../application/link-report.js";
 import type { ReviewActivity } from "../../application/use-cases/review-merge-request.js";
 import type { RepoCacheUsage } from "../../infrastructure/git/git-repo-cache.js";
 import { shell } from "./pages.js";
@@ -20,6 +21,8 @@ export interface DashboardData {
   counters: { mapsOpened: number; signIns: number };
   /** The newest lines of the service log, oldest first. */
   log: { at: number; text: string }[];
+  /** Reviewers' reports of wrong or missing usages (shapes only), and all of them as text to copy. */
+  reports?: { cases: (StoredReport & { summary: string })[]; text: string };
 }
 
 /**
@@ -57,6 +60,16 @@ export function dashboardPage(data: DashboardData, refPrefix = "!"): string {
   .bar i { display:block; height:6px; background:var(--confirm); }
   pre { margin:0; padding:12px 16px; max-height:260px; overflow:auto; border:1px solid var(--line); border-radius:4px; background:var(--side); color:var(--fg);
         font:13px/20px 'JetBrains Mono', ui-monospace, monospace; white-space:pre-wrap; overflow-wrap:anywhere; }
+  .rhead { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; margin:28px 0 6px; }
+  .rhead h2 { margin:0; }
+  .rhead h2 span { color:var(--muted); font-weight:400; }
+  .ract { display:inline-flex; align-items:center; gap:14px; }
+  .cbtn { min-height:32px; padding:0 14px; border:1px solid var(--confirm-edge); border-radius:4px; background:var(--confirm); color:#fff; font:600 14px 'Inter', system-ui, sans-serif; cursor:pointer; }
+  .cbtn:hover { background:var(--confirm-edge); }
+  .lnk { border:0; background:none; padding:0; color:var(--accent); font:14px 'Inter', system-ui, sans-serif; cursor:pointer; }
+  .lnk:hover { text-decoration:underline; }
+  .rnote { margin:0 0 10px; font-size:13px; color:var(--muted); }
+  td.case { white-space:pre-line; min-width:360px; font-size:13px; line-height:19px; }
   .foot { display:flex; flex-wrap:wrap; justify-content:space-between; gap:8px 16px; margin-top:28px; padding-top:14px; border-top:1px solid var(--line); font-size:13px; color:var(--muted); }
 </style>
 <div class="top"><h1>Dashboard</h1><span id="fresh" aria-live="polite"></span></div>
@@ -64,6 +77,11 @@ export function dashboardPage(data: DashboardData, refPrefix = "!"): string {
 <h2>Now</h2><div id="now"></div>
 <h2>Latest analyses</h2><div id="recent"></div>
 <h2>Code on disk</h2><div id="disk"></div>
+<section id="rsec" hidden>
+<div class="rhead"><h2>Linking reports <span id="rcount"></span></h2><span class="ract"><button type="button" class="cbtn" id="rcopy">Copy for Claude</button><button type="button" class="lnk" id="rclear">Clear</button></span></div>
+<p class="rnote">Reviewers flag usages that are wrong or missing. Only the shape of each case is kept (languages, kind, parameters, how the call is written and imported), no code, names or paths. Copy them to have the cases fixed.</p>
+<div id="reports"></div>
+</section>
 <h2>Log</h2><pre id="log" tabindex="0" aria-label="Service log"></pre>
 <div class="foot"><span id="about"></span><a href="/">Start page</a></div>
 <script>
@@ -167,6 +185,19 @@ export function dashboardPage(data: DashboardData, refPrefix = "!"): string {
       return [p.name, size(p.bytes), ago(p.lastUsed, d.now)];
     }) : [], d.storage ? 'No project has been downloaded yet.' : 'This service does not report its disk use.');
 
+    data = d;
+    if (d.reports) {
+      $('rsec').hidden = false;
+      var rc = d.reports.cases, total = rc.reduce(function (a, c) { return a + c.count; }, 0);
+      $('rcount').textContent = total ? '· ' + total + (total === 1 ? ' report, ' : ' reports, ') + rc.length + (rc.length === 1 ? ' case' : ' cases') : '';
+      $('rcopy').disabled = !rc.length; $('rclear').hidden = !rc.length;
+      table($('reports'), [['Last', 'num'], ['Times', 'num'], ['Case']], rc.map(function (c) {
+        return [ago(c.last, d.now), String(c.count), c.summary];
+      }), 'No reports yet. Reviewers can flag a usage as wrong, or report a missing one, in the Usages panel of a review.');
+      var cs = $('reports').querySelectorAll('td:last-child');
+      for (var j = 0; j < cs.length; j++) cs[j].className = 'case';
+    }
+
     var log = $('log'), atEnd = log.scrollTop + log.clientHeight >= log.scrollHeight - 8;
     log.textContent = d.log.length ? d.log.map(function (l) { return clock(l.at) + '  ' + l.text; }).join('\\n') : 'Nothing logged yet.';
     if (atEnd) log.scrollTop = log.scrollHeight;
@@ -175,6 +206,27 @@ export function dashboardPage(data: DashboardData, refPrefix = "!"): string {
       ' · ' + r.cached + ' of ' + r.maxCached + ' analyses kept in memory · Node ' + d.node;
     $('fresh').textContent = 'Updated ' + clock(Date.now());
   }
+
+  // Copy every report as one text, ready to paste; clear them once they are dealt with.
+  $('rcopy').addEventListener('click', function () {
+    var text = data.reports ? data.reports.text : '', b = this;
+    function done() { b.textContent = 'Copied'; setTimeout(function () { b.textContent = 'Copy for Claude'; }, 1600); }
+    if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(done, fallback); else fallback();
+    function fallback() {
+      var t = document.createElement('textarea'); t.value = text; t.style.position = 'fixed'; t.style.opacity = '0';
+      document.body.appendChild(t); t.select();
+      try { document.execCommand('copy'); done(); } catch (e) { /* the text stays selectable in the table */ }
+      t.remove();
+    }
+  });
+  $('rclear').addEventListener('click', function () {
+    if (!window.confirm('Clear all linking reports? Copy them first if they are not dealt with.')) return;
+    fetch('/api/reports/clear', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: '{}' })
+      .then(function (res) { return res.json(); })
+      .then(function () { return fetch('/api/dashboard', { credentials: 'same-origin' }); })
+      .then(function (res) { return res.json(); })
+      .then(render, function () { /* the next refresh shows it */ });
+  });
 
   function poll() {
     fetch('/api/dashboard', { credentials: 'same-origin' }).then(function (res) {

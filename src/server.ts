@@ -4,12 +4,23 @@ import { GitLabOAuth } from "./infrastructure/gitlab/gitlab-oauth.js";
 import { GitRepoCache } from "./infrastructure/git/git-repo-cache.js";
 import { loadLanguageSupport } from "./infrastructure/language-support.js";
 import { FileViewedStore } from "./infrastructure/storage/file-viewed-store.js";
+import { FileReportStore } from "./infrastructure/storage/report-store.js";
 import { LogFile } from "./infrastructure/storage/log-file.js";
 import { WorkerAnalyzer } from "./infrastructure/worker/worker-analyzer.js";
 import { configFromEnv } from "./interfaces/server/config.js";
 import { formatBytes } from "./application/ports/merge-request.port.js";
 import { createApp } from "./interfaces/server/server.js";
 import { SessionStore } from "./interfaces/server/sessions.js";
+import { readFileSync } from "node:fs";
+
+/** diffmap's version, from its package.json (one folder up from dist/). */
+const VERSION = (() => {
+  try {
+    return String(JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version ?? "");
+  } catch {
+    return "";
+  }
+})();
 
 /** Entry point of the diffmap web service for one GitLab (GITLAB_URL). */
 let config;
@@ -52,6 +63,8 @@ const app = createApp({
   viewed: new FileViewedStore(`${config.dataDir}/viewed.json`),
   // The log is kept on the data volume, so the dashboard still has it after a restart.
   logStore: logFile,
+  reports: new FileReportStore(`${config.dataDir}/link-reports.json`),
+  version: VERSION,
   highlighters: (await loadLanguageSupport()).highlighters,
 });
 

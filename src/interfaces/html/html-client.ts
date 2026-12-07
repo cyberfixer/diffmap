@@ -478,6 +478,13 @@ export const CLIENT_SCRIPT = `
     if (n && nOut) facts.push(nOut + ' outside the diff');
     if (nImpl) facts.push(plural(nImpl, 'implementation', 'implementations'));
     if (facts.length) what.appendChild(h('span', 'wf' + (sy.status === 'removed' && n ? ' bad' : ''), '· ' + facts.join(' · ')));
+    // Reviewers can say a usage is missing (then click its line in the code): see the merge request script.
+    if (D.report) {
+      var miss = btn('rmiss', 'Missing a usage?');
+      miss.title = 'Report a line that uses ' + sy.name + ' but is not listed here (no code is sent)';
+      miss.addEventListener('click', function () { report('missing', sel, -1); });
+      what.appendChild(miss);
+    }
 
     // The usages grouped by file: one short line each. (The definition is in the code above.)
     if (!n) ulist.appendChild(h('div', 'none', /^(interface|type|enum)$/.test(sy.kind) ? 'Nothing uses this type.' : 'Nothing calls this symbol.'));
@@ -491,7 +498,18 @@ export const CLIENT_SCRIPT = `
       if (r.impl) b.appendChild(h('span', 'tag', 'implements'));
       if (r.type) b.appendChild(h('span', 'tag', 'type'));
       b.addEventListener('click', function () { refAt = i; renderDock(); });
-      ulist.appendChild(b);
+      if (!D.report) { ulist.appendChild(b); return; }
+      // A flag to say this is not a real usage of it (only the case's shape is sent, no code).
+      var row = h('div', 'refrow'), flag = btn('rflag' + (reported['w' + sel + ':' + i] ? ' done' : ''));
+      flag.title = reported['w' + sel + ':' + i] ? 'Reported, thank you' : 'Report: this is not a real usage of ' + sy.name;
+      flag.setAttribute('aria-label', flag.title);
+      flag.innerHTML = reported['w' + sel + ':' + i]
+        ? '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"></path></svg>'
+        : '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 21V4M5 4h11l-2 4 2 4H5"></path></svg>';
+      flag.disabled = !!reported['w' + sel + ':' + i];
+      flag.addEventListener('click', function () { report('wrong', sel, i); });
+      row.appendChild(b); row.appendChild(flag);
+      ulist.appendChild(row);
     });
     var on = ulist.querySelector('.ref.on');
     if (on && on.scrollIntoView) on.scrollIntoView({ block: 'nearest' });
@@ -774,7 +792,15 @@ export const CLIENT_SCRIPT = `
   });
 
   // Hooks for the merge-request script.
-  window.diffmap = { reveal: reveal, showTab: showTab, setShut: setShut, lp: lp };
+  // ── reports of wrong or missing usages: the merge request script listens and sends them ──
+  var reported = {};
+  function report(kind, k, i) {
+    document.dispatchEvent(new CustomEvent('diffmap:report', { detail: { kind: kind, sym: k, ref: i } }));
+  }
+  /** After a report is sent: its flag shows a check. */
+  function markReported(k, i) { reported['w' + k + ':' + i] = true; renderDock(); }
+
+  window.diffmap = { reveal: reveal, showTab: showTab, setShut: setShut, lp: lp, defRow: function (k) { return defRow[k]; }, markReported: markReported };
 
   // Files already viewed start collapsed.
   files.forEach(function (sec) { if (isViewed(sec)) setShut(sec, true); });

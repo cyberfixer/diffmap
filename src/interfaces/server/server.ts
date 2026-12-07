@@ -1,6 +1,7 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { brotliCompress, constants as zlibConstants, gzip } from "node:zlib";
 import { fontFile, fontsCss } from "./fonts.js";
+import { describeReport, readReport, reportsText, type LinkReport, type StoredReport } from "../../application/link-report.js";
 import {
   HostError,
   RepoTooBigError,
@@ -55,6 +56,10 @@ export interface AppDeps {
   fetchImpl?: typeof fetch;
   /** Where log lines are kept so they outlive a restart (the dashboard shows them). */
   logStore?: { recent(n: number): { at: number; text: string }[]; append(entry: { at: number; text: string }): void };
+  /** Reviewers' reports of wrong or missing usages (shapes only, no code); none: reporting is off. */
+  reports?: { add(r: LinkReport): StoredReport; list(): StoredReport[]; clear(): void };
+  /** diffmap's version, named in the reports' text. */
+  version?: string;
 }
 
 const COOKIE = "diffmap_session";
@@ -253,6 +258,10 @@ export function createApp(deps: AppDeps): Server {
   const counters = { mapsOpened: 0, signIns: 0 };
   /** The dashboard names projects and review titles, so it is for the people in ADMIN_USERS only. */
   const isAdmin = (s: Session) => config.adminUsers.includes(s.user.username.toLowerCase());
+  const reportsData = () => {
+    const cases = deps.reports!.list();
+    return { cases: cases.map((c) => ({ ...c, summary: describeReport(c) })), text: reportsText(cases, deps.version ?? "") };
+  };
   const dashboardData = async (): Promise<DashboardData> => {
     const memory = process.memoryUsage();
     return {
@@ -269,6 +278,7 @@ export function createApp(deps: AppDeps): Server {
       storage: (await deps.storage?.().catch(() => null)) ?? null,
       counters: { ...counters },
       log: recentLog.slice(-100),
+      ...(deps.reports ? { reports: reportsData() } : {}),
     };
   };
   /**
@@ -607,6 +617,24 @@ export function createApp(deps: AppDeps): Server {
       }
       const data = await dashboardData();
       return isApi ? json(res, 200, data) : send(res, 200, dashboardPage(data, host.refPrefix));
+    }
+    // A reviewer's report of a wrong or missing usage: only its shape is kept (see link-report).
+    if (method === "POST" && path === "/api/reports") {
+      if (!session) return json(res, 401, { error: "Not signed in." });
+      if (!deps.reports) return json(res, 501, { error: "Reporting is not available on this diffmap." });
+      const report = readReport(await readJson(req));
+      if (!report) throw new HttpError(400, "Not a report.");
+      const stored = deps.reports.add(report);
+      log(`report: ${report.kind} usage, ${report.target.ext}${stored.count > 1 ? ` (×${stored.count})` : ""}`);
+      return json(res, 200, { ok: true, count: stored.count });
+    }
+    if (method === "POST" && path === "/api/reports/clear") {
+      if (!session) return json(res, 401, { error: "Not signed in." });
+      if (!isAdmin(session)) return json(res, 403, { error: "Only the people in ADMIN_USERS can clear the reports." });
+      await readJson(req);
+      deps.reports?.clear();
+      log(`reports cleared by @${session.user.username}`);
+      return json(res, 200, { ok: true });
     }
     if (method === "GET" && path === "/go") {
       // Older links to the start page's form: the start page now takes links and searches alike.

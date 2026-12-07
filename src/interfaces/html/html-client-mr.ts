@@ -320,6 +320,215 @@ export const MR_CLIENT_SCRIPT = `
     });
   });
 
+  // ── reports of wrong or missing usages ──
+  // A reviewer flags a usage as wrong, or says one is missing and clicks its line. The page
+  // works out the case's shape (languages, kind, parameters, how the call is written, how the
+  // file imports it) and sends only that: no code, no names, no paths. The server keeps only
+  // those fields (see link-report.ts); the admins copy the reports from the dashboard.
+  var D = window.DIFFMAP;
+  function extOf(p) { var m = /(\\.[A-Za-z0-9+]+)$/.exec(p || ''); return m ? m[1].toLowerCase() : '.txt'; }
+  function dirOf(p) { var i = p.lastIndexOf('/'); return i < 0 ? '' : p.slice(0, i); }
+  function placeOf(a, b) { return a === b ? 'same-file' : dirOf(a) === dirOf(b) ? 'same-folder' : 'other-folder'; }
+  function escRe(t) { return t.replace(/[.*+?^$|()[\\]{}\\\\]/g, '\\\\$&'); }
+  function rowText(r) { var c = r && r.lastElementChild; return c ? c.textContent : (r ? r.textContent : ''); }
+  function callsMode() {
+    var c = document.querySelector('.dbar .calls'), t = c ? c.textContent : '';
+    if (/exact in/.test(t)) return 'mixed';
+    if (/exact/.test(t) && !/by name/.test(t)) return M.indexState === 'found' ? 'index' : 'exact';
+    return /name/.test(t) ? 'name' : 'unknown';
+  }
+  function kindOf(sy) {
+    var k = sy.kind || '', last = sy.name.split('.').pop();
+    if (last === 'constructor' || last === 'init' || /constructor/.test(k)) return 'constructor';
+    var map = [[/method/, 'method'], [/arrow/, 'arrow'], [/function/, 'function'], [/class/, 'class'], [/interface/, 'interface'],
+      [/^type/, 'type'], [/enum/, 'enum'], [/struct/, 'struct'], [/protocol/, 'protocol'], [/extension/, 'extension'],
+      [/property|field|getter|setter|var/, 'property'], [/module|namespace/, 'module'], [/variable|const/, 'variable']];
+    for (var i = 0; i < map.length; i++) if (map[i][0].test(k)) return map[i][1];
+    return 'other';
+  }
+  /** The name a use writes: the last part ("save" of "Repo.save"), the class for a constructor. */
+  function writtenName(sy) {
+    var parts = sy.name.split('.');
+    return kindOf(sy) === 'constructor' && parts.length > 1 ? parts[parts.length - 2] : parts[parts.length - 1];
+  }
+  /** Where the word "name" is in "text" (not inside a longer word), or -1. */
+  function wordAt(text, name) {
+    var m = new RegExp('(^|[^A-Za-z0-9_$])' + escRe(name) + '(?![A-Za-z0-9_$])').exec(text);
+    return m ? m.index + m[1].length : -1;
+  }
+  /** The text between the bracket at "open" and its match, or null when it does not close here. */
+  function inside(text, open) {
+    var depth = 0, q = '';
+    for (var i = open; i < text.length; i++) {
+      var ch = text[i];
+      if (q) { if (ch === q && text[i - 1] !== '\\\\') q = ''; continue; }
+      if (ch === '"' || ch === "'" || ch === '\\x60') { q = ch; continue; }
+      if ('([{'.indexOf(ch) >= 0) depth++;
+      else if (')]}'.indexOf(ch) >= 0 && --depth === 0) return text.slice(open + 1, i);
+    }
+    return null;
+  }
+  /** Top-level parts of a list: "a, b = f(1, 2), c" -> 3. */
+  function parts(list) {
+    var out = [], depth = 0, q = '', cur = '';
+    for (var i = 0; i < list.length; i++) {
+      var ch = list[i];
+      if (q) { if (ch === q && list[i - 1] !== '\\\\') q = ''; cur += ch; continue; }
+      if (ch === '"' || ch === "'" || ch === '\\x60') q = ch;
+      if ('([{<'.indexOf(ch) >= 0) depth++;
+      if (')]}>'.indexOf(ch) >= 0 && list[i - 1] !== '=') depth--;
+      if (ch === ',' && depth === 0) { out.push(cur); cur = ''; } else cur += ch;
+    }
+    out.push(cur);
+    return out.map(function (x) { return x.trim(); }).filter(function (x) { return x; });
+  }
+  /** The definition's parameters, read from its rows: how many, how many optional, a rest one. */
+  function paramsOf(k) {
+    var sy = D.syms[k], row = G.defRow ? G.defRow(k) : null, text = '';
+    for (var n = 0; row && n < 10; row = row.nextElementSibling) {
+      if (!row.classList.contains('dl')) continue;
+      text += rowText(row) + '\\n'; n++;
+    }
+    var name = sy.name.split('.').pop(), at = wordAt(text, name);
+    var open = text.indexOf('(', at < 0 ? 0 : at);
+    if (open < 0 || /^(class|interface|type|enum|struct|protocol|extension|module)$/.test(kindOf(sy))) return { text: text, params: null };
+    var list = inside(text, open);
+    if (list === null) return { text: text, params: null };
+    var ps = parts(list).filter(function (x, i) { return !(i === 0 && /^(self|cls|this\\s*:.*|&?(mut )?self)$/.test(x)); });
+    return {
+      text: text,
+      params: {
+        total: ps.length,
+        optional: ps.filter(function (x) { return /^[^:=(]*\\?\\s*(:|$)/.test(x) || /[^=!<>]=[^=>]/.test(x) || /^\\w+\\s*=/.test(x); }).length,
+        rest: ps.some(function (x) { return /^(\\.\\.\\.|\\*)|\\.\\.\\.\\s*$|\\bparams\\b|\\bvararg\\b/.test(x); })
+      }
+    };
+  }
+  /** How the use is written on its line: the form, the call's shape, its arguments. */
+  function siteOf(text, sy, ext) {
+    var name = writtenName(sy), at = wordAt(text, name);
+    if (at < 0) return { form: 'not-on-line', shape: 'unknown', args: null };
+    var before = text.slice(0, at), after = text.slice(at + name.length), form;
+    if (ext === '.html') form = 'template';
+    else if (/\\bnew\\s+$/.test(before)) form = 'new';
+    else if (/\\bsuper\\s*\\.\\s*$/.test(before)) form = 'super';
+    else if (/\\b(this|self)\\s*\\.\\s*$/.test(before)) form = 'this';
+    else if (/\\b(this|self)\\s*\\.\\s*[A-Za-z_$][\\w$]*\\s*\\.\\s*$/.test(before)) form = 'this-field';
+    else if (/\\?\\.\\s*$/.test(before)) form = 'optional-chain';
+    else if (/\\)\\s*\\.\\s*$/.test(before)) form = 'chained';
+    else if (/\\b[A-Z][\\w$]*\\s*(\\.|::)\\s*$/.test(before)) form = 'static';
+    else if (/(\\.|->|::)\\s*$/.test(before)) form = 'member';
+    else form = 'bare';
+    var shape = 'not-called', args = null, open = -1;
+    var oc = /^\\s*\\?\\.\\s*\\(/.exec(after), gc = /^\\s*<[^()]*>\\s*\\(/.exec(after), pc = /^\\s*\\(/.exec(after);
+    if (oc) { shape = 'optional-call'; open = at + name.length + oc[0].length - 1; }
+    else if (gc) { shape = 'generic-call'; open = at + name.length + gc[0].length - 1; }
+    else if (pc) { shape = 'call'; open = at + name.length + pc[0].length - 1; }
+    if (open >= 0) {
+      var inner = inside(text, open);
+      if (inner === null) shape = 'multi-line';
+      else args = parts(inner).length;
+    } else if (form === 'bare' && /[=(,:{\\[]\\s*$/.test(before)) form = 'value';
+    return { form: form, shape: shape, args: args };
+  }
+  /** How the file with the use gets the name: its import lines, read from its rows on this page. */
+  function importOf(siteFile, sy, form) {
+    if (siteFile === sy.file) return 'same-file';
+    if (form === 'this' || form === 'super') return 'n/a';
+    var sec = null;
+    qa('.fsec').forEach(function (x) { if (x.getAttribute('data-path') === siteFile) sec = x; });
+    if (!sec) return 'unknown';
+    var name = writtenName(sy), top = sy.name.split('.')[0], base = sy.file.split('/').pop().replace(/\\.[^.]+$/, '');
+    var lines = qa('.dl', sec).map(rowText).filter(function (t) { return /^\\s*(import\\b|from\\b|export\\b.*\\bfrom\\b|const\\b.*\\brequire\\(|using\\b|#import|#include|use\\b)/.test(t); });
+    for (var i = 0; i < lines.length; i++) {
+      var t = lines[i];
+      if (/\\bimport\\s+\\*\\s+as\\s+\\w+/.test(t)) {
+        var ns = /\\*\\s+as\\s+(\\w+)/.exec(t)[1];
+        if (form === 'member' || form === 'static') return 'namespace';
+        if (ns === name) return 'namespace';
+      }
+      if (wordAt(t, name) < 0 && wordAt(t, top) < 0) continue;
+      if (/\\brequire\\(/.test(t)) return 'require';
+      if (/^\\s*from\\s+\\S+\\s+import\\b/.test(t)) return 'from-import';
+      var spec = /from\\s+['"]([^'"]+)['"]/.exec(t);
+      if (/^\\s*import\\s+[A-Za-z_$][\\w$]*\\s*(,|from)/.test(t) && !/\\{/.test(t.split('from')[0].replace(/^\\s*import\\s+[A-Za-z_$][\\w$]*\\s*,?/, ''))) {
+        if (wordAt(t.split('from')[0].replace(/\\{[^}]*\\}/, ''), name) >= 0 || wordAt(t.split('from')[0].replace(/\\{[^}]*\\}/, ''), top) >= 0) return 'default';
+      }
+      if (!spec) return 'unknown';
+      var sp = spec[1];
+      if (/^\\./.test(sp)) return sp.split('/').pop().replace(/\\.[^.]+$/, '') === base ? 'named-relative-direct' : 'named-relative-other';
+      if (/^(@\\/|~\\/|@app\\/|@src\\/|src\\/|app\\/)/.test(sp) || /^@[\\w-]+\\/(?!.*node_modules)/.test(sp) && sp.split('/').length > 2) return 'named-alias';
+      return 'named-package';
+    }
+    return 'not-imported';
+  }
+  function buildReport(kind, k, siteFile, siteText, inDiff, tag) {
+    var sy = D.syms[k], sig = paramsOf(k), first = sig.text.split('\\n')[0] || '';
+    var site = siteOf(siteText, sy, extOf(siteFile));
+    return {
+      kind: kind,
+      calls: callsMode(),
+      target: {
+        ext: extOf(sy.file), kind: kindOf(sy), status: sy.status, inType: sy.name.indexOf('.') >= 0,
+        exported: /\\b(export|public|pub|open)\\b/.test(first), isStatic: /\\bstatic\\b|\\bclass func\\b/.test(first),
+        isAsync: /\\basync\\b|\\bsuspend\\b/.test(first), params: sig.params, usages: sy.refs.length
+      },
+      site: {
+        ext: extOf(siteFile), place: placeOf(sy.file, siteFile), form: site.form, shape: site.shape, args: site.args,
+        imported: importOf(siteFile, sy, site.form), inDiff: inDiff, tag: tag
+      }
+    };
+  }
+  function sendReport(rep, done) {
+    fetch('/api/reports', {
+      method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(rep)
+    }).then(function (r) {
+      if (!r.ok) throw new Error();
+      done();
+      toast('Reported, thank you. Only the shape of the case was sent, no code.');
+    }).catch(function () { toast('Could not send the report. Try again in a moment.'); });
+  }
+
+  // Missing: the reviewer clicks the line in the code that uses it.
+  var picking = null, pickBar = null;
+  function stopPick() {
+    picking = null;
+    document.body.classList.remove('picking');
+    if (pickBar) { pickBar.remove(); pickBar = null; }
+  }
+  function startPick(k) {
+    stopPick();
+    picking = k;
+    document.body.classList.add('picking');
+    pickBar = h('div', 'pickbar');
+    pickBar.setAttribute('role', 'status');
+    pickBar.appendChild(h('span', '', 'Click the line that uses ' + D.syms[k].name + ' but is not listed.'));
+    var x = h('button', 'link', 'Cancel'); x.type = 'button'; x.addEventListener('click', stopPick);
+    pickBar.appendChild(x);
+    var main = document.querySelector('.main');
+    (main || document.body).insertBefore(pickBar, byId('ed'));
+  }
+  document.addEventListener('click', function (e) {
+    if (picking === null) return;
+    var row = e.target.closest && e.target.closest('#ed .dl');
+    if (!row) return;
+    e.preventDefault(); e.stopPropagation();
+    var sec = row.closest('.fsec'), file = sec ? sec.getAttribute('data-path') : D.syms[picking].file;
+    var k = picking;
+    stopPick();
+    sendReport(buildReport('missing', k, file, rowText(row), true, null), function () {});
+  }, true);
+  document.addEventListener('keydown', function (e) { if (picking !== null && e.key === 'Escape') { e.stopPropagation(); stopPick(); } }, true);
+
+  document.addEventListener('diffmap:report', function (e) {
+    var d = e.detail;
+    if (d.kind === 'missing') { startPick(d.sym); return; }
+    var r = D.syms[d.sym].refs[d.ref];
+    if (!r) return;
+    var tag = r.bad ? 'removed' : r.impl ? 'implements' : r.type ? 'type' : 'call';
+    sendReport(buildReport('wrong', d.sym, r.file, r.text, !r.out, tag), function () { G.markReported(d.sym, d.ref); });
+  });
+
   // ── the Overview tab: description, activity, a comment box, the changes in short ──
   var tov = byId('tabov'), tch = byId('tabch');
   /** Show the Overview ("ov") or the code ("ch"). */

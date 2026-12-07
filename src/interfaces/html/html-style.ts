@@ -84,6 +84,23 @@ export const STYLE = `
   .who { display:flex; align-items:center; gap:8px; margin:0; padding-left:12px; border-left:1px solid var(--line); font-size:14px; color:var(--fg); }
   .link { border:0; background:none; padding:0; color:var(--accent); cursor:pointer; font-size:14px; }
   .link:hover { text-decoration:underline; }
+  /* ── reporting a wrong or missing usage ── */
+  .refrow { display:flex; align-items:center; gap:2px; }
+  .refrow .ref { flex:1; min-width:0; }
+  .rflag { flex:none; width:28px; height:24px; padding:0; border:0; border-radius:4px; background:transparent; color:var(--muted);
+           display:inline-flex; align-items:center; justify-content:center; cursor:pointer; opacity:0; }
+  .refrow:hover .rflag, .rflag:focus-visible, .rflag.done, .refrow .ref.on + .rflag { opacity:1; }
+  @media (hover:none) { .rflag { opacity:1; } }
+  .rflag:hover { background:var(--hover); color:var(--del-fg); }
+  .rflag.done { color:var(--add-fg); cursor:default; }
+  .rflag svg { width:14px; height:14px; fill:none; stroke:currentColor; stroke-width:2; stroke-linecap:round; stroke-linejoin:round; }
+  .rmiss { margin-left:8px; border:0; background:none; padding:0; color:var(--accent); font:13px var(--sans); cursor:pointer; white-space:nowrap; }
+  .rmiss:hover { text-decoration:underline; }
+  .pickbar { flex:none; display:flex; align-items:center; gap:12px; padding:8px 16px; background:var(--accent-bg); color:var(--fg);
+             border-bottom:1px solid var(--line); font-size:14px; }
+  body.picking #ed .dl { cursor:crosshair; }
+  body.picking #ed .dl:hover { outline:2px solid var(--confirm); outline-offset:-2px; }
+
   /* ── merge request: Overview and Changes tabs ── */
   .mrtabs { display:flex; gap:4px; padding:0 24px; border-top:1px solid var(--line); }
   .mtab { display:inline-flex; align-items:center; min-height:44px; padding:0 12px; border:0; background:transparent; color:var(--muted); font:14px var(--sans); cursor:pointer; }
