@@ -236,13 +236,16 @@ In full mode you can also:
 - **React, edit, delete:** each comment has GitLab's actions at its right: the
   smiley adds a reaction (click a reaction under a comment to add yours or take
   it back), the pencil edits your own comment, and **⋮** has **Copy link** and
-  **Delete comment**. **Resolve thread** sits beside the reply box. The same
-  thread in the Overview and in the code changes together.
+  **Delete comment**. The ✓ on a thread's first comment resolves it (green once
+  resolved; click again to reopen), like GitLab; **Resolve thread** beside the
+  reply box does the same. The same thread in the Overview and in the code changes together.
 - **Request changes:** next to **Approve**. Say what must change; it's posted
   as a review that marks you as requesting changes, which blocks merging until
   you approve (you're added as a reviewer if you aren't one). Needs a GitLab with
   the Draft Notes API's `reviewer_state`; an older one only posts the comment,
   and diffmap says so. The **Reviewers** panel shows who approved or asked for changes.
+- **Re-request review:** the ↻ next to a reviewer who has already reviewed asks
+  them to review again (GitLab's GraphQL `mergeRequestReviewerRereview`).
 - **Merge:** the Overview's merge box says whether GitLab will merge it now and,
   if not, what blocks it (approvals, pipeline, unresolved threads, draft, rebase…).
   With the right to merge you get **Merge** (or **Set to auto-merge** while the
@@ -253,17 +256,23 @@ In full mode you can also:
   code against the target branch as it is now) and a link to resolve them in GitLab.
 - **Stacked merge requests:** when merge requests target each other's branches,
   the Overview shows the whole stack (bottom to top, links to each) and the title
-  says "Stack 2/4"; the list of merge requests tags each one with the one it's on.
+  says "Stack 2/4". The list of merge requests shows each stack together as a tree:
+  the one at the bottom first, each one built on it indented under it with a line,
+  and an "On !N" tag saying which one it's on.
 - **Approve:** works like GitLab's button; **Revoke approval** takes it back. The
   top bar shows how many have approved, against how many the rules ask for
   ("1 of 2 approvals").
 - **Overview and Changes:** a merge request opens on its **Overview** tab, like
   GitLab: the description, the activity (who approved, every comment; a comment
   on code says where and goes there) and a box to comment on the whole merge
-  request. On the right: the changes in short with **Review changes**, then the
-  details: the pipeline, who approved, the assignees, reviewers, labels and
-  participants. **Edit** next to assignees, reviewers or labels opens a list to
-  search and tick; **Apply** saves it in GitLab. The **Changes** tab is the map.
+  request. Under the description, one box like GitLab's merge widget: the pipeline,
+  the approvals (how many more are needed, who approved), then merging. On the
+  right: the stack, the changes in short with **Review changes**, then GitLab's
+  sidebar: assignees and reviewers ("None - assign yourself"; each reviewer's
+  state with ↻ to ask again), labels, milestone, participants, a **Notifications**
+  switch, and the reference and source branch with copy buttons. **Edit** next to
+  assignees, reviewers, labels or the milestone opens a list to pick from; **Apply**
+  saves it in GitLab. The **Changes** tab is the map.
   A link to a line (`#…`) opens on Changes.
 
 In view-only mode the Overview shows the same, without Edit or the comment box.

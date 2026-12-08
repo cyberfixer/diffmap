@@ -29,7 +29,7 @@ function fakeFetch(routes: Record<string, (body: unknown) => [number, unknown] |
     const route = routes[`${method} ${path}`];
     const [status, data, extra] = route ? route(body && body.startsWith("{") ? JSON.parse(body) : body) : [404, { message: "404" }];
     if (data instanceof Uint8Array) return new Response(data, { status });
-    if (status === 204) return new Response(null, { status });
+    if (status === 204 || status === 304) return new Response(null, { status });
     return new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json", ...(extra ?? {}) } });
   }) as typeof fetch;
   return { impl, calls };
@@ -521,10 +521,39 @@ describe("GitLabClient lists", () => {
 
     const people = await c.updateMergeRequest(mr, { labels: ["bug", "docs"], assigneeIds: [], reviewerIds: [7] });
     expect(JSON.parse(f.calls.find((x) => x.method === "PUT")!.body!)).toEqual({ labels: "bug,docs", assignee_ids: [], reviewer_ids: [7] });
-    expect(people).toEqual({ labels: ["bug", "docs"], assignees: [], reviewers: [{ id: 7, name: "Omar", username: "omar", avatarUrl: null }] });
+    expect(people).toEqual({ labels: ["bug", "docs"], assignees: [], reviewers: [{ id: 7, name: "Omar", username: "omar", avatarUrl: null }], milestone: null });
     // Only what is asked to change is sent.
     await c.updateMergeRequest(mr, { reviewerIds: [7] });
     expect(JSON.parse(f.calls.filter((x) => x.method === "PUT")[1].body!)).toEqual({ reviewer_ids: [7] });
+    // A milestone is taken off with 0.
+    await c.updateMergeRequest(mr, { milestoneId: null });
+    expect(JSON.parse(f.calls.filter((x) => x.method === "PUT")[2].body!)).toEqual({ milestone_id: 0 });
+  });
+
+  it("reads milestones, turns notifications on and off, and asks a reviewer to review again", async () => {
+    let gql: { query: string; variables: unknown } | null = null;
+    const f = fakeFetch({
+      "GET /api/v4/projects/team%2Fapi/milestones?state=active&per_page=100&include_ancestors=true&include_parent_milestones=true": () => [200, [
+        { id: 3, title: "v2.0", due_date: "2027-01-31", web_url: "https://gitlab.test/team/api/-/milestones/3" },
+      ]],
+      [`POST ${MR_PATH}/subscribe`]: () => [200, { ...MR_JSON, subscribed: true }],
+      [`POST ${MR_PATH}/unsubscribe`]: () => [304, null], // already off
+      "POST /api/graphql": (b) => ((gql = b as typeof gql), [200, { data: { mergeRequestReviewerRereview: { errors: [] } } }]),
+      "GET /api/v4/user": () => [200, { id: 3, name: "Ali", username: "ali", avatar_url: null }],
+    });
+    const gl = new GitLabClient("https://gitlab.test", async () => "t", f.impl);
+    expect(await gl.listMilestones("team/api")).toEqual([{ id: 3, title: "v2.0", dueDate: "2027-01-31", webUrl: "https://gitlab.test/team/api/-/milestones/3" }]);
+    expect(await gl.setSubscribed("team/api", 42, true)).toBe(true);
+    expect(await gl.setSubscribed("team/api", 42, false)).toBe(false);
+    await gl.rereview("team/api", 42, 7);
+    expect(gql!.query).toContain("mergeRequestReviewerRereview");
+    expect(gql!.variables).toEqual({ projectPath: "team/api", iid: "42", userId: "gid://gitlab/User/7" });
+    expect(await gl.currentUserRef()).toEqual({ id: 3, name: "Ali", username: "ali", avatarUrl: null });
+  });
+
+  it("says when GitLab won't ask for a new review", async () => {
+    const f = fakeFetch({ "POST /api/graphql": () => [200, { data: { mergeRequestReviewerRereview: { errors: ["Not a reviewer"] } } }] });
+    await expect(new GitLabClient("https://gitlab.test", async () => "t", f.impl).rereview("team/api", 42, 7)).rejects.toMatchObject({ userMessage: "Not a reviewer" });
   });
 
   it("gives a merge request the size of its project's code", async () => {

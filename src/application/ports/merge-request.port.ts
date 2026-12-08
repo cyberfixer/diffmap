@@ -38,13 +38,24 @@ export interface MergeRequestEdit {
   labels?: string[];
   assigneeIds?: number[];
   reviewerIds?: number[];
+  /** null: no milestone. */
+  milestoneId?: number | null;
 }
 
-/** The sidebar of a merge request: who is on it, its labels, its pipeline. */
+/** A project milestone. */
+export interface Milestone {
+  id: number;
+  title: string;
+  dueDate: string | null;
+  webUrl: string;
+}
+
+/** The sidebar of a merge request: who is on it, its labels, its milestone. */
 export interface MergeRequestPeople {
   labels: string[];
   assignees: UserRef[];
   reviewers: UserRef[];
+  milestone?: Milestone | null;
 }
 
 export type ProjectOrder = "activity" | "name";
@@ -67,6 +78,9 @@ export interface MergeRequestInfo {
   gitUser: string;
   /** Size of the project's git repository in bytes, when GitLab tells (null when it doesn't). */
   repositoryBytes?: number | null;
+  milestone?: Milestone | null;
+  /** Whether the signed-in user gets notifications about it. */
+  subscribed?: boolean;
   /** The project's default branch (a stack starts from it). */
   defaultBranch?: string;
   labels?: string[];
@@ -292,7 +306,15 @@ export interface MergeRequestHostPort {
   searchMembers?(projectPath: string, query: string): Promise<UserRef[]>;
   /** Everyone taking part in a merge request (author, commenters, assignees, reviewers...). */
   listParticipants?(projectPath: string, iid: number): Promise<UserRef[]>;
-  /** Set labels, assignees or reviewers. */
+  /** The signed-in user, with their id (to assign themselves). */
+  currentUserRef?(): Promise<UserRef>;
+  /** Milestones a merge request of the project can have (its own and its groups'). */
+  listMilestones?(projectPath: string): Promise<Milestone[]>;
+  /** Turn notifications about the merge request on or off for the signed-in user; answers the new setting. */
+  setSubscribed?(projectPath: string, iid: number, on: boolean): Promise<boolean>;
+  /** Ask a reviewer to review again (after new changes). */
+  rereview?(projectPath: string, iid: number, userId: number): Promise<void>;
+  /** Set labels, assignees, reviewers or the milestone. */
   updateMergeRequest?(mr: MergeRequestInfo, edit: MergeRequestEdit): Promise<MergeRequestPeople>;
   getMergeRequest(projectPath: string, iid: number): Promise<MergeRequestInfo>;
   listDiscussions(projectPath: string, iid: number): Promise<ReviewDiscussion[]>;

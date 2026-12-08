@@ -156,6 +156,13 @@ beforeAll(async () => {
       asked.notes.push({ requestChanges: body });
       return { applied: true };
     },
+    currentUserRef: async () => ({ id: 1, name: "Ali R", username: "ali", avatarUrl: null }),
+    listMilestones: async () => [{ id: 3, title: "v2.0", dueDate: "2027-01-31", webUrl: "https://gitlab.test/team/api/-/milestones/3" }],
+    setSubscribed: async (_p, _i, on) => (asked.notes.push({ subscribe: on }), on),
+    rereview: async (_p, _i, userId) => {
+      if (userId === 99) throw new HostError("not a reviewer", 422, "Not a reviewer");
+      asked.notes.push({ rereview: userId });
+    },
     resolveDiscussion: async (_p, _i, id, resolved) => {
       asked.notes.push({ resolve: id, resolved });
       return { id, resolved, resolvable: true, position: null, notes: [] };
@@ -477,6 +484,40 @@ describe("diffmap service", () => {
     expect((await postJson(`${api}/details`, cookie, { labels: ["a,b"] })).status).toBe(400);
     expect((await postJson(`${api}/details`, cookie, { assigneeIds: ["5"] })).status).toBe(400);
     expect((await get(`${api}/labels`)).status).toBe(401);
+  });
+
+  it("sets the milestone, assigns me, and turns notifications on", async () => {
+    const cookie = await signIn();
+    const api = "/api/team/api/-/merge_requests/42";
+    expect((await (await get(`${api}/milestones`, cookie)).json()).milestones[0].title).toBe("v2.0");
+    await postJson(`${api}/details`, cookie, { milestoneId: 3 });
+    expect(asked.updates.at(-1)).toEqual({ milestoneId: 3 });
+    await postJson(`${api}/details`, cookie, { milestoneId: null });
+    expect(asked.updates.at(-1)).toEqual({ milestoneId: null });
+    expect((await postJson(`${api}/details`, cookie, { milestoneId: "3" })).status).toBe(400);
+    // "Assign yourself" keeps the people already there.
+    await postJson(`${api}/details`, cookie, { assignSelf: "assignees" });
+    expect(asked.updates.at(-1)).toEqual({ assigneeIds: [5, 1] });
+    await postJson(`${api}/details`, cookie, { assignSelf: "reviewers" });
+    expect(asked.updates.at(-1)).toEqual({ reviewerIds: [1] });
+
+    asked.notes.length = 0;
+    expect(await (await postJson(`${api}/subscribe`, cookie, { on: true })).json()).toEqual({ subscribed: true });
+    expect((await postJson(`${api}/subscribe`, cookie, { on: "yes" })).status).toBe(400);
+    expect(asked.notes).toEqual([{ subscribe: true }]);
+  });
+
+  it("asks a reviewer to review again", async () => {
+    const cookie = await signIn();
+    const api = "/api/team/api/-/merge_requests/42";
+    asked.notes.length = 0;
+    const r = await (await postJson(`${api}/rereview`, cookie, { userId: 7 })).json();
+    expect(r.reviewers[0].user.username).toBe("omar");
+    expect(asked.notes).toEqual([{ rereview: 7 }]);
+    expect((await postJson(`${api}/rereview`, cookie, { userId: "7" })).status).toBe(400);
+    const no = await postJson(`${api}/rereview`, cookie, { userId: 99 });
+    expect(no.status).toBe(422);
+    expect((await get(`${api}/rereview`, cookie)).status).toBe(405);
   });
 
   it("shows profile pictures through diffmap, and only from GitLab or Gravatar", async () => {

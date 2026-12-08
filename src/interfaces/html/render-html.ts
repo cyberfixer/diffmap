@@ -609,8 +609,12 @@ export function renderHtml(
           apiBase: mrPage.apiBase,
           webUrl: mrPage.mr.webUrl,
           iid: mrPage.mr.iid,
+          projectPath: mrPage.mr.projectPath,
           headSha: mrPage.mr.diffRefs.headSha,
           targetBranch: mrPage.mr.targetBranch,
+          sourceBranch: mrPage.mr.sourceBranch,
+          milestone: mrPage.mr.milestone ?? null,
+          subscribed: mrPage.mr.subscribed ?? false,
           refPrefix: mrPage.refPrefix ?? "!",
           user: mrPage.user,
           approvals: mrPage.approvals,
@@ -766,7 +770,11 @@ function overviewHtml(p: MrPage, n: { files: number; add: number; del: number; s
         <div class="ovch">${avatarHtml(p.mr.author)}<span><b>${esc(p.mr.author.name)}</b> opened this merge request${p.mr.createdAt ? ` <time datetime="${esc(p.mr.createdAt)}"></time>` : ""}</span></div>
         ${desc ? `<div class="ovdesc" dir="auto">${esc(desc)}</div>` : `<div class="ovdesc nil">No description.</div>`}
       </section>
-      <section class="ovcard mbox" id="ovmerge" aria-label="Merge" aria-live="polite"><div class="mrow"><span class="mic wait" aria-hidden="true"></span><div class="mtx"><b>Checking whether it can be merged…</b></div></div></section>
+      <section class="ovcard mwidget" aria-label="Pipeline, approvals and merge">
+        <div class="msec" id="ovpipe"></div>
+        <div class="msec" id="ovappr"></div>
+        <div class="msec mbox" id="ovmerge" aria-live="polite"><div class="mrow"><span class="mic wait" aria-hidden="true"></span><div class="mtx"><b>Checking whether it can be merged…</b></div></div></div>
+      </section>
       <h2 class="ovh">Activity</h2>
       <ol class="ovact" id="ovact"></ol>
       <div id="ovnew"></div>

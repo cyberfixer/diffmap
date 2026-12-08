@@ -181,6 +181,17 @@ const LIST_STYLE = `
           font-size:12px; font-weight:500; line-height:20px; color:var(--text); vertical-align:1px; white-space:nowrap; }
   .pill.big { background:var(--err-bg); color:var(--err-fg); margin-left:0; }
   .pill.stk { display:inline-flex; align-items:center; gap:4px; background:var(--accent-bg); color:var(--accent); }
+  /* A stack: one box, the base first, each one built on it indented under it with a line. */
+  .list li.sgrp { box-shadow:inset 3px 0 0 var(--accent); }
+  .scap { display:flex; align-items:center; gap:6px; padding:10px 16px 0; font-size:12px; font-weight:600; color:var(--accent); }
+  .scap span { font-weight:400; color:var(--muted); }
+  .stree { list-style:none; margin:0; padding:0; }
+  .list .stree li { border-bottom:0; position:relative; }
+  .stree .stree { margin-left:28px; }
+  .stree .stree > li { border-top:1px dashed var(--line); }
+  .stree .stree > li::before { content:""; position:absolute; left:-14px; top:-1px; width:12px; height:31px;
+                               border-left:2px solid var(--line-strong); border-bottom:2px solid var(--line-strong); border-bottom-left-radius:6px; }
+  .stree .stree > li:not(:last-child)::after { content:""; position:absolute; left:-14px; top:-1px; bottom:0; border-left:2px solid var(--line-strong); }
   .notice { padding:10px 12px; border-radius:4px; background:var(--err-bg); color:var(--err-fg); }
   .tabbar { display:flex; align-items:flex-end; justify-content:space-between; gap:8px 16px; flex-wrap:wrap; margin:20px 0 0; border-bottom:1px solid var(--line); }
   .tabbar .sort { margin-bottom:6px; }
@@ -472,8 +483,12 @@ export function mergeRequestsPage(v: MergeRequestsView): string {
   const stateLabel = (s: string) => (s === "merged" ? "Merged" : s === "closed" ? "Closed" : s === "locked" ? "Locked" : "");
   // Stacked merge requests: one that targets another's branch sits on top of it.
   const byBranch = new Map(v.mergeRequests.items.filter((m) => m.state === "opened").map((m) => [m.sourceBranch, m]));
-  const row = (m: MergeRequestSummary): string => {
+  const parentOf = (m: MergeRequestSummary): MergeRequestSummary | undefined => {
     const below = m.state === "opened" ? byBranch.get(m.targetBranch) : undefined;
+    return below && below.iid !== m.iid ? below : undefined;
+  };
+  const row = (m: MergeRequestSummary): string => {
+    const below = parentOf(m);
     const stacked = below && below.iid !== m.iid
       ? `<span class="pill stk" title="Stacked: this one targets ${esc(host.refPrefix)}${below.iid}'s branch, ${esc(below.sourceBranch)}">${STACK_ICON}On ${esc(host.refPrefix)}${below.iid}</span>`
       : "";
@@ -487,12 +502,48 @@ export function mergeRequestsPage(v: MergeRequestsView): string {
 <span class="meta"><span class="facts"><span class="status" data-iid="${m.iid}"></span>${people(m)}${comments}</span><span>Updated ${esc(ago(m.updatedAt))}</span></span>`;
     // A project too big to download: the merge requests open in GitLab instead.
     return tooBig
-      ? `<li><a class="row" href="${esc(m.webUrl)}" title="Opens in ${host.name}">${inner}</a></li>`
-      : `<li><a class="row" href="${esc(host.pathFor(project.path, m.iid))}">${inner}</a></li>`;
+      ? `<a class="row" href="${esc(m.webUrl)}" title="Opens in ${host.name}">${inner}</a>`
+      : `<a class="row" href="${esc(host.pathFor(project.path, m.iid))}">${inner}</a>`;
   };
+  // Stacks are listed together, as a tree: the one at the bottom first, and the ones
+  // built on it indented under it. A stack sits where its first member would be.
+  const kidsOf = new Map<number, MergeRequestSummary[]>();
+  for (const m of v.mergeRequests.items) {
+    const p = parentOf(m);
+    if (p) kidsOf.set(p.iid, [...(kidsOf.get(p.iid) ?? []), m]);
+  }
+  const done = new Set<number>();
+  const tree = (m: MergeRequestSummary): string => {
+    done.add(m.iid);
+    const kids = (kidsOf.get(m.iid) ?? []).map((k) => (done.has(k.iid) ? "" : tree(k))).join("");
+    return `<li>${row(m)}${kids ? `<ul class="stree">${kids}</ul>` : ""}</li>`;
+  };
+  // The one at the bottom of m's stack (if branches loop, where the walk comes back round).
+  const rootOf = (m: MergeRequestSummary): MergeRequestSummary => {
+    const seen = new Set([m.iid]);
+    let r = m;
+    for (let p = parentOf(r); p && !seen.has(p.iid); p = parentOf(r)) seen.add((r = p).iid);
+    return r;
+  };
+  const items: string[] = [];
+  for (const m of v.mergeRequests.items) {
+    if (done.has(m.iid)) continue;
+    const root = rootOf(m);
+    if (!kidsOf.has(root.iid)) {
+      done.add(m.iid);
+      items.push(`<li>${row(m)}</li>`);
+      continue;
+    }
+    const before = done.size;
+    const t = tree(root);
+    const n = done.size - before;
+    items.push(
+      `<li class="sgrp"><div class="scap">${STACK_ICON}Stack · ${n} ${host.reviewName}s<span> · merge from the top down</span></div><ul class="stree root">${t}</ul></li>`,
+    );
+  }
   const label = STATES.find(([s]) => s === v.state)?.[1].toLowerCase() ?? "";
   const list = v.mergeRequests.items.length
-    ? `<ul class="list mrs">${v.mergeRequests.items.map(row).join("")}</ul>`
+    ? `<ul class="list mrs">${items.join("")}</ul>`
     : `<p class="empty">No ${v.state === "all" ? "" : `${label} `}${host.reviewName}s.</p>`;
   const query = (extra: Record<string, string>) => {
     const q = new URLSearchParams({ ...(v.state !== "opened" ? { state: v.state } : {}), sort: v.order, ...extra }).toString();
