@@ -194,9 +194,34 @@ requests** (Open, Merged, Closed or All), each with its labels in GitLab's colou
 its pipeline's status and how many have approved, and click one to open it as a map.
 
 **Sort by** next to each list picks the order: projects and groups by name or last
-activity, merge requests by last updated, newest or title. The last pick is
-remembered in your browser. Long lists come in pages (50 entries in a folder, 20
-merge requests). The folders open quickly: diffmap reads your projects without their
+activity, merge requests by created date, updated date or title, either way round. The last pick is remembered in your browser. Long lists
+come in pages (50 entries in a folder, 20 merge requests, or 50 or 100 if you pick).
+
+**Filtering merge requests** works like GitLab's filtered search bar. Click the
+bar to list what to filter by: Assignee, Author, Created after / before, Draft,
+Label, Milestone, My reaction, Reviewer, Search within, Source branch, Target
+branch, Updated after / before. Pick one, then `=` (is) or `!=` (is not), then a
+value: the project's members (you first, and more as you type), its labels in
+their colours, its milestones, branches as you type, reactions, or a day. Where it
+makes sense, *None* and *Any* are offered too. Each filter becomes a token in the
+bar; anything else you type is searched for in titles and descriptions.
+
+- The keyboard works throughout: ↑ ↓ and Enter pick, Esc goes back, Backspace in
+  an empty bar takes the last token back to change it, and typing a filter's name
+  with `:` (`author:`, `label:`) picks it. `/` jumps to the bar.
+- Click a token to change it; × removes it and searches again. × at the right of
+  the bar clears everything.
+- The clock at the left lists your **recent searches** in this project (kept in
+  your browser).
+- The tabs say how many merge requests each state has with these filters. Next to
+  the bar, sort by created date, updated date or title, and the button beside it
+  turns the order round. **Show** at the bottom picks 20, 50 or 100 a page.
+
+The address uses GitLab's own names (`author_username`, `label_name[]`,
+`not[label_name][]`, `milestone_title`, `reviewer_id=None`…), so a filtered list
+can be bookmarked or shared, and **Open in GitLab** opens the same list there with
+the same filters. The folders open quickly: diffmap reads your projects without their
+The folders open quickly: diffmap reads your projects without their
 sizes and fills the sizes in after the page shows.
 
 Every page has a **back button** at the top left to the level above: from a map to
@@ -248,9 +273,17 @@ In full mode you can also:
   them to review again (GitLab's GraphQL `mergeRequestReviewerRereview`).
 - **Merge:** the Overview's merge box says whether GitLab will merge it now and,
   if not, what blocks it (approvals, pipeline, unresolved threads, draft, rebase…).
-  With the right to merge you get **Merge** (or **Set to auto-merge** while the
-  pipeline runs), with **Delete source branch** and **Squash commits**. It merges
-  the commit you reviewed: if newer commits arrived, it asks you to reload first.
+  With the right to merge you get **Merge**, with **Delete source branch** and
+  **Squash commits**. It merges the commit you reviewed: if newer commits arrived,
+  it asks you to reload first.
+- **Auto-merge:** **Set to auto-merge** makes GitLab merge it by itself once the
+  pipeline succeeds and every check passes. It is offered while the pipeline is
+  still running (next to **Merge now**, which doesn't wait) and when only things
+  auto-merge can wait for block it: the pipeline, approvals, unresolved threads,
+  draft, requested changes, or other merge requests that must go first (GitLab
+  before 17 waits for the pipeline only, and refuses the rest). Once set, the box
+  says who set it and what it is waiting for, has **Cancel auto-merge**, and
+  shows when it has merged.
 - **Merge conflicts:** shown in red in the merge box and in the title, with the
   files that conflict (worked out with `git merge-tree` on diffmap's copy of the
   code against the target branch as it is now) and a link to resolve them in GitLab.
@@ -304,9 +337,15 @@ their initials.
 
 In both modes, the **Viewed** tick on each file tracks your progress. It is
 saved on the server for your user, so it stays after closing the browser. If a
-later push changes a file you already viewed, its tick is cleared and the file
-says "Changed since you viewed it" (an amber dot in the tree). A rebase that
-leaves the file's change as it was keeps the tick.
+later push changes a file you already viewed, its tick is cleared, the file gets
+an amber dot in the tree, and its card shows **only what changed since you
+viewed it**, under an amber bar that says so (with the commit you viewed). The
+button on the bar shows the whole change again, and back. If the branch was
+rebased meanwhile, the changes that came from the target branch are left out
+(the bar says when they couldn't be). Clicking a line number there goes to that
+line in the whole change, to comment on it. Tick **Viewed** again when you are
+done, and the file collapses as before. A rebase that leaves the file's change
+as it was keeps the tick.
 
 Good to know:
 

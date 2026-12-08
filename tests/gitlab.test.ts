@@ -2,7 +2,7 @@ import { describe, it, expect, afterEach } from "vitest";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { GitLabClient, toLabel } from "../src/infrastructure/gitlab/gitlab-client.js";
+import { GitLabClient, mergeRequestFilterQuery, toLabel } from "../src/infrastructure/gitlab/gitlab-client.js";
 import { GitLabOAuth, pkcePair } from "../src/infrastructure/gitlab/gitlab-oauth.js";
 import { GitRepoCache, parseGitProgress, parseMergeTree, receivedBytes } from "../src/infrastructure/git/git-repo-cache.js";
 import { ReviewMergeRequestUseCase, quoteLine } from "../src/application/use-cases/review-merge-request.js";
@@ -249,6 +249,25 @@ describe("GitLabClient", () => {
       .rejects.toMatchObject({ userMessage: expect.stringContaining("New commits were pushed") });
   });
 
+  it("sets auto-merge, says who set it and what the pipeline is doing, and cancels it", async () => {
+    const waiting = {
+      ...MR_JSON, sha: "h".repeat(40), detailed_merge_status: "ci_still_running", merge_when_pipeline_succeeds: true,
+      merge_user: { name: "Ali", username: "ali" }, head_pipeline: { id: 9, status: "running", web_url: "p" }, user: { can_merge: true },
+    };
+    let cancelled = 0;
+    const f = fakeFetch({
+      [`GET ${MR_PATH}`]: () => [200, cancelled ? { ...waiting, merge_when_pipeline_succeeds: false, merge_user: null } : waiting],
+      [`POST ${MR_PATH}/cancel_merge_when_pipeline_succeeds`]: () => (cancelled++ ? [406, { message: "406 Not Acceptable" }] : [201, { ...waiting, merge_when_pipeline_succeeds: false, merge_user: null }]),
+    });
+    const gl = new GitLabClient("https://gitlab.test", async () => "t", f.impl);
+    expect(await gl.getMergeState("team/api", 42)).toMatchObject({
+      autoMerge: true, autoMergeBy: { name: "Ali", username: "ali" }, pipeline: "running", status: "ci_still_running",
+    });
+    expect(await gl.cancelAutoMerge("team/api", 42)).toMatchObject({ autoMerge: false, autoMergeBy: null });
+    // Not set any more (someone else cancelled it): the state as it is now.
+    expect(await gl.cancelAutoMerge("team/api", 42)).toMatchObject({ autoMerge: false });
+  });
+
   it("requests changes as a reviewer, with a review that carries the comment", async () => {
     const sent: { method: string; path: string; body: unknown }[] = [];
     const log = (method: string, path: string, res: [number, unknown]) => (b: unknown) => (sent.push({ method, path, body: b }), res);
@@ -421,6 +440,46 @@ describe("GitLabClient lists", () => {
         labels: [{ name: "priority::high", color: "#dc143c", textColor: "#FFFFFF", description: "Soon" }],
         assignees: [], reviewers: [],
       },
+    ]);
+  });
+
+  it("narrows the list of merge requests with GitLab's own filters", async () => {
+    expect(mergeRequestFilterQuery({
+      search: "login", searchIn: "title", author: "sara", notAuthor: "bot", assignee: "none", reviewer: "omar",
+      labels: ["bug", "ui"], notLabels: ["wontfix"], milestone: "any", draft: "no", sourceBranch: "feature/a", targetBranch: "main",
+      createdAfter: "2026-11-01", createdBefore: "2026-11-30", updatedAfter: "2026-12-01", updatedBefore: "2026-12-02", myReaction: "thumbsup",
+    })).toEqual([
+      ["search", "login"], ["in", "title"], ["author_username", "sara"], ["not[author_username]", "bot"], ["assignee_id", "None"],
+      ["reviewer_username", "omar"], ["labels", "bug,ui"], ["not[labels]", "wontfix"], ["milestone", "Any"], ["wip", "no"],
+      ["source_branch", "feature/a"], ["target_branch", "main"],
+      ["created_after", "2026-11-01T00:00:00Z"], ["created_before", "2026-11-30T23:59:59Z"],
+      ["updated_after", "2026-12-01T00:00:00Z"], ["updated_before", "2026-12-02T23:59:59Z"], ["my_reaction_emoji", "thumbsup"],
+    ]);
+    expect(mergeRequestFilterQuery({ labels: ["none"], reviewer: "any", milestone: "none", myReaction: "none" })).toEqual([
+      ["reviewer_id", "Any"], ["labels", "None"], ["milestone", "None"], ["my_reaction_emoji", "None"],
+    ]);
+    const f = fakeFetch({
+      "GET /api/v4/projects/team%2Fapi/merge_requests?state=opened&order_by=title&sort=desc&per_page=50&with_labels_details=true&author_username=sara&wip=yes&page=2": () => [200, []],
+    });
+    const c = new GitLabClient("https://gitlab.test", async () => "tok", f.impl);
+    expect((await c.listMergeRequests("team/api", { order: "title_desc", perPage: 50, page: 2, filters: { author: "sara", draft: "yes" } })).items).toEqual([]);
+  });
+
+  it("counts each state's merge requests with the filters, and finds branches", async () => {
+    const list = "/api/v4/projects/team%2Fapi/merge_requests";
+    const f = fakeFetch({
+      [`GET ${list}?state=opened&per_page=1&author_username=sara&not%5Blabels%5D=wip`]: () => [200, [], { "x-total": "12" }],
+      [`GET ${list}?state=merged&per_page=1&author_username=sara&not%5Blabels%5D=wip`]: () => [200, [], { "x-total": "340" }],
+      [`GET ${list}?state=closed&per_page=1&author_username=sara&not%5Blabels%5D=wip`]: () => [200, [], { "x-total": "0" }],
+      // Over 10,000, GitLab doesn't say.
+      [`GET ${list}?state=all&per_page=1&author_username=sara&not%5Blabels%5D=wip`]: () => [200, [], {}],
+      "GET /api/v4/projects/team%2Fapi/repository/branches?per_page=20&search=fea": () => [200, [{ name: "feature/a" }, { name: "feature/b" }]],
+    });
+    const gl = new GitLabClient("https://gitlab.test", async () => "t", f.impl);
+    expect(await gl.countMergeRequests("team/api", { author: "sara", notLabels: ["wip"] })).toEqual({ opened: 12, merged: 340, closed: 0, all: null });
+    expect(await gl.searchBranches("team/api", "fea")).toEqual(["feature/a", "feature/b"]);
+    expect(mergeRequestFilterQuery({ notAssignee: "bot", notReviewer: "omar", notMilestone: "v1", notMyReaction: "eyes" })).toEqual([
+      ["not[assignee_username]", "bot"], ["not[reviewer_username]", "omar"], ["not[milestone]", "v1"], ["not[my_reaction_emoji]", "eyes"],
     ]);
   });
 
@@ -693,6 +752,64 @@ describe("GitRepoCache", () => {
     remote.write("a.ts", "export const a = 3;\n");
     remote.commit("main changes a");
     expect(await cache.conflicts(mr, "tok")).toEqual(["a.ts"]);
+  });
+
+  it("shows a file's changes since it was viewed, leaving out the target branch's after a rebase", async () => {
+    remote = createFixtureRepo();
+    const lines = (n: number, change: Record<number, string> = {}) =>
+      Array.from({ length: n }, (_, i) => change[i + 1] ?? `line ${i + 1}`).join("\n") + "\n";
+    remote.write("a.ts", lines(40));
+    remote.commit("base");
+    const base1 = remote.git("rev-parse", "HEAD");
+    remote.git("checkout", "-q", "-b", "feature");
+    remote.write("a.ts", lines(40, { 5: "first change" }));
+    remote.commit("first");
+    const viewedAt = remote.git("rev-parse", "HEAD");
+    // More work on the branch after the reviewer ticked Viewed.
+    remote.write("a.ts", lines(40, { 5: "first change", 30: "second change" }));
+    remote.commit("second");
+    const head2 = remote.git("rev-parse", "HEAD");
+    remote.git("update-ref", "refs/merge-requests/5/head", head2);
+
+    cacheDir = mkdtempSync(join(tmpdir(), "diffmap-cache-"));
+    const mrAt = (baseSha: string, headSha: string): MergeRequestInfo => ({
+      projectPath: "team/api", iid: 5, title: "t", webUrl: "", state: "opened",
+      author: { name: "a", username: "a" }, sourceBranch: "feature", targetBranch: "main",
+      diffRefs: { baseSha, headSha, startSha: baseSha }, cloneUrl: remote!.dir,
+      fetchRef: "refs/merge-requests/5/head", gitUser: "oauth2",
+    });
+    const cache = new GitRepoCache(cacheDir);
+    let mr = mrAt(base1, head2);
+    await cache.prepare(mr, "tok");
+    // The commit viewed was never downloaded: it is asked for by id.
+    let since = await cache.changesSince(mr, "tok", { head: viewedAt, base: base1 }, "a.ts");
+    const changed = (s: typeof since) => s!.view!.lines.filter((l) => l.type !== "ctx").map((l) => `${l.type} ${l.text}`);
+    expect(changed(since)).toEqual(["del line 30", "add second change"]);
+    expect(since!.rebased).toBeUndefined();
+
+    // main changes the same file elsewhere, and the branch is rebased onto it.
+    remote.git("checkout", "-q", "main");
+    remote.write("a.ts", lines(40, { 20: "from main" }));
+    remote.commit("main work");
+    const base2 = remote.git("rev-parse", "HEAD");
+    remote.git("checkout", "-q", "feature");
+    remote.git("rebase", "-q", "main");
+    const head3 = remote.git("rev-parse", "HEAD");
+    remote.git("update-ref", "refs/merge-requests/5/head", head3);
+    mr = mrAt(base2, head3);
+    await cache.prepare(mr, "tok");
+    since = await cache.changesSince(mr, "tok", { head: viewedAt, base: base1 }, "a.ts");
+    expect(changed(since)).toEqual(["del line 30", "add second change"]);
+    expect(since!.rebased).toBe(true);
+
+    // Without the old base, main's change shows too.
+    since = await cache.changesSince(mr, "tok", { head: viewedAt }, "a.ts");
+    expect(changed(since)).toEqual(["del line 20", "add from main", "del line 30", "add second change"]);
+
+    // A file that is the same as when it was viewed.
+    expect((await cache.changesSince(mr, "tok", { head: head3, base: base2 }, "a.ts"))!.view).toBeNull();
+    // A commit that doesn't exist anywhere.
+    expect(await cache.changesSince(mr, "tok", { head: "0".repeat(40) }, "a.ts")).toBeNull();
   });
 
   it("reads git merge-tree's answer", () => {

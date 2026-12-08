@@ -1,3 +1,5 @@
+import type { FileView } from "../../domain/file-view.js";
+
 /**
  * What diffmap needs from GitLab to review a merge request: the projects and
  * merge requests a person can see, a merge request's details, its comment
@@ -59,7 +61,49 @@ export interface MergeRequestPeople {
 }
 
 export type ProjectOrder = "activity" | "name";
-export type MergeRequestOrder = "updated" | "created" | "title";
+export type MergeRequestOrder = "updated" | "updated_asc" | "created" | "created_asc" | "title" | "title_desc";
+
+/** "none": nobody / no such thing set. "any": somebody / something set. */
+export type AnyOrNone = "none" | "any";
+
+/**
+ * Narrows a project's list of merge requests, the way GitLab's list can. Each field
+ * left out does not narrow it.
+ */
+export interface MergeRequestFilters {
+  /** Words in the title or description. */
+  search?: string;
+  /** Where to look for `search` (default both). */
+  searchIn?: "title" | "description";
+  /** Usernames. */
+  author?: string;
+  notAuthor?: string;
+  assignee?: string | AnyOrNone;
+  notAssignee?: string;
+  reviewer?: string | AnyOrNone;
+  notReviewer?: string;
+  /** Has all of these labels; or ["none"] / ["any"]. */
+  labels?: string[];
+  /** Has none of these labels. */
+  notLabels?: string[];
+  /** A milestone's title, or none / any. */
+  milestone?: string;
+  notMilestone?: string;
+  draft?: "yes" | "no";
+  sourceBranch?: string;
+  targetBranch?: string;
+  /** Days, YYYY-MM-DD; "after" and "before" both include the day. */
+  createdAfter?: string;
+  createdBefore?: string;
+  updatedAfter?: string;
+  updatedBefore?: string;
+  /** An emoji's name the signed-in user reacted with ("thumbsup"), or none / any. */
+  myReaction?: string;
+  notMyReaction?: string;
+}
+
+/** How many merge requests each state tab holds with the filters; null when GitLab doesn't say. */
+export type MergeRequestCounts = Record<MergeRequestState, number | null>;
 
 export interface MergeRequestInfo {
   projectPath: string; // e.g. "team/api"
@@ -197,7 +241,12 @@ export interface MergeState {
   /** Merged already, or set to merge when its pipeline succeeds. */
   mergedBy?: Person | null;
   mergedAt?: string | null;
+  /** Set to merge by itself once the pipeline succeeds and every check passes. */
   autoMerge?: boolean;
+  /** Who set it to auto-merge. */
+  autoMergeBy?: Person | null;
+  /** The status of the head commit's pipeline (running, pending, success, failed...), or null when there is none. */
+  pipeline?: string | null;
   headSha: string;
   targetBranch: string;
 }
@@ -207,7 +256,7 @@ export interface MergeOptions {
   sha: string;
   squash: boolean;
   removeSourceBranch: boolean;
-  /** Merge once the pipeline succeeds, rather than now. */
+  /** Auto-merge: merge once the pipeline succeeds and every check passes, rather than now. */
   whenPipelineSucceeds: boolean;
 }
 
@@ -296,8 +345,12 @@ export interface MergeRequestHostPort {
   /** A project's merge requests, with their labels' colours. */
   listMergeRequests(
     projectPath: string,
-    opts: { state?: MergeRequestState; search?: string; page?: number; perPage?: number; order?: MergeRequestOrder },
+    opts: { state?: MergeRequestState; search?: string; page?: number; perPage?: number; order?: MergeRequestOrder; filters?: MergeRequestFilters },
   ): Promise<Page<MergeRequestSummary>>;
+  /** How many merge requests each state has, with these filters. */
+  countMergeRequests?(projectPath: string, filters: MergeRequestFilters): Promise<MergeRequestCounts>;
+  /** Branch names of the project matching `query`. */
+  searchBranches?(projectPath: string, query: string): Promise<string[]>;
   /** The pipeline of a merge request's head commit, or null when there is none. */
   getPipeline?(projectPath: string, iid: number): Promise<Pipeline | null>;
   /** Labels a project's merge requests can have (its own and its groups'). */
@@ -332,6 +385,8 @@ export interface MergeRequestHostPort {
   getMergeState?(projectPath: string, iid: number): Promise<MergeState>;
   /** Merge (or set to merge when the pipeline succeeds). */
   merge?(projectPath: string, iid: number, opts: MergeOptions): Promise<MergeState>;
+  /** Stop an auto-merge that was set. */
+  cancelAutoMerge?(projectPath: string, iid: number): Promise<MergeState>;
   /** The reviewers and where each one's review stands. */
   reviewerStates?(projectPath: string, iid: number): Promise<ReviewerState[]>;
   /**
@@ -365,12 +420,40 @@ export interface RepoCachePort {
    * is now; null when that can't be worked out (code not downloaded, old git).
    */
   conflicts?(mr: MergeRequestInfo, token: string): Promise<string[] | null>;
+  /**
+   * How one file changed since a reviewer last viewed it: from the head commit they
+   * viewed (`since.head`) to the merge request's head now. Null when that commit
+   * can't be had any more.
+   */
+  changesSince?(mr: MergeRequestInfo, token: string, since: ViewedAt, path: string): Promise<ChangesSince | null>;
+}
+
+/** The commits a review was at when a file was marked as viewed. */
+export interface ViewedAt {
+  head: string;
+  /** The base then; when it differs from now (a rebase), the target branch's own changes are left out. */
+  base?: string;
+}
+
+/** A file's changes since it was viewed. */
+export interface ChangesSince {
+  /** The whole file now, with what changed since then marked; null when the file is the same as then. */
+  view: FileView | null;
+  /** Changed, but not as text (an image, say), so there are no lines to show. */
+  binary?: boolean;
+  /**
+   * When the branch was rebased since: true when the target branch's changes could be
+   * left out, false when they couldn't (they are shown too). Absent when there was no rebase.
+   */
+  rebased?: boolean;
 }
 
 /**
  * What a user marked as viewed: id (e.g. "file:src/a.ts") -> the version of its
  * change they saw. A mark only counts while the change still has that version,
- * so a later push that changes the file again clears it.
+ * so a later push that changes the file again clears it. Marks saved with the
+ * commits the review was at read "version@head@base", so the page can show what
+ * changed since.
  */
 export type ViewedMarks = Record<string, string>;
 
