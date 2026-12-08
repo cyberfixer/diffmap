@@ -1,5 +1,8 @@
 import {
   formatBytes,
+  type Label,
+  type MergeRequestFilters,
+  type Milestone,
   type MergeRequestOrder,
   type MergeRequestState,
   type MergeRequestSummary,
@@ -13,6 +16,8 @@ import type { FolderSummary, FolderView } from "../../application/project-tree.j
 import { THEME_BOOT, THEME_BUTTON } from "../html/theme.js";
 import { BADGE_SCRIPT, BADGE_STYLE, avatarHtml, avatarTint, initials, labelPill } from "../html/badges.js";
 import type { HostProfile } from "./host-profile.js";
+import { PER_PAGE, filterParams, withMe } from "./mr-filters.js";
+import { FILTER_BAR_STYLE, filterBarHtml } from "./filter-bar.js";
 
 const esc = (s: string): string =>
   s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -90,7 +95,7 @@ ${FONTS_LINK}
   .info { padding:10px 12px; border-radius:4px; background:var(--accent-bg); color:var(--fg); }
   a { color:var(--accent); text-decoration:none; }
   a:hover { text-decoration:underline; }
-${align === "top" ? LIST_STYLE + BADGE_STYLE : ""}
+${align === "top" ? LIST_STYLE + BADGE_STYLE + FILTER_BAR_STYLE : ""}
 </style>
 </head>
 <body><header class="topbar"><a class="home" href="/" title="All projects">${LOGO}<span>diffmap</span></a><span class="sp"></span>${THEME_BUTTON}${me}</header><main class="${align}">${body}</main></body>
@@ -315,11 +320,10 @@ const LIST_WIDTH = 1200;
 export const FOLDER_PAGE_SIZE = 50;
 
 const PROJECT_ORDERS: [ProjectOrder, string][] = [["name", "Name"], ["activity", "Last activity"]];
-const MR_ORDERS: [MergeRequestOrder, string][] = [["updated", "Last updated"], ["created", "Newest"], ["title", "Title"]];
 
 /** A "Sort by" menu that reloads the page in the order picked (and a button without scripts). */
-function sortMenu<T extends string>(id: string, options: [T, string][], current: T, keep: Record<string, string>): string {
-  const hidden = Object.entries(keep)
+function sortMenu<T extends string>(id: string, options: [T, string][], current: T, keep: Record<string, string> | [string, string][]): string {
+  const hidden = (Array.isArray(keep) ? keep : Object.entries(keep))
     .filter(([, v]) => v)
     .map(([k, v]) => `<input type="hidden" name="${esc(k)}" value="${esc(v)}">`)
     .join("");
@@ -454,6 +458,13 @@ export interface MergeRequestsView {
   mergeRequests: Page<MergeRequestSummary>;
   maxRepoBytes: number | null;
   admin?: boolean;
+  /** The filters the list is narrowed by ("me" kept as "me"). */
+  filters?: MergeRequestFilters;
+  perPage?: number;
+  /** What the filters offer to pick from. */
+  choices?: { labels: Label[]; milestones: Milestone[]; members: UserRef[] };
+  /** GitLab refused the filters (an older GitLab may not know one). */
+  refused?: boolean;
 }
 
 const STATES: [MergeRequestState, string][] = [["opened", "Open"], ["merged", "Merged"], ["closed", "Closed"], ["all", "All"]];
@@ -541,30 +552,105 @@ export function mergeRequestsPage(v: MergeRequestsView): string {
     );
   }
   const label = STATES.find(([s]) => s === v.state)?.[1].toLowerCase() ?? "";
-  const list = v.mergeRequests.items.length
-    ? `<ul class="list mrs">${items.join("")}</ul>`
-    : `<p class="empty">No ${v.state === "all" ? "" : `${label} `}${host.reviewName}s.</p>`;
-  const query = (extra: Record<string, string>) => {
-    const q = new URLSearchParams({ ...(v.state !== "opened" ? { state: v.state } : {}), sort: v.order, ...extra }).toString();
+  const filters = v.filters ?? {};
+  const perPage = v.perPage ?? PER_PAGE[0];
+  const fparams = filterParams(filters);
+  const filtered = fparams.length > 0;
+  /** The address of this list with other state, order, filters or page. */
+  const href = (o: { state?: MergeRequestState; order?: MergeRequestOrder; params?: [string, string][]; page?: number; perPage?: number } = {}) => {
+    const state = o.state ?? v.state;
+    const pp = o.perPage ?? perPage;
+    const q = new URLSearchParams([
+      ...(state !== "opened" ? [["state", state]] : []),
+      ["sort", o.order ?? v.order],
+      ...(o.params ?? fparams),
+      ...(pp !== PER_PAGE[0] ? [["per_page", String(pp)]] : []),
+      ...(o.page && o.page > 1 ? [["page", String(o.page)]] : []),
+    ]).toString();
     return q ? `${base}?${q}` : base;
   };
+  const clearAll = href({ params: [] });
+  const list = v.mergeRequests.items.length
+    ? `<ul class="list mrs">${items.join("")}</ul>`
+    : v.refused
+      ? `<p class="empty">${host.name} refused these filters; an older ${host.name} may not know one of them. <a href="${esc(clearAll)}">Clear the filters</a></p>`
+      : filtered
+        ? `<p class="empty">No ${v.state === "all" ? "" : `${label} `}${host.reviewName}s match these filters. <a href="${esc(clearAll)}">Clear the filters</a></p>`
+        : `<p class="empty">No ${v.state === "all" ? "" : `${label} `}${host.reviewName}s.</p>`;
+  const query = (extra: Record<string, string>) => href({ page: Number(extra.page) });
+  const apiBase = `/api/${project.path.split("/").map(encodeURIComponent).join("/")}/-/merge_requests`;
+  // The tabs, like GitLab's: each with how many it holds with these filters (asked for after the page shows).
   const tabs = STATES.map(
-    ([s, name]) =>
-      `<a href="${esc(`${base}?${new URLSearchParams({ ...(s !== "opened" ? { state: s } : {}), sort: v.order })}`)}"${s === v.state ? ` aria-current="page"` : ""}>${name}</a>`,
+    ([s, name]) => `<a href="${esc(href({ state: s }))}"${s === v.state ? ` aria-current="page"` : ""}>${name}<span class="cnt" data-count="${s}"></span></a>`,
   ).join("");
+  // Sort: what by, and a button that turns the order round.
+  const field = v.order.replace(/_(asc|desc)$/, "");
+  const ascending = v.order === "title" || v.order.endsWith("_asc");
+  const orderOf = (f: string, asc: boolean): MergeRequestOrder =>
+    (f === "title" ? (asc ? "title" : "title_desc") : asc ? `${f}_asc` : f) as MergeRequestOrder;
+  const hiddenInputs = (pairs: [string, string][]) => pairs.map(([k, x]) => `<input type="hidden" name="${esc(k)}" value="${esc(x)}">`).join("");
+  const stateParam: [string, string][] = v.state === "opened" ? [] : [["state", v.state]];
+  const perPageParam: [string, string][] = perPage !== PER_PAGE[0] ? [["per_page", String(perPage)]] : [];
+  const sortFields: [string, string][] = [["created", "Created date"], ["updated", "Updated date"], ["title", "Title"]];
+  const sortCtl = `<form method="get" class="sortctl" action="${esc(base)}">${hiddenInputs([...stateParam, ...fparams, ...perPageParam])}<label for="sort" class="sr">Sort by</label><select id="sort" name="sort" onchange="this.form.submit()">${sortFields
+    .map(([f, name]) => `<option value="${orderOf(f, ascending)}"${f === field ? " selected" : ""}>${name}</option>`)
+    .join("")}</select><noscript><button type="submit">Sort</button></noscript><a class="sdir" href="${esc(href({ order: orderOf(field, !ascending) }))}" title="Sort direction: ${ascending ? "ascending" : "descending"}" aria-label="Sort direction: ${ascending ? "ascending" : "descending"}. Turn it round.">${
+    ascending
+      ? `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 13V3M1.5 5.5L4 3l2.5 2.5M9 4h3M9 8h4M9 12h5"></path></svg>`
+      : `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 3v10M1.5 10.5L4 13l2.5-2.5M9 4h5M9 8h4M9 12h3"></path></svg>`
+  }</a></form>`;
+  // Everyone to suggest in the person filters: the project's members and the people on this page.
+  const suggested = new Map<string, UserRef>();
+  for (const u of v.choices?.members ?? []) suggested.set(u.username, u);
+  for (const m of v.mergeRequests.items) {
+    for (const u of [...(m.assignees ?? []), ...(m.reviewers ?? [])]) if (!suggested.has(u.username)) suggested.set(u.username, u);
+    if (!suggested.has(m.author.username)) suggested.set(m.author.username, { id: 0, name: m.author.name, username: m.author.username, avatarUrl: m.author.avatarUrl ?? null });
+  }
+  const bar = filterBarHtml({
+    base,
+    keep: [...stateParam, ["sort", v.order], ...perPageParam],
+    filters,
+    people: [...suggested.values()],
+    me: v.user,
+    labels: v.choices?.labels ?? [],
+    milestones: (v.choices?.milestones ?? []).map((m) => m.title),
+    api: apiBase,
+    recentKey: `diffmap:recent-searches:${project.path}`,
+  });
+  // How many to show on a page, at the bottom like GitLab's.
+  const pageSize = `<form method="get" class="psize" action="${esc(base)}">${hiddenInputs([...stateParam, ["sort", v.order], ...fparams])}<label for="psize">Show</label><select id="psize" name="per_page" onchange="this.form.submit()">${PER_PAGE.map(
+    (n) => `<option value="${n}"${n === perPage ? " selected" : ""}>${n} items</option>`,
+  ).join("")}</select><noscript><button type="submit">Show</button></noscript></form>`;
+  // The same list in GitLab, with the same filters.
+  const glList = `${project.webUrl}/-/merge_requests?${new URLSearchParams([...stateParam, ...filterParams(withMe(filters, v.user.username))])}`;
   return shell(
     `${project.name} · diffmap`,
     `${crumbs(host, projectParents(project), project.name.split(" / ").pop()!)}
-<div class="head"><div class="proj">${letterIcon(project.name.split(" / ").pop()!, project.path)}<div><h1><bdi>${esc(project.name.split(" / ").pop()!)}</bdi></h1>${project.description ? `<p><bdi>${esc(project.description)}</bdi></p>` : ""}</div></div><a class="open" href="${esc(project.webUrl)}">Open in ${host.name}${EXT_ICON}</a></div>
+<div class="head"><div class="proj">${letterIcon(project.name.split(" / ").pop()!, project.path)}<div><h1><bdi>${esc(project.name.split(" / ").pop()!)}</bdi></h1>${project.description ? `<p><bdi>${esc(project.description)}</bdi></p>` : ""}</div></div><a class="open" href="${esc(glList)}" title="This list in ${host.name}, with the same filters">Open in ${host.name}${EXT_ICON}</a></div>
 ${
   tooBig
     ? `<p class="notice">This project's code is ${formatBytes(project.repositoryBytes!)}, and diffmap opens projects up to ${formatBytes(v.maxRepoBytes!)}, so its ${host.reviewName}s can't be shown as a map. They open in ${host.name}.</p>`
     : ""
 }
-<div class="tabbar"><nav class="tabs" aria-label="${host.reviewName}s by state">${tabs}</nav>${sortMenu("sort", MR_ORDERS, v.order, { state: v.state === "opened" ? "" : v.state })}</div>
-${list}
-${pager(v.mergeRequests, (page) => query({ page: String(page) }))}
+<div class="tabbar"><nav class="tabs" aria-label="${host.reviewName}s by state">${tabs}</nav></div>
 <script>${BADGE_SCRIPT}</script>
+<div class="listbar">${bar}${sortCtl}</div>
+${list}
+<div class="listfoot">${pager(v.mergeRequests, (page) => query({ page: String(page) }))}${v.mergeRequests.items.length || v.mergeRequests.page > 1 ? pageSize : ""}</div>
+<script>
+(function () {
+  // How many each tab holds with these filters, like GitLab's tabs.
+  fetch(${JSON.stringify(apiBase + "/counts").replace(/</g, "\\u003c")} + location.search, { credentials: 'same-origin' })
+    .then(function (r) { return r.ok ? r.json() : null; })
+    .then(function (j) {
+      if (!j || !j.counts) return;
+      [].forEach.call(document.querySelectorAll('[data-count]'), function (c) {
+        var n = j.counts[c.getAttribute('data-count')];
+        if (typeof n === 'number') c.textContent = n.toLocaleString('en-US');
+      });
+    }).catch(function () {});
+})();
+</script>
 <script>
 (function () {
   var cells = [].slice.call(document.querySelectorAll('.status[data-iid]'));

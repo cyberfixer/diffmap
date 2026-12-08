@@ -1,5 +1,7 @@
 import {
   PositionRejectedError,
+  type ChangesSince,
+  type ViewedAt,
   RepoTooBigError,
   type Approvals,
   type FileBlame,
@@ -314,6 +316,24 @@ export class ReviewMergeRequestUseCase {
     if (!this.repos.blame) return null;
     const mr = await host.getMergeRequest(projectPath, iid); // also checks the user may see it
     return this.repos.blame(mr, side, path);
+  }
+
+  /**
+   * How a file changed since a reviewer viewed it at `since`; null when that
+   * can't be worked out (the code isn't kept here, or the old commit is gone).
+   */
+  async changesSince(
+    host: MergeRequestHostPort,
+    token: string,
+    projectPath: string,
+    iid: number,
+    since: ViewedAt,
+    path: string,
+  ): Promise<ChangesSince | null> {
+    if (!this.repos.changesSince) return null;
+    const mr = await host.getMergeRequest(projectPath, iid);
+    if (since.head === mr.diffRefs.headSha) return { view: null };
+    return this.repos.changesSince(mr, token, since, path);
   }
 
   /**

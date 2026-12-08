@@ -64,7 +64,7 @@ export const MR_CLIENT_SCRIPT = `
   function rowFor(p) {
     var card = cardByPath[p.path];
     if (!card || onFile(p)) return null;
-    var rows = qa('.dl', card);
+    var rows = qa('.code > .dl', card); // not the rows of "what changed since you viewed it"
     for (var i = 0; i < rows.length; i++) {
       var r = rows[i], o = r.querySelector('.lo').textContent, n = r.querySelector('.ln').textContent;
       if (p.newLine !== null ? n === String(p.newLine) : (o === String(p.oldLine) && r.classList.contains('del'))) return r;
@@ -575,6 +575,7 @@ export const MR_CLIENT_SCRIPT = `
     if (!g) return;
     var row = g.closest('.dl');
     if (!row || !row.closest('.fsec, .caller')) return; // not the read-only copies in the usages panel
+    if (row.closest('.since')) return; // what changed since a file was viewed: its lines go to the whole change
     e.stopPropagation();
     qa('.composer.new').forEach(function (c) { c.remove(); });
     var info = lineInfo(row);
@@ -1242,6 +1243,9 @@ export const MR_CLIENT_SCRIPT = `
     title_regex: "Its title doesn't match the project's rules."
   };
   var CHECKING = /^(checking|unchecked|preparing|approvals_syncing|cannot_be_merged_recheck)$/;
+  // What auto-merge waits for. Before GitLab 17 it waits for the pipeline only, and GitLab refuses the rest.
+  var AUTO_WAITS = /^(ci_must_pass|ci_still_running|not_approved|discussions_not_resolved|draft_status|blocked_status|requested_changes)$/;
+  var RUNNING = /^(running|pending|created|waiting_for_resource|preparing|scheduled|waiting_for_callback)$/;
   function mrow(icon, title, text) {
     var r = h('div', 'mrow'), ic = h('span', 'mic ' + icon);
     ic.setAttribute('aria-hidden', 'true');
@@ -1275,10 +1279,7 @@ export const MR_CLIENT_SCRIPT = `
       return;
     }
     if (ms.state !== 'opened') { mbox.appendChild(mrow('bad', 'Closed', 'This merge request was closed without merging.')); return; }
-    if (ms.autoMerge) {
-      mbox.appendChild(mrow('wait', 'Set to merge when the pipeline succeeds', 'To cancel it, open the merge request in ' + M.hostName + '.'));
-      return;
-    }
+    if (ms.autoMerge) { renderAutoMerge(ms); return; }
     if (ms.hasConflicts || ms.status === 'conflict') { renderConflicts(ms); return; }
     if (CHECKING.test(ms.status)) {
       mbox.appendChild(mrow('wait', 'Checking whether it can be merged…'));
@@ -1288,6 +1289,9 @@ export const MR_CLIENT_SCRIPT = `
     var newer = ms.headSha && M.headSha && ms.headSha !== M.headSha;
     var ready = ms.status === 'mergeable' || ms.status === 'can_be_merged';
     var pipeline = ms.status === 'ci_must_pass' || ms.status === 'ci_still_running';
+    // Auto-merge: blocked only by what it can wait for, or ready while a pipeline still runs (like GitLab).
+    var waits = AUTO_WAITS.test(ms.status);
+    var running = ready && RUNNING.test(ms.pipeline || '');
     if (ready) mbox.classList.add('ok');
     mbox.appendChild(ready
       ? mrow('ok', 'Ready to merge into ' + ms.targetBranch)
@@ -1297,12 +1301,14 @@ export const MR_CLIENT_SCRIPT = `
       return;
     }
     if (ms.status === 'need_rebase') { var nr = h('div', 'mact'); nr.appendChild(gitlabLink('Rebase in ' + M.hostName)); mbox.appendChild(nr); }
-    if (!ready && !pipeline) return;
+    if (!ready && !waits) return;
     if (!ms.canMerge) {
       mbox.appendChild(h('p', 'mnote', "You can't merge into " + ms.targetBranch + '. Someone with the Developer role or more on it can.'));
       return;
     }
     if (M.readOnly) return;
+    if (!ready) mbox.appendChild(h('p', 'mnote', 'Set it to auto-merge and ' + M.hostName + ' merges it by itself once this is sorted out and every other check passes.'));
+    else if (running) mbox.appendChild(h('p', 'mnote', (ms.pipeline === 'running' ? 'The pipeline is still running.' : "The pipeline hasn't finished (" + ms.pipeline.replace(/_/g, ' ') + ').') + ' Auto-merge waits for it to succeed; Merge now does not.'));
     var actsRow = h('div', 'mact');
     function opt(label, on) {
       var l = h('label', 'mopt'), cb = h('input');
@@ -1311,29 +1317,69 @@ export const MR_CLIENT_SCRIPT = `
       actsRow.appendChild(l);
       return cb;
     }
-    var go = h('button', 'hbtn primary', ready ? 'Merge' : 'Set to auto-merge');
-    go.type = 'button';
-    go.title = ready ? 'Merge into ' + ms.targetBranch + ' now' : 'Merge into ' + ms.targetBranch + ' when the pipeline succeeds';
-    actsRow.appendChild(go);
+    function button(auto, primary) {
+      var label = auto ? 'Set to auto-merge' : running ? 'Merge now' : 'Merge';
+      var b = h('button', 'hbtn' + (primary ? ' primary' : ''), label);
+      b.type = 'button';
+      b.dataset.label = label;
+      b.title = auto
+        ? 'Merge into ' + ms.targetBranch + ' by itself once the pipeline succeeds and every check passes'
+        : 'Merge into ' + ms.targetBranch + ' now' + (running ? ', without waiting for the pipeline' : '');
+      b.addEventListener('click', function () { send(b, auto); });
+      actsRow.appendChild(b);
+      return b;
+    }
+    var buttons = [];
+    if (!ready || running) buttons.push(button(true, true));
+    if (ready) buttons.push(button(false, !running));
     var del = opt('Delete source branch', ms.removeSourceBranch), squash = opt('Squash commits', ms.squash);
     var err = h('span', 'err');
     actsRow.appendChild(err);
-    go.addEventListener('click', function () {
-      go.disabled = true;
-      go.textContent = ready ? 'Merging…' : 'Setting…';
+    function send(b, auto) {
+      buttons.forEach(function (x) { x.disabled = true; });
+      b.textContent = auto ? 'Setting…' : 'Merging…';
       err.textContent = '';
-      post('/merge', { sha: M.headSha, squash: squash.checked, removeSourceBranch: del.checked, whenPipelineSucceeds: !ready }).then(function (r) {
-        toast(r.merge.state === 'merged' ? 'Merged into ' + ms.targetBranch + '.' : 'It will merge when the pipeline succeeds.');
+      post('/merge', { sha: M.headSha, squash: squash.checked, removeSourceBranch: del.checked, whenPipelineSucceeds: auto }).then(function (r) {
+        toast(r.merge.state === 'merged' ? 'Merged into ' + ms.targetBranch + '.' : r.merge.autoMerge ? 'Set to auto-merge: it merges once the pipeline succeeds and every check passes.' : 'Sent to ' + M.hostName + '.');
         renderMerge(r.merge);
         if (r.merge.state !== 'merged' && !r.merge.autoMerge) setTimeout(loadState, 2000);
       }, function (e) {
         err.textContent = e.message;
-        go.disabled = false;
-        go.textContent = ready ? 'Merge' : 'Set to auto-merge';
+        buttons.forEach(function (x) { x.disabled = false; x.textContent = x.dataset.label; });
       });
-    });
+    }
     mbox.appendChild(actsRow);
   }
+
+  /** Set to auto-merge: who set it, what it waits for, and a button to cancel it. */
+  function renderAutoMerge(ms) {
+    mbox.classList.add('auto');
+    var by = ms.autoMergeBy ? ' by ' + ms.autoMergeBy.name : '';
+    var waits = ms.status === 'mergeable' || ms.status === 'can_be_merged'
+      ? (RUNNING.test(ms.pipeline || '') ? 'Waiting for the pipeline to succeed.' : 'Merging…')
+      : (BLOCKED[ms.status] || 'Waiting for: ' + ms.status.replace(/_/g, ' ') + '.');
+    mbox.appendChild(mrow('auto', 'Set to auto-merge' + by,
+      'It merges into ' + ms.targetBranch + ' by itself once the pipeline succeeds and every check passes. ' + waits));
+    if (M.readOnly || !ms.canMerge) return;
+    var row = h('div', 'mact'), b = h('button', 'hbtn', 'Cancel auto-merge'), err = h('span', 'err');
+    b.type = 'button';
+    b.title = "Stop it from merging by itself; it can still be merged by hand";
+    b.addEventListener('click', function () {
+      b.disabled = true; b.textContent = 'Cancelling…'; err.textContent = '';
+      post('/cancel_auto_merge', {}).then(function (r) {
+        toast('Auto-merge cancelled.');
+        renderMerge(r.merge);
+      }, function (e) {
+        err.textContent = e.message;
+        b.disabled = false; b.textContent = 'Cancel auto-merge';
+      });
+    });
+    row.appendChild(b); row.appendChild(err);
+    mbox.appendChild(row);
+    // Look again now and then, so the box shows when it has merged.
+    if (autoChecks++ < 20) setTimeout(loadState, 15000);
+  }
+  var autoChecks = 0;
 
   function renderConflicts(ms) {
     mbox.classList.add('bad');
@@ -1504,32 +1550,50 @@ export const MR_CLIENT_SCRIPT = `
   function paintBlame(sec, nb, ob) {
     var times = [];
     [nb, ob].forEach(function (b) { if (b) b.commits.forEach(function (c) { if (c.time) times.push(c.time); }); });
-    var lo = Math.min.apply(null, times.concat([Infinity])), hi = Math.max.apply(null, times.concat([0]));
-    qa('.code > .dl', sec).forEach(function (r) {
-      var del = r.classList.contains('del'), b = del ? ob : nb;
-      var n = Number(r.querySelector(del ? '.lo' : '.ln').textContent);
-      var i = b && n ? b.lines[n - 1] : -1, c = i >= 0 && b ? b.commits[i] : null;
-      var el = r.querySelector('.bl');
-      if (!el) { el = h('a', 'bl'); r.insertBefore(el, r.firstChild); }
-      el.textContent = '';
-      if (!c) { el.removeAttribute('href'); el.removeAttribute('title'); el.removeAttribute('data-sha'); return; }
-      el.dataset.sha = c.sha;
-      el.href = commitUrl + c.sha;
-      el.target = '_blank';
-      el.rel = 'noopener';
-      el.title = c.sha.slice(0, 8) + ' · ' + c.author + ' · ' + (c.time ? new Date(c.time * 1000).toLocaleString() : '') + '\\n' + c.summary;
-      el.style.setProperty('--age', String(hi > lo && c.time ? (c.time - lo) / (hi - lo) : 1));
-      el.appendChild(h('span', 'ba', c.author));
-      el.appendChild(h('span', 'bs', c.summary));
-      el.appendChild(h('span', 'bt', c.time ? ago(c.time) : ''));
-    });
+    sec._blame = { nb: nb, lo: Math.min.apply(null, times.concat([Infinity])), hi: Math.max.apply(null, times.concat([0])) };
+    qa('.code > .dl', sec).forEach(function (r) { blameRow(sec, r, r.classList.contains('del') ? ob : nb); });
     blameRuns(sec);
+    blameSince(sec);
+    // "What changed since you viewed it" can come later; its rows get the blame too.
+    if (window.MutationObserver) new MutationObserver(function () { blameSince(sec); }).observe(sec, { childList: true, subtree: true });
+  }
+  /**
+   * The rows of what changed since the file was viewed: their added and unchanged lines are
+   * the head's, so they take its blame; their removed lines are from the version viewed,
+   * which isn't blamed, and keep an empty cell so the code stays in line.
+   */
+  function blameSince(sec) {
+    var x = sec._blame;
+    qa('.since .dl', sec).forEach(function (r) {
+      if (r.querySelector('.bl')) return;
+      blameRow(sec, r, r.classList.contains('del') ? null : x.nb);
+    });
+    qa('.since', sec).forEach(function (box) { blameRuns(sec, box); });
+  }
+  function blameRow(sec, r, b) {
+    var x = sec._blame, lo = x.lo, hi = x.hi;
+    var del = r.classList.contains('del');
+    var n = Number(r.querySelector(del ? '.lo' : '.ln').textContent);
+    var i = b && n ? b.lines[n - 1] : -1, c = i >= 0 && b ? b.commits[i] : null;
+    var el = r.querySelector('.bl');
+    if (!el) { el = h('a', 'bl'); r.insertBefore(el, r.firstChild); }
+    el.textContent = '';
+    if (!c) { el.removeAttribute('href'); el.removeAttribute('title'); el.removeAttribute('data-sha'); return; }
+    el.dataset.sha = c.sha;
+    el.href = commitUrl + c.sha;
+    el.target = '_blank';
+    el.rel = 'noopener';
+    el.title = c.sha.slice(0, 8) + ' · ' + c.author + ' · ' + (c.time ? new Date(c.time * 1000).toLocaleString() : '') + '\\n' + c.summary;
+    el.style.setProperty('--age', String(hi > lo && c.time ? (c.time - lo) / (hi - lo) : 1));
+    el.appendChild(h('span', 'ba', c.author));
+    el.appendChild(h('span', 'bs', c.summary));
+    el.appendChild(h('span', 'bt', c.time ? ago(c.time) : ''));
   }
   /** A commit shows on the first line of each run of its lines that are on screen together. */
-  function blameRuns(sec) {
-    var prev = null, whole = sec.classList.contains('whole');
-    [].forEach.call(sec.querySelector('.code').children, function (r) {
-      if (r.classList.contains('gap')) { if (!whole) prev = null; return; }
+  function blameRuns(sec, box) {
+    var prev = null, whole = !box && sec.classList.contains('whole');
+    [].forEach.call((box || sec.querySelector('.code')).children, function (r) {
+      if (r.classList.contains('gap') || r.classList.contains('sgap')) { if (!whole) prev = null; return; }
       if (!r.classList.contains('dl') || (!whole && G.hiddenRow(r))) return; // comment threads and folded lines keep the run going
       var el = r.querySelector('.bl'), sha = el && el.dataset.sha || null;
       if (el) el.classList.toggle('cont', !!sha && sha === prev);

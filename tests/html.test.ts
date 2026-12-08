@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll } from "vitest";
-import { changeVersion, folderTree, renderHtml, startsRtl } from "../src/interfaces/html/render-html.js";
+import { changeVersion, changesSinceHtml, folderTree, renderHtml, startsRtl } from "../src/interfaces/html/render-html.js";
 import { STYLE } from "../src/interfaces/html/html-style.js";
 import { XCODE_DARK, XCODE_LIGHT, XCODE_STYLE } from "../src/interfaces/html/xcode-style.js";
 import { TreeSitterEngine } from "../src/infrastructure/parsers/tree-sitter/engine.js";
@@ -139,6 +139,17 @@ describe("renderHtml", () => {
     expect(html.match(/<input type="checkbox" class="fv">/g)).toHaveLength(1);
     expect(html).toContain("'file:' + sec.dataset.path");
     expect(pageData(html).key).toBe(`diffmap:viewed:${sha("a")}..${sha("b")}`);
+  });
+
+  it("shows a file's changes since it was viewed: the changed lines and a few around them", () => {
+    const lines: DiffLine[] = Array.from({ length: 20 }, (_, i) => ({ type: "ctx" as const, oldLine: i + 1, newLine: i + 1, text: `line ${i + 1} <x>` }));
+    lines.splice(10, 1, { type: "del", oldLine: 11, newLine: null, text: "old" }, { type: "add", oldLine: null, newLine: 11, text: "new" });
+    const html = changesSinceHtml({ path: "notes.txt", status: "modified", lines });
+    expect(html.match(/class="dl /g)).toHaveLength(8); // 3 + the change (2) + 3
+    expect(html).toContain('<div class="sgap">⋯ 7 unchanged lines</div>');
+    expect(html).toContain('<div class="sgap">⋯ 6 unchanged lines</div>');
+    expect(html).toContain("line 8 &lt;x&gt;");
+    expect(html).not.toContain("line 7 ");
   });
 
   it("gives each file's change a version, so 'viewed' can reset when it changes again", () => {

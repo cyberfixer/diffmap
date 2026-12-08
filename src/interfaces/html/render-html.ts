@@ -617,6 +617,7 @@ export function renderHtml(
           iid: mrPage.mr.iid,
           projectPath: mrPage.mr.projectPath,
           headSha: mrPage.mr.diffRefs.headSha,
+          baseSha: mrPage.mr.diffRefs.baseSha,
           targetBranch: mrPage.mr.targetBranch,
           sourceBranch: mrPage.mr.sourceBranch,
           milestone: mrPage.mr.milestone ?? null,
@@ -850,4 +851,37 @@ function exactNote(result: AnalysisResult, indexState?: string): string {
   return x.exact === 0
     ? `<span class="calls" title="${title}">Calls: matched by name</span>`
     : `<span class="calls" title="${title}">Calls: exact in ${x.exact} of ${x.total} files</span>`;
+}
+
+/**
+ * The rows of a file's changes since a reviewer viewed it: the changed lines and
+ * NEAR unchanged lines around them, with a bar where unchanged lines are left out.
+ * Coloured like the cards of the page; the page puts them in the file's card.
+ */
+export function changesSinceHtml(view: FileView, highlighters: SyntaxHighlighterPort[] = []): string {
+  const hl = highlighters.find((h) => h.supportedExtensions.includes(extname(view.path)));
+  const tokens = hl ? highlightView(view, hl) : null;
+  const marks = intralineMarks(view.lines);
+  const near = new Array<boolean>(view.lines.length).fill(false);
+  view.lines.forEach((l, i) => {
+    if (l.type === "ctx") return;
+    for (let j = Math.max(0, i - NEAR); j <= Math.min(view.lines.length - 1, i + NEAR); j++) near[j] = true;
+  });
+  const rows: string[] = [];
+  const gap = (n: number) => `<div class="sgap">⋯ ${n} unchanged line${n === 1 ? "" : "s"}</div>`;
+  let hidden = 0;
+  view.lines.forEach((l, i) => {
+    if (!near[i]) {
+      hidden++;
+      return;
+    }
+    if (hidden) rows.push(gap(hidden));
+    hidden = 0;
+    const sign = l.type === "add" ? "+" : l.type === "del" ? "−" : "";
+    rows.push(
+      `<div class="dl ${l.type}"><span class="lo">${l.oldLine ?? ""}</span><span class="ln">${l.newLine ?? ""}</span><span class="sg">${sign}</span>${textCell(l.text, tokens?.[i], !hl, marks.get(i))}</div>`,
+    );
+  });
+  if (hidden) rows.push(gap(hidden));
+  return rows.join("");
 }

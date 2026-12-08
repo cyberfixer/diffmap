@@ -9,6 +9,8 @@ import {
   type MergeRequestEdit,
   type MergeRequestHostPort,
   type MergeRequestInfo,
+  type MergeRequestCounts,
+  type MergeRequestFilters,
   type MergeRequestOrder,
   type MergeRequestPeople,
   type MergeRequestState,
@@ -156,9 +158,49 @@ const toPipeline = (p: GlPipeline | null | undefined): Pipeline | null =>
 const PROJECT_ORDER: Record<ProjectOrder | "id", [string, string]> = { activity: ["last_activity_at", "desc"], name: ["name", "asc"], id: ["id", "asc"] };
 const MR_ORDER: Record<MergeRequestOrder, [string, string]> = {
   updated: ["updated_at", "desc"],
+  updated_asc: ["updated_at", "asc"],
   created: ["created_at", "desc"],
+  created_asc: ["created_at", "asc"],
   title: ["title", "asc"],
+  title_desc: ["title", "desc"],
 };
+
+/** GitLab's spelling of "none" and "any" in filters. */
+const anyOrNone = (v: string): string | null => (v === "none" ? "None" : v === "any" ? "Any" : null);
+
+/** The query parameters GitLab's list of merge requests takes for these filters. */
+export function mergeRequestFilterQuery(f: MergeRequestFilters): [string, string][] {
+  const q: [string, string][] = [];
+  if (f.search) {
+    q.push(["search", f.search]);
+    if (f.searchIn) q.push(["in", f.searchIn]);
+  }
+  if (f.author) q.push(["author_username", f.author]);
+  if (f.notAuthor) q.push(["not[author_username]", f.notAuthor]);
+  if (f.notAssignee) q.push(["not[assignee_username]", f.notAssignee]);
+  if (f.notReviewer) q.push(["not[reviewer_username]", f.notReviewer]);
+  // "None" and "Any" go by id; GitLab takes a username only for a real person.
+  if (f.assignee) q.push(anyOrNone(f.assignee) ? ["assignee_id", anyOrNone(f.assignee)!] : ["assignee_username", f.assignee]);
+  if (f.reviewer) q.push(anyOrNone(f.reviewer) ? ["reviewer_id", anyOrNone(f.reviewer)!] : ["reviewer_username", f.reviewer]);
+  if (f.labels?.length) {
+    const special = f.labels.length === 1 ? anyOrNone(f.labels[0]) : null;
+    q.push(["labels", special ?? f.labels.join(",")]);
+  }
+  if (f.notLabels?.length) q.push(["not[labels]", f.notLabels.join(",")]);
+  if (f.milestone) q.push(["milestone", anyOrNone(f.milestone) ?? f.milestone]);
+  if (f.notMilestone) q.push(["not[milestone]", f.notMilestone]);
+  if (f.draft) q.push(["wip", f.draft]);
+  if (f.sourceBranch) q.push(["source_branch", f.sourceBranch]);
+  if (f.targetBranch) q.push(["target_branch", f.targetBranch]);
+  // Days are whole days, in UTC.
+  if (f.createdAfter) q.push(["created_after", `${f.createdAfter}T00:00:00Z`]);
+  if (f.createdBefore) q.push(["created_before", `${f.createdBefore}T23:59:59Z`]);
+  if (f.updatedAfter) q.push(["updated_after", `${f.updatedAfter}T00:00:00Z`]);
+  if (f.updatedBefore) q.push(["updated_before", `${f.updatedBefore}T23:59:59Z`]);
+  if (f.myReaction) q.push(["my_reaction_emoji", anyOrNone(f.myReaction) ?? f.myReaction]);
+  if (f.notMyReaction) q.push(["not[my_reaction_emoji]", f.notMyReaction]);
+  return q;
+}
 
 
 const repositoryBytes = (p: GlProject): number | null =>
@@ -235,6 +277,9 @@ export function toMergeState(m: GlMergeRequestFull): MergeState {
     mergedBy: merger ? person(merger) : null,
     mergedAt: m.merged_at ?? null,
     autoMerge: Boolean(m.merge_when_pipeline_succeeds),
+    // While it waits to merge, merge_user is whoever set auto-merge.
+    autoMergeBy: m.merge_when_pipeline_succeeds && m.state === "opened" && m.merge_user ? person(m.merge_user) : null,
+    pipeline: m.head_pipeline?.status ?? null,
     headSha: m.sha ?? m.diff_refs?.head_sha ?? "",
     targetBranch: m.target_branch,
   };
@@ -424,7 +469,7 @@ export class GitLabClient implements MergeRequestHostPort {
 
   async listMergeRequests(
     projectPath: string,
-    opts: { state?: MergeRequestState; search?: string; page?: number; perPage?: number; order?: MergeRequestOrder } = {},
+    opts: { state?: MergeRequestState; search?: string; page?: number; perPage?: number; order?: MergeRequestOrder; filters?: MergeRequestFilters } = {},
   ): Promise<Page<MergeRequestSummary>> {
     const [orderBy, sort] = MR_ORDER[opts.order ?? "updated"];
     const q = new URLSearchParams({
@@ -435,11 +480,33 @@ export class GitLabClient implements MergeRequestHostPort {
       with_labels_details: "true",
     });
     if (opts.search) q.set("search", opts.search);
+    for (const [k, v] of mergeRequestFilterQuery(opts.filters ?? {})) q.set(k, v);
     return this.page<GlMergeRequest, MergeRequestSummary>(
       `/projects/${encodeURIComponent(projectPath)}/merge_requests?${q}`,
       opts.page ?? 1,
       toMergeRequestSummary,
     );
+  }
+
+  async countMergeRequests(projectPath: string, filters: MergeRequestFilters): Promise<MergeRequestCounts> {
+    const states: MergeRequestState[] = ["opened", "merged", "closed", "all"];
+    const counts = await Promise.all(
+      states.map(async (state) => {
+        const q = new URLSearchParams({ state, per_page: "1" });
+        for (const [k, v] of mergeRequestFilterQuery(filters)) q.set(k, v);
+        const { headers } = await this.request<unknown[]>("GET", `/projects/${encodeURIComponent(projectPath)}/merge_requests?${q}`);
+        // GitLab leaves the total out when counting would be slow (over 10,000).
+        const total = headers.get("x-total");
+        return total === null || total === "" || Number.isNaN(Number(total)) ? null : Number(total);
+      }),
+    );
+    return Object.fromEntries(states.map((s, i) => [s, counts[i]])) as MergeRequestCounts;
+  }
+
+  async searchBranches(projectPath: string, query: string): Promise<string[]> {
+    const q = new URLSearchParams({ per_page: "20", ...(query ? { search: query } : {}) });
+    const list = await this.call<{ name: string }[]>("GET", `/projects/${encodeURIComponent(projectPath)}/repository/branches?${q}`);
+    return list.map((b) => b.name);
   }
 
   async getPipeline(projectPath: string, iid: number): Promise<Pipeline | null> {
@@ -688,6 +755,17 @@ export class GitLabClient implements MergeRequestHostPort {
       return toMergeState(await this.call<GlMergeRequestFull>("PUT", `${this.mrPath(projectPath, iid)}/merge`, body));
     } catch (err) {
       if (err instanceof HostError && MERGE_REFUSED[err.status]) throw new HostError(err.message, 409, MERGE_REFUSED[err.status]);
+      throw err;
+    }
+  }
+
+  async cancelAutoMerge(projectPath: string, iid: number): Promise<MergeState> {
+    try {
+      // The same endpoint on every GitLab version, before and after auto-merge got its name.
+      return toMergeState(await this.call<GlMergeRequestFull>("POST", `${this.mrPath(projectPath, iid)}/cancel_merge_when_pipeline_succeeds`));
+    } catch (err) {
+      if (err instanceof HostError && err.status === 406) return this.getMergeState(projectPath, iid); // it wasn't set (any more)
+      if (err instanceof HostError && err.status === 401) throw new HostError(err.message, 403, "You aren't allowed to cancel this auto-merge.");
       throw err;
     }
   }
