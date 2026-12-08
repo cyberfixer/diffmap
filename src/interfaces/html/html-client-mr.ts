@@ -823,8 +823,44 @@ export const MR_CLIENT_SCRIPT = `
     }).catch(function () { toast('Could not send the report. Try again in a moment.'); });
   }
 
-  // Missing: the reviewer clicks the line in the code that uses it.
-  var picking = null, pickBar = null;
+  /**
+   * Nothing is sent on one click: a dialog shows the line and what will be reported, and
+   * waits for "Report". opts: title, text, file, line, code, more (an extra button: [label, fn]), send.
+   */
+  function confirmReport(opts) {
+    var dlg = h('dialog', 'cdlg rpdlg');
+    dlg.setAttribute('aria-label', opts.title);
+    dlg.appendChild(h('h2', '', opts.title));
+    var body = h('div', 'dbody');
+    body.appendChild(h('p', '', opts.text));
+    var ln = h('div', 'rpline');
+    ln.appendChild(h('div', 'rpwhere mono', opts.file + (opts.line ? ':' + opts.line : '')));
+    ln.appendChild(h('pre', 'mono', (opts.code || '').trim() || '(empty line)'));
+    body.appendChild(ln);
+    body.appendChild(h('p', 'rpnote', 'Only the shape of the case is sent to diffmap’s admins, to improve how usages are found: ' +
+      'the languages, the kind of symbol, how the call is written. Not the code, names or paths.'));
+    dlg.appendChild(body);
+    var row = h('div', 'row'), no = h('button', 'hbtn', 'Cancel'), ok = h('button', 'hbtn primary', 'Report');
+    no.type = ok.type = 'button';
+    if (opts.more) {
+      var mb = h('button', 'hbtn rpmore', opts.more[0]);
+      mb.type = 'button';
+      mb.addEventListener('click', function () { dlg.close(); opts.more[1](); });
+      row.appendChild(mb);
+    }
+    row.appendChild(no); row.appendChild(ok);
+    dlg.appendChild(row);
+    no.addEventListener('click', function () { dlg.close(); });
+    ok.addEventListener('click', function () { dlg.close(); opts.send(); });
+    dlg.addEventListener('keydown', function (e) { if (e.key === 'Escape') e.stopPropagation(); });
+    dlg.addEventListener('close', function () { dlg.remove(); if (opts.closed) opts.closed(); });
+    document.body.appendChild(dlg);
+    dlg.showModal();
+    no.focus(); // Enter right away cancels, it doesn't send
+  }
+
+  // Missing: the reviewer clicks the line in the code that uses it, then confirms.
+  var picking = null, pickBar = null, pickMsg = null;
   function stopPick() {
     picking = null;
     document.body.classList.remove('picking');
@@ -836,8 +872,13 @@ export const MR_CLIENT_SCRIPT = `
     document.body.classList.add('picking');
     pickBar = h('div', 'pickbar');
     pickBar.setAttribute('role', 'status');
-    pickBar.appendChild(h('span', '', 'Click the line that uses ' + D.syms[k].name + ' but is not listed.'));
-    var x = h('button', 'link', 'Cancel'); x.type = 'button'; x.addEventListener('click', stopPick);
+    var t = h('div', 'ptx');
+    var b = h('b', '', 'Report a missing usage of ' + D.syms[k].name);
+    t.appendChild(b);
+    pickMsg = h('span', '', 'Click the line in the code that uses it but isn’t listed under Usages. You can check it before it is sent.');
+    t.appendChild(pickMsg);
+    pickBar.appendChild(t);
+    var x = h('button', 'hbtn', 'Cancel'); x.type = 'button'; x.title = 'Cancel (Esc)'; x.addEventListener('click', stopPick);
     pickBar.appendChild(x);
     var main = document.querySelector('.main');
     (main || document.body).insertBefore(pickBar, byId('ed'));
@@ -847,20 +888,41 @@ export const MR_CLIENT_SCRIPT = `
     var row = e.target.closest && e.target.closest('#ed .dl');
     if (!row) return;
     e.preventDefault(); e.stopPropagation();
-    var sec = row.closest('.fsec'), file = sec ? sec.getAttribute('data-path') : D.syms[picking].file;
-    var k = picking;
+    var k = picking, sy = D.syms[k];
+    var sec = row.closest('.fsec'), file = sec ? sec.getAttribute('data-path') : sy.file;
+    var lnEl = row.querySelector('.ln'), line = lnEl ? lnEl.textContent : '';
+    // Not a missing usage: say so and keep picking.
+    var why = file === sy.file && String(sy.line) === line ? 'That is where ' + sy.name + ' is defined.'
+      : sy.refs.some(function (r) { return r.file === file && String(r.line) === line; }) ? 'That line is already listed under Usages.' : '';
+    if (why) {
+      pickMsg.textContent = why + ' Click another line, or Cancel.';
+      return;
+    }
     stopPick();
-    sendReport(buildReport('missing', k, file, rowText(row), true, null), function () {});
+    row.classList.add('picked');
+    confirmReport({
+      title: 'Report a missing usage',
+      text: 'This line uses ' + sy.name + ', but diffmap doesn’t list it under Usages.',
+      file: G.lp(file), line: line, code: rowText(row),
+      more: ['Pick another line', function () { startPick(k); }],
+      closed: function () { row.classList.remove('picked'); },
+      send: function () { sendReport(buildReport('missing', k, file, rowText(row), true, null), function () {}); }
+    });
   }, true);
   document.addEventListener('keydown', function (e) { if (picking !== null && e.key === 'Escape') { e.stopPropagation(); stopPick(); } }, true);
 
   document.addEventListener('diffmap:report', function (e) {
     var d = e.detail;
     if (d.kind === 'missing') { startPick(d.sym); return; }
-    var r = D.syms[d.sym].refs[d.ref];
+    var sy = D.syms[d.sym], r = sy.refs[d.ref];
     if (!r) return;
     var tag = r.bad ? 'removed' : r.impl ? 'implements' : r.type ? 'type' : 'call';
-    sendReport(buildReport('wrong', d.sym, r.file, r.text, !r.out, tag), function () { G.markReported(d.sym, d.ref); });
+    confirmReport({
+      title: 'Report a wrong usage',
+      text: 'diffmap lists this line as a usage of ' + sy.name + '. Report it if it isn’t one (for example, it uses something else with the same name).',
+      file: G.lp(r.file), line: r.line, code: r.text,
+      send: function () { sendReport(buildReport('wrong', d.sym, r.file, r.text, !r.out, tag), function () { G.markReported(d.sym, d.ref); }); }
+    });
   });
 
   // ── the Overview tab: description, activity, a comment box, the changes in short ──

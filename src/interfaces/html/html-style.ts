@@ -100,6 +100,16 @@ export const STYLE = `
              border-bottom:1px solid var(--line); font-size:14px; }
   body.picking #ed .dl { cursor:crosshair; }
   body.picking #ed .dl:hover { outline:2px solid var(--confirm); outline-offset:-2px; }
+  .pickbar .ptx { flex:1; min-width:0; display:flex; flex-direction:column; gap:2px; }
+  .pickbar .ptx span { color:var(--muted); font-size:13px; }
+  #ed .dl.picked { outline:2px solid var(--confirm); outline-offset:-2px; background:var(--accent-bg); }
+  /* Reporting a usage: the line, and what is sent, before anything is. */
+  .rpdlg .dbody p { padding:16px 16px 0; }
+  .rpdlg .rpline { margin:12px 16px 0; border:1px solid var(--line); border-radius:4px; overflow:hidden; }
+  .rpdlg .rpwhere { padding:6px 10px; background:var(--side); border-bottom:1px solid var(--line); color:var(--muted); font-size:12px; }
+  .rpdlg pre { margin:0; padding:8px 10px; font-size:12.5px; white-space:pre-wrap; overflow-wrap:anywhere; max-height:120px; overflow:auto; }
+  .rpdlg .rpnote { padding-bottom:16px; font-size:12.5px; color:var(--muted); }
+  .rpdlg .rpmore { margin-right:auto; }
 
   /* ── merge request: Overview and Changes tabs ── */
   .mrtabs { display:flex; gap:4px; padding:0 24px; border-top:1px solid var(--line); }
