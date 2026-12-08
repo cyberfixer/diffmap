@@ -272,6 +272,9 @@ export function toMergeState(m: GlMergeRequestFull): MergeState {
     mergedBy: merger ? person(merger) : null,
     mergedAt: m.merged_at ?? null,
     autoMerge: Boolean(m.merge_when_pipeline_succeeds),
+    // While it waits to merge, merge_user is whoever set auto-merge.
+    autoMergeBy: m.merge_when_pipeline_succeeds && m.state === "opened" && m.merge_user ? person(m.merge_user) : null,
+    pipeline: m.head_pipeline?.status ?? null,
     headSha: m.sha ?? m.diff_refs?.head_sha ?? "",
     targetBranch: m.target_branch,
   };
@@ -726,6 +729,17 @@ export class GitLabClient implements MergeRequestHostPort {
       return toMergeState(await this.call<GlMergeRequestFull>("PUT", `${this.mrPath(projectPath, iid)}/merge`, body));
     } catch (err) {
       if (err instanceof HostError && MERGE_REFUSED[err.status]) throw new HostError(err.message, 409, MERGE_REFUSED[err.status]);
+      throw err;
+    }
+  }
+
+  async cancelAutoMerge(projectPath: string, iid: number): Promise<MergeState> {
+    try {
+      // The same endpoint on every GitLab version, before and after auto-merge got its name.
+      return toMergeState(await this.call<GlMergeRequestFull>("POST", `${this.mrPath(projectPath, iid)}/cancel_merge_when_pipeline_succeeds`));
+    } catch (err) {
+      if (err instanceof HostError && err.status === 406) return this.getMergeState(projectPath, iid); // it wasn't set (any more)
+      if (err instanceof HostError && err.status === 401) throw new HostError(err.message, 403, "You aren't allowed to cancel this auto-merge.");
       throw err;
     }
   }

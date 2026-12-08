@@ -168,6 +168,10 @@ export const STYLE = `
   .mic.bad { background:var(--del-fg); } .mic.bad::after { content:"!"; }
   .mic.warn { background:#c17d10; } .mic.warn::after { content:"!"; }
   .mic.merged { background:#7b58cf; } .mic.merged::after { content:"✓"; }
+  /* Auto-merge: a clock, in the accent colour. */
+  .mic.auto { background:var(--accent); }
+  .mic.auto::after { content:""; width:14px; height:14px;
+    background:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='white' stroke-width='1.8' stroke-linecap='round'%3E%3Ccircle cx='8' cy='8' r='6'/%3E%3Cpath d='M8 4.5V8l2.4 1.6'/%3E%3C/svg%3E") center / 14px no-repeat; }
   .mic.neutral { background:none; border:2px solid var(--line-strong); width:18px; height:18px; margin:2px; }
   .mic.wait { background:none; border:2px solid var(--line-strong); border-top-color:var(--accent); animation:mspin 1s linear infinite; width:18px; height:18px; margin:2px; }
   @keyframes mspin { to { transform:rotate(360deg); } }

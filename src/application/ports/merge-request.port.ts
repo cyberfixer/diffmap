@@ -234,7 +234,12 @@ export interface MergeState {
   /** Merged already, or set to merge when its pipeline succeeds. */
   mergedBy?: Person | null;
   mergedAt?: string | null;
+  /** Set to merge by itself once the pipeline succeeds and every check passes. */
   autoMerge?: boolean;
+  /** Who set it to auto-merge. */
+  autoMergeBy?: Person | null;
+  /** The status of the head commit's pipeline (running, pending, success, failed...), or null when there is none. */
+  pipeline?: string | null;
   headSha: string;
   targetBranch: string;
 }
@@ -244,7 +249,7 @@ export interface MergeOptions {
   sha: string;
   squash: boolean;
   removeSourceBranch: boolean;
-  /** Merge once the pipeline succeeds, rather than now. */
+  /** Auto-merge: merge once the pipeline succeeds and every check passes, rather than now. */
   whenPipelineSucceeds: boolean;
 }
 
@@ -369,6 +374,8 @@ export interface MergeRequestHostPort {
   getMergeState?(projectPath: string, iid: number): Promise<MergeState>;
   /** Merge (or set to merge when the pipeline succeeds). */
   merge?(projectPath: string, iid: number, opts: MergeOptions): Promise<MergeState>;
+  /** Stop an auto-merge that was set. */
+  cancelAutoMerge?(projectPath: string, iid: number): Promise<MergeState>;
   /** The reviewers and where each one's review stands. */
   reviewerStates?(projectPath: string, iid: number): Promise<ReviewerState[]>;
   /**

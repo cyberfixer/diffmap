@@ -249,6 +249,25 @@ describe("GitLabClient", () => {
       .rejects.toMatchObject({ userMessage: expect.stringContaining("New commits were pushed") });
   });
 
+  it("sets auto-merge, says who set it and what the pipeline is doing, and cancels it", async () => {
+    const waiting = {
+      ...MR_JSON, sha: "h".repeat(40), detailed_merge_status: "ci_still_running", merge_when_pipeline_succeeds: true,
+      merge_user: { name: "Ali", username: "ali" }, head_pipeline: { id: 9, status: "running", web_url: "p" }, user: { can_merge: true },
+    };
+    let cancelled = 0;
+    const f = fakeFetch({
+      [`GET ${MR_PATH}`]: () => [200, cancelled ? { ...waiting, merge_when_pipeline_succeeds: false, merge_user: null } : waiting],
+      [`POST ${MR_PATH}/cancel_merge_when_pipeline_succeeds`]: () => (cancelled++ ? [406, { message: "406 Not Acceptable" }] : [201, { ...waiting, merge_when_pipeline_succeeds: false, merge_user: null }]),
+    });
+    const gl = new GitLabClient("https://gitlab.test", async () => "t", f.impl);
+    expect(await gl.getMergeState("team/api", 42)).toMatchObject({
+      autoMerge: true, autoMergeBy: { name: "Ali", username: "ali" }, pipeline: "running", status: "ci_still_running",
+    });
+    expect(await gl.cancelAutoMerge("team/api", 42)).toMatchObject({ autoMerge: false, autoMergeBy: null });
+    // Not set any more (someone else cancelled it): the state as it is now.
+    expect(await gl.cancelAutoMerge("team/api", 42)).toMatchObject({ autoMerge: false });
+  });
+
   it("requests changes as a reviewer, with a review that carries the comment", async () => {
     const sent: { method: string; path: string; body: unknown }[] = [];
     const log = (method: string, path: string, res: [number, unknown]) => (b: unknown) => (sent.push({ method, path, body: b }), res);

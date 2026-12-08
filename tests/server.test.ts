@@ -143,6 +143,10 @@ beforeAll(async () => {
       state: "opened", status: "conflict", hasConflicts: true, canMerge: true, draft: false, squash: false,
       removeSourceBranch: true, headSha: mr.diffRefs.headSha, targetBranch: "main",
     }),
+    cancelAutoMerge: async (_p, iid) => {
+      asked.notes.push({ cancelAutoMerge: iid });
+      return { state: "opened", status: "ci_still_running", hasConflicts: false, canMerge: true, draft: false, squash: false, removeSourceBranch: true, headSha: "a".repeat(40), targetBranch: "main", autoMerge: false };
+    },
     merge: async (_p, _i, o) => {
       asked.notes.push({ merge: o });
       return { state: "merged", status: "not_open", hasConflicts: false, canMerge: true, draft: false, squash: o.squash, removeSourceBranch: o.removeSourceBranch, headSha: o.sha, targetBranch: "main", mergedBy: { name: "Ali R", username: "ali" } };
@@ -415,6 +419,11 @@ describe("diffmap service", () => {
     expect((await m.json()).merge.state).toBe("merged");
     expect(asked.notes).toEqual([{ merge: { sha: "a".repeat(40), squash: true, removeSourceBranch: false, whenPipelineSucceeds: false } }]);
     expect((await postJson(`${api}/merge`, cookie, { sha: "not a sha" })).status).toBe(400);
+    // An auto-merge can be cancelled from here too.
+    asked.notes.length = 0;
+    const c = await postJson(`${api}/cancel_auto_merge`, cookie, {});
+    expect((await c.json()).merge).toMatchObject({ autoMerge: false });
+    expect(asked.notes).toEqual([{ cancelAutoMerge: 42 }]);
     expect((await get(`${api}/merge`, cookie)).status).toBe(405);
     expect((await get(`${api}/state`)).status).toBe(401);
   });

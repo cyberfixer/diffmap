@@ -266,9 +266,17 @@ In full mode you can also:
   them to review again (GitLab's GraphQL `mergeRequestReviewerRereview`).
 - **Merge:** the Overview's merge box says whether GitLab will merge it now and,
   if not, what blocks it (approvals, pipeline, unresolved threads, draft, rebase…).
-  With the right to merge you get **Merge** (or **Set to auto-merge** while the
-  pipeline runs), with **Delete source branch** and **Squash commits**. It merges
-  the commit you reviewed: if newer commits arrived, it asks you to reload first.
+  With the right to merge you get **Merge**, with **Delete source branch** and
+  **Squash commits**. It merges the commit you reviewed: if newer commits arrived,
+  it asks you to reload first.
+- **Auto-merge:** **Set to auto-merge** makes GitLab merge it by itself once the
+  pipeline succeeds and every check passes. It is offered while the pipeline is
+  still running (next to **Merge now**, which doesn't wait) and when only things
+  auto-merge can wait for block it: the pipeline, approvals, unresolved threads,
+  draft, requested changes, or other merge requests that must go first (GitLab
+  before 17 waits for the pipeline only, and refuses the rest). Once set, the box
+  says who set it and what it is waiting for, has **Cancel auto-merge**, and
+  shows when it has merged.
 - **Merge conflicts:** shown in red in the merge box and in the title, with the
   files that conflict (worked out with `git merge-tree` on diffmap's copy of the
   code against the target branch as it is now) and a link to resolve them in GitLab.

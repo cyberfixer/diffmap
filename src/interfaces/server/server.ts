@@ -68,7 +68,7 @@ export interface AppDeps {
 const COOKIE = "diffmap_session";
 const MR_API = /^\/api\/(.+?)\/-\/merge_requests\/(\d+)\/(discussions|approve|unapprove|viewed|since|status|labels|members|milestones|details|discussions\/([^/]+)\/notes)$/;
 /** Merging, requesting changes, and what the Overview shows about them (the stack, reviewers, conflicts). */
-const REVIEW_API = /^\/api\/(.+?)\/-\/merge_requests\/(\d+)\/(merge|request_changes|state|conflicts|subscribe|rereview)$/;
+const REVIEW_API = /^\/api\/(.+?)\/-\/merge_requests\/(\d+)\/(merge|cancel_auto_merge|request_changes|state|conflicts|subscribe|rereview)$/;
 /** One comment (PUT: edit, DELETE: delete, POST …/award: react), or one thread (POST …/resolve). */
 const NOTE_API = /^\/api\/(.+?)\/-\/merge_requests\/(\d+)\/(?:notes\/(\d+)(\/award)?|discussions\/([^/]+)\/resolve)$/;
 /** GitLab's emoji names, e.g. "thumbsup", "+1", "white_check_mark". */
@@ -825,6 +825,12 @@ export function createApp(deps: AppDeps): Server {
           whenPipelineSucceeds: flag("whenPipelineSucceeds"),
         });
         log(`${flag("whenPipelineSucceeds") ? "auto-merge" : "merge"}: ${who}`);
+        return json(res, 200, { merge });
+      }
+      if (what === "cancel_auto_merge") {
+        if (!client.cancelAutoMerge) throw new HttpError(501, "Not available.");
+        const merge = await client.cancelAutoMerge(mr.projectPath, iid);
+        log(`cancel auto-merge: ${who}`);
         return json(res, 200, { merge });
       }
       // request_changes
