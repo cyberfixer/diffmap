@@ -173,7 +173,7 @@ flowchart LR
   R["render-html.ts<br/>files, sidebar, header<br/>+ a DIFFMAP data object"] --> P["the page"]
   S["html-style.ts<br/>colours (light/dark), layout"] --> P
   C["html-client.ts<br/>selection, back/forward,<br/>usages panel, folding, viewed"] --> P
-  M["html-client-mr.ts<br/>comments, replies, reactions,<br/>edit, delete, resolve ✓, approve,<br/>request changes, re-request review,<br/>merge, stack, sidebar<br/>(service only)"] --> P
+  M["html-client-mr.ts<br/>comments, replies, reactions,<br/>edit, delete, resolve ✓, approve,<br/>request changes, re-request review,<br/>merge, stack, sidebar, blame,<br/>Overview while the changes load<br/>(service only)"] --> P
   T["theme.ts, xcode-style.ts<br/>Auto / Light / Dark button,<br/>Xcode's colours button"] --> P
 ```
 
@@ -255,11 +255,11 @@ sequenceDiagram
   UC->>GL: is there a diffmap-index CI job for this commit?
   UC->>RC: fetch the code of base and head
   UC->>W: analyse (off the main thread)
-  S-->>B: progress screen (polls /status)
-  W-->>UC: AnalysisResult (cached per base..head)
-  B->>S: reload
   S->>GL: comments, approvals
-  S-->>B: the map, with comments and Approve
+  S-->>B: the Overview at once; the Changes tab shows the progress (polls /status)
+  W-->>UC: AnalysisResult (cached per base..head)
+  B->>S: load the page again, in the background
+  S-->>B: the map; shown when the reviewer opens Changes
 ```
 
 | Part | File | What it does |
@@ -267,8 +267,8 @@ sequenceDiagram
 | Settings | [server/config.ts](src/interfaces/server/config.ts) | Reads `GITLAB_URL`, the client id/secret (`GITLAB_CLIENT_*`), `PUBLIC_URL`, folders, size limits, worker count, index job name. |
 | Sign-in | [gitlab/gitlab-oauth.ts](src/infrastructure/gitlab/gitlab-oauth.ts), [server/sessions.ts](src/interfaces/server/sessions.ts) | **Full mode:** "Sign in with GitLab" (authorization code + PKCE + one-time state); tokens refresh shortly before they expire. **View-only mode** (no client ID/secret configured): each person pastes their own access token at `/auth/token`; diffmap checks it and its scopes with GitLab. Either way, sessions and tokens are kept **in memory only**: a restart signs everyone out. |
 | GitLab API | [gitlab/gitlab-client.ts](src/infrastructure/gitlab/gitlab-client.ts) | The user's projects (with or without their size), a project's merge requests (with label colours), MR details (labels, assignees, reviewers, milestone, head pipeline), labels, milestones, members, participants, updating labels/assignees/reviewers/milestone, notifications (subscribe), re-requesting a review (GraphQL), discussions (with reactions, read in one GraphQL query), new comments, replies, editing and deleting comments, reactions, resolving threads, reviewer states and requesting changes (Draft Notes API), merge status and merging, stacks (merge requests that target each other's branches), approvals, and finding the CI index, all **as the signed-in user**. |
-| Code | [git/git-repo-cache.ts](src/infrastructure/git/git-repo-cache.ts) | One bare git repo per project on the data volume. Fetches only the target branch and `refs/merge-requests/<iid>/head`, with the user's token. Reports git's progress, and stops a download that grows past `MAX_REPO_GB`. Lists the files that conflict with the target branch (fetched again, then `git merge-tree`, git 2.38+). |
-| Jobs and cache | [review-merge-request.ts](src/application/use-cases/review-merge-request.ts) | Getting an MR ready runs as a background job with a status the progress screen polls. Results are cached per `project@base..head` (last 20). Without an index, it looks again after a minute in case CI finished. |
+| Code | [git/git-repo-cache.ts](src/infrastructure/git/git-repo-cache.ts) | One bare git repo per project on the data volume. Fetches only the target branch and `refs/merge-requests/<iid>/head`, with the user's token. Reports git's progress, and stops a download that grows past `MAX_REPO_GB`. Lists the files that conflict with the target branch (fetched again, then `git merge-tree`, git 2.38+). Blames a file (`git blame --porcelain`, at the head or the merge base, kept in memory) for the **Blame** button (`GET …/blame?path=&side=new\|old`). |
+| Jobs and cache | [review-merge-request.ts](src/application/use-cases/review-merge-request.ts) | Getting an MR ready runs as a background job with a status the page polls. Until it is ready the page is the Overview only (`pending` in `MrPage`; the Changes tab shows the progress); once it is, the page loads the full page in the background and puts it in place (`document.write`) when the reviewer opens Changes, loading it again first if a comment or approval was made from the page since. Results are cached per `project@base..head` (last 20). Without an index, it looks again after a minute in case CI finished. |
 | Worker threads | [worker/](src/infrastructure/worker/) | The analysis is heavy, synchronous work; it runs in worker threads (`ANALYSIS_WORKERS`, default 2, each limited to `ANALYSIS_MEMORY_MB`, default 2048) so the server keeps answering everyone else and one huge change cannot take it down. |
 | Dashboard | [server/dashboard-page.ts](src/interfaces/server/dashboard-page.ts) | `/dashboard` and `/api/dashboard`, for `ADMIN_USERS` only (it names projects and review titles). The review use case keeps what is running and the last 50 analyses; the worker pool and the repo cache report load and disk use; the server keeps its latest log lines. All in memory. |
 | Routes | [server/server.ts](src/interfaces/server/server.ts) | Pages (project list, a project's merge requests, the MR map), sign-in, and the JSON API used by the page (`/api/<project>/-/merge_requests/<iid>/…`: discussions, notes, approve, unapprove, viewed, status). In view-only mode the write routes answer 403 and the page has no comment box or Approve button. |

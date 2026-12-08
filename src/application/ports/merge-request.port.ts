@@ -365,6 +365,30 @@ export interface RepoCachePort {
    * is now; null when that can't be worked out (code not downloaded, old git).
    */
   conflicts?(mr: MergeRequestInfo, token: string): Promise<string[] | null>;
+  /**
+   * Who last changed each line of a file (`git blame`): on the "new" side at the MR's
+   * head, on the "old" side where the change starts from (the merge base). Null when
+   * the code isn't downloaded yet.
+   */
+  blame?(mr: MergeRequestInfo, side: "old" | "new", path: string): Promise<FileBlame | null>;
+}
+
+/** The commit that last changed some lines of a file. */
+export interface BlameCommit {
+  sha: string;
+  author: string;
+  /** When it was written (the author's time), in seconds since 1970. */
+  time: number;
+  /** The first line of its message. */
+  summary: string;
+}
+
+/** `git blame` of one file at one commit. */
+export interface FileBlame {
+  /** Each commit once. */
+  commits: BlameCommit[];
+  /** For each line of the file (line 1 first), its commit's index in `commits`; -1 when git said nothing. */
+  lines: number[];
 }
 
 /**

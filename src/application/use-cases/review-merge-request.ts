@@ -2,6 +2,7 @@ import {
   PositionRejectedError,
   RepoTooBigError,
   type Approvals,
+  type FileBlame,
   type IndexLookup,
   type LinePosition,
   type MergeRequestHostPort,
@@ -303,6 +304,16 @@ export class ReviewMergeRequestUseCase {
   async setApproval(host: MergeRequestHostPort, projectPath: string, iid: number, approve: boolean): Promise<Approvals> {
     const mr = await host.getMergeRequest(projectPath, iid);
     return approve ? host.approve(mr) : host.unapprove(mr);
+  }
+
+  /**
+   * Who last changed each line of a file in the MR: "new" at its head, "old" where the
+   * change starts from. Null when the code isn't downloaded yet (or can't be blamed).
+   */
+  async blame(host: MergeRequestHostPort, projectPath: string, iid: number, path: string, side: "old" | "new"): Promise<FileBlame | null> {
+    if (!this.repos.blame) return null;
+    const mr = await host.getMergeRequest(projectPath, iid); // also checks the user may see it
+    return this.repos.blame(mr, side, path);
   }
 
   /**

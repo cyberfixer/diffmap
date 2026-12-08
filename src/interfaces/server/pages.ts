@@ -9,7 +9,6 @@ import {
   type Person,
   type ProjectSummary,
 } from "../../application/ports/merge-request.port.js";
-import type { PreparingStatus } from "../../application/use-cases/review-merge-request.js";
 import type { FolderSummary, FolderView } from "../../application/project-tree.js";
 import { THEME_BOOT, THEME_BUTTON } from "../html/theme.js";
 import { BADGE_SCRIPT, BADGE_STYLE, avatarHtml, avatarTint, initials, labelPill } from "../html/badges.js";
@@ -605,89 +604,3 @@ export function errorPage(title: string, message: string, back = "/"): string {
   );
 }
 
-/**
- * Shown while an MR's code downloads and is analysed. It asks the server for
- * progress about once a second and reloads into the map when it is ready.
- */
-export function loadingPage(title: string, statusUrl: string, status: PreparingStatus): string {
-  return shell(
-    `${title} · diffmap`,
-    `<style>
-  .steps { list-style:none; padding:0; margin:20px 0 16px; display:flex; flex-direction:column; gap:4px; }
-  .steps li { display:flex; align-items:center; gap:12px; min-height:32px; color:var(--muted); }
-  .steps li::before { content:""; width:20px; height:20px; border-radius:999px; border:2px solid var(--line-strong); flex:none; }
-  .steps li.on { color:var(--fg); font-weight:600; }
-  .steps li.on::before { border-color:color-mix(in srgb, var(--confirm) 30%, var(--panel)); border-top-color:var(--confirm); animation:spin .8s linear infinite; }
-  @media (prefers-reduced-motion: reduce) { .steps li.on::before, .fill.unknown { animation:none; } }
-  .steps li.done { color:var(--text); }
-  .steps li.done::before { border-color:var(--ok); background:var(--ok) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='3.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 12.5l4.5 4.5L19 7.5'/%3E%3C/svg%3E") center / 12px no-repeat; }
-  @keyframes spin { to { transform:rotate(360deg); } }
-  .track { height:8px; border-radius:4px; background:var(--hover); overflow:hidden; position:relative; }
-  .fill { height:8px; width:0; border-radius:4px; background:var(--confirm); transition:width .4s; }
-  .fill.unknown { width:30%; position:absolute; animation:slide 1.4s ease-in-out infinite; }
-  @keyframes slide { from { left:-30%; } to { left:100%; } }
-  .detail { display:flex; justify-content:space-between; gap:12px; margin-top:8px; font-size:13px; color:var(--muted); }
-  .detail #step { color:var(--text); }
-  #err { display:none; }
-  #err .btn { width:auto; }
-</style>
-<h1>${esc(title)}</h1>
-<p>Getting this review ready. Big projects take longer the first time; after that only new commits are fetched.</p>
-<ol class="steps">
-  <li id="s1">Download the code</li>
-  <li id="s2">Analyse the changes</li>
-  <li id="s3">Open the map</li>
-</ol>
-<div class="track" role="progressbar" aria-label="Progress" id="bar"><div class="fill unknown" id="fill"></div></div>
-<div class="detail"><span id="step" aria-live="polite">${esc(status.step)}</span><span id="time"></span></div>
-<div class="detail"><span id="more">${esc(status.detail)}</span></div>
-<div id="err"><p class="err" id="errmsg" style="margin:16px 0 0"></p><button class="btn" type="button" onclick="location.reload()">Try again</button></div>
-<script>
-(function () {
-  var url = ${JSON.stringify(statusUrl).replace(/</g, "\\u003c")};
-  var started = ${status.startedAt};
-  function $(id) { return document.getElementById(id); }
-  function show(s) {
-    var at = s.state === 'downloading' ? 1 : s.state === 'analysing' ? 2 : 3;
-    [1, 2, 3].forEach(function (i) {
-      $('s' + i).className = i < at ? 'done' : i === at ? 'on' : '';
-    });
-    $('step').textContent = s.step;
-    $('more').textContent = s.detail || '';
-    var f = $('fill');
-    if (typeof s.percent === 'number') {
-      f.className = 'fill'; f.style.width = s.percent + '%';
-      $('bar').setAttribute('aria-valuenow', s.percent);
-    } else {
-      f.className = 'fill unknown'; f.style.width = '';
-      $('bar').removeAttribute('aria-valuenow');
-    }
-    if (s.startedAt) started = s.startedAt;
-  }
-  function tick() {
-    var sec = Math.max(0, Math.round((Date.now() - started) / 1000));
-    $('time').textContent = sec < 60 ? sec + ' s' : Math.floor(sec / 60) + ' min ' + (sec % 60) + ' s';
-  }
-  function poll() {
-    fetch(url, { credentials: 'same-origin' }).then(function (r) {
-      if (r.status === 401) { location.reload(); return null; }
-      return r.json();
-    }).then(function (s) {
-      if (!s) return;
-      if (s.error && !s.state) throw new Error(s.error);
-      show(s);
-      if (s.state === 'ready') { location.reload(); return; }
-      if (s.state === 'error') throw new Error(s.error || 'Something went wrong.');
-      setTimeout(poll, 900);
-    }).catch(function (e) {
-      $('errmsg').textContent = 'Could not get the merge request ready: ' + e.message;
-      $('err').style.display = 'block';
-    });
-  }
-  show(${JSON.stringify(status).replace(/</g, "\\u003c")});
-  setInterval(tick, 1000); tick();
-  setTimeout(poll, 600);
-})();
-</script>`
-  );
-}
