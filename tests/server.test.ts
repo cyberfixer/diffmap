@@ -104,6 +104,11 @@ beforeAll(async () => {
           webUrl: `https://gitlab.test/${path}/-/merge_requests/42`, comments: 2, labels: [LABELS[1]],
           assignees: [{ id: 5, name: "Sara K", username: "sara", avatarUrl: null }],
           reviewers: [{ id: 7, name: "Omar H", username: "omar", avatarUrl: "https://secure.gravatar.com/avatar/abc?s=80&d=identicon" }],
+        }, {
+          // Stacked on !42: it targets !42's branch.
+          iid: 43, title: "Rate-limit logins", state: "opened", draft: false, author: { name: "Sara K", username: "sara" },
+          sourceBranch: "feature/rate-limit", targetBranch: "feature/creds", updatedAt: new Date().toISOString(),
+          webUrl: `https://gitlab.test/${path}/-/merge_requests/43`, comments: 0, labels: [],
         }],
         page: 1,
         hasMore: false,
@@ -133,6 +138,23 @@ beforeAll(async () => {
     setAward: async (_p, _i, id, name, on) => {
       asked.notes.push({ award: id, name, on });
       return on ? [{ name, users: [{ name: "Ali R", username: "ali" }] }] : [];
+    },
+    getMergeState: async () => ({
+      state: "opened", status: "conflict", hasConflicts: true, canMerge: true, draft: false, squash: false,
+      removeSourceBranch: true, headSha: mr.diffRefs.headSha, targetBranch: "main",
+    }),
+    merge: async (_p, _i, o) => {
+      asked.notes.push({ merge: o });
+      return { state: "merged", status: "not_open", hasConflicts: false, canMerge: true, draft: false, squash: o.squash, removeSourceBranch: o.removeSourceBranch, headSha: o.sha, targetBranch: "main", mergedBy: { name: "Ali R", username: "ali" } };
+    },
+    reviewerStates: async () => [{ user: { id: 7, name: "Omar H", username: "omar", avatarUrl: null }, state: "requested_changes" }],
+    listStack: async (m) => [
+      { iid: m.iid, title: m.title, state: "opened", draft: false, sourceBranch: m.sourceBranch, targetBranch: m.targetBranch, webUrl: m.webUrl },
+      { iid: 43, title: "Rate-limit logins", state: "opened", draft: false, sourceBranch: "feature/rate-limit", targetBranch: m.sourceBranch, webUrl: "w" },
+    ],
+    requestChanges: async (_m, body) => {
+      asked.notes.push({ requestChanges: body });
+      return { applied: true };
     },
     resolveDiscussion: async (_p, _i, id, resolved) => {
       asked.notes.push({ resolve: id, resolved });
@@ -369,6 +391,48 @@ describe("diffmap service", () => {
     // Only with a session, and only JSON (so another site can't send them from a form).
     expect((await fetch(base + api + "/notes/9", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: "{}" })).status).toBe(401);
     expect((await fetch(base + api + "/notes/9", { method: "DELETE", headers: { cookie } })).status).toBe(415);
+  });
+
+  it("tells the Overview about the stack, reviewers and merging, and merges", async () => {
+    const cookie = await signIn();
+    const api = "/api/team/api/-/merge_requests/42";
+    const st = await (await get(`${api}/state`, cookie)).json();
+    expect(st.merge).toMatchObject({ status: "conflict", hasConflicts: true, canMerge: true });
+    expect(st.stack.map((s: { iid: number }) => s.iid)).toEqual([42, 43]);
+    expect(st.reviewers[0].state).toBe("requested_changes");
+    // diffmap's copy of the code can't tell here (this fake has none): no file list, no error.
+    expect(await (await get(`${api}/conflicts`, cookie)).json()).toEqual({ files: null });
+
+    asked.notes.length = 0;
+    const m = await postJson(`${api}/merge`, cookie, { sha: "a".repeat(40), squash: true, removeSourceBranch: false, whenPipelineSucceeds: "yes" });
+    expect((await m.json()).merge.state).toBe("merged");
+    expect(asked.notes).toEqual([{ merge: { sha: "a".repeat(40), squash: true, removeSourceBranch: false, whenPipelineSucceeds: false } }]);
+    expect((await postJson(`${api}/merge`, cookie, { sha: "not a sha" })).status).toBe(400);
+    expect((await get(`${api}/merge`, cookie)).status).toBe(405);
+    expect((await get(`${api}/state`)).status).toBe(401);
+  });
+
+  it("requests changes with a comment, and shows the button", async () => {
+    const cookie = await signIn();
+    const api = "/api/team/api/-/merge_requests/42";
+    asked.notes.length = 0;
+    expect((await postJson(`${api}/request_changes`, cookie, { body: "  " })).status).toBe(400);
+    const r = await (await postJson(`${api}/request_changes`, cookie, { body: " Add a test " })).json();
+    expect(r.applied).toBe(true);
+    expect(r.approvals).toBeDefined();
+    expect(r.reviewers[0].state).toBe("requested_changes");
+    expect(asked.notes).toEqual([{ requestChanges: "Add a test" }]);
+    const { html } = await openMap(cookie);
+    expect(html).toContain('id="reqchg"');
+    expect(html).toContain('id="ovmerge"');
+    expect(html).toContain('id="ovstack"');
+  });
+
+  it("marks a merge request stacked on another in the list", async () => {
+    const cookie = await signIn();
+    const list = await (await get("/team/api/-/merge_requests", cookie)).text();
+    expect(list).toContain(`title="Stacked: this one targets !42's branch, feature/creds"`);
+    expect(list.match(/class="pill stk"/g)).toHaveLength(1); // !42 itself is on main
   });
 
   it("puts reactions and the signed-in user on the page, for the comment actions", async () => {

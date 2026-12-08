@@ -238,6 +238,22 @@ In full mode you can also:
   it back), the pencil edits your own comment, and **⋮** has **Copy link** and
   **Delete comment**. **Resolve thread** sits beside the reply box. The same
   thread in the Overview and in the code changes together.
+- **Request changes:** next to **Approve**. Say what must change; it's posted
+  as a review that marks you as requesting changes, which blocks merging until
+  you approve (you're added as a reviewer if you aren't one). Needs a GitLab with
+  the Draft Notes API's `reviewer_state`; an older one only posts the comment,
+  and diffmap says so. The **Reviewers** panel shows who approved or asked for changes.
+- **Merge:** the Overview's merge box says whether GitLab will merge it now and,
+  if not, what blocks it (approvals, pipeline, unresolved threads, draft, rebase…).
+  With the right to merge you get **Merge** (or **Set to auto-merge** while the
+  pipeline runs), with **Delete source branch** and **Squash commits**. It merges
+  the commit you reviewed: if newer commits arrived, it asks you to reload first.
+- **Merge conflicts:** shown in red in the merge box and in the title, with the
+  files that conflict (worked out with `git merge-tree` on diffmap's copy of the
+  code against the target branch as it is now) and a link to resolve them in GitLab.
+- **Stacked merge requests:** when merge requests target each other's branches,
+  the Overview shows the whole stack (bottom to top, links to each) and the title
+  says "Stack 2/4"; the list of merge requests tags each one with the one it's on.
 - **Approve:** works like GitLab's button; **Revoke approval** takes it back. The
   top bar shows how many have approved, against how many the rules ask for
   ("1 of 2 approvals").

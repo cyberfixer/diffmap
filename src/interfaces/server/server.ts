@@ -64,6 +64,8 @@ export interface AppDeps {
 
 const COOKIE = "diffmap_session";
 const MR_API = /^\/api\/(.+?)\/-\/merge_requests\/(\d+)\/(discussions|approve|unapprove|viewed|status|labels|members|details|discussions\/([^/]+)\/notes)$/;
+/** Merging, requesting changes, and what the Overview shows about them (the stack, reviewers, conflicts). */
+const REVIEW_API = /^\/api\/(.+?)\/-\/merge_requests\/(\d+)\/(merge|request_changes|state|conflicts)$/;
 /** One comment (PUT: edit, DELETE: delete, POST …/award: react), or one thread (POST …/resolve). */
 const NOTE_API = /^\/api\/(.+?)\/-\/merge_requests\/(\d+)\/(?:notes\/(\d+)(\/award)?|discussions\/([^/]+)\/resolve)$/;
 /** GitLab's emoji names, e.g. "thumbsup", "+1", "white_check_mark". */
@@ -725,6 +727,62 @@ export function createApp(deps: AppDeps): Server {
       // Lines from files outside the diff can never carry a diff comment on the host.
       const general = body.outside === true;
       return json(res, 201, await deps.review.comment(host, projectPath, iid, { body: text, position, code, general }));
+    }
+
+    const reviewApi = path.match(REVIEW_API);
+    if (reviewApi) {
+      if (!session) return json(res, 401, { error: "Not signed in." });
+      const projectPath = decodePath(reviewApi[1]);
+      const iid = Number(reviewApi[2]);
+      const token = tokenFor(session);
+      const client = deps.hostFor(token);
+      const what = reviewApi[3];
+      if (what === "state" || what === "conflicts") {
+        if (method !== "GET") throw new HttpError(405, "Use GET.");
+        if (what === "conflicts") {
+          return json(res, 200, { files: await deps.review.conflicts(client, await token(), projectPath, iid).catch(() => null) });
+        }
+        // Each part on its own: one GitLab can't answer must not hide the others.
+        const mr = await client.getMergeRequest(projectPath, iid);
+        const [merge, reviewers, stack] = await Promise.all([
+          client.getMergeState ? client.getMergeState(mr.projectPath, iid).catch(() => null) : null,
+          client.reviewerStates ? client.reviewerStates(mr.projectPath, iid).catch(() => null) : null,
+          client.listStack ? client.listStack(mr).catch(() => null) : null,
+        ]);
+        return json(res, 200, { merge, reviewers, stack });
+      }
+      if (method !== "POST") throw new HttpError(405, "Use POST.");
+      if (viewOnly) throw new HttpError(403, "View-only mode: comments and approvals are turned off.");
+      const body = await readJson(req);
+      const mr = await client.getMergeRequest(projectPath, iid);
+      const who = `${mr.projectPath}!${iid} by @${session.user.username}`;
+      if (what === "merge") {
+        if (!client.merge) throw new HttpError(501, "Not available.");
+        if (typeof body.sha !== "string" || !/^[0-9a-f]{7,64}$/.test(body.sha)) throw new HttpError(400, "Expected the head commit (sha).");
+        const flag = (k: string) => body[k] === true;
+        const merge = await client.merge(mr.projectPath, iid, {
+          sha: body.sha,
+          squash: flag("squash"),
+          removeSourceBranch: flag("removeSourceBranch"),
+          whenPipelineSucceeds: flag("whenPipelineSucceeds"),
+        });
+        log(`${flag("whenPipelineSucceeds") ? "auto-merge" : "merge"}: ${who}`);
+        return json(res, 200, { merge });
+      }
+      // request_changes
+      if (!client.requestChanges) throw new HttpError(501, "Not available.");
+      const text = typeof body.body === "string" ? body.body.trim() : "";
+      if (!text) throw new HttpError(400, "Say what needs to change.");
+      const { applied } = await client.requestChanges(mr, text);
+      log(`request changes: ${who}${applied ? "" : " (comment only)"}`);
+      const [discussions, approvals, reviewers] = await Promise.all([
+        client.listDiscussions(mr.projectPath, iid),
+        client.getApprovals(mr.projectPath, iid),
+        client.reviewerStates ? client.reviewerStates(mr.projectPath, iid).catch(() => null) : null,
+      ]);
+      // The new comment: the latest of this user's with this text.
+      const discussion = [...discussions].reverse().find((d) => d.notes.some((n) => n.author.username === session.user.username && n.body.trim() === text)) ?? null;
+      return json(res, 200, { applied, discussion, approvals, reviewers });
     }
 
     const noteApi = path.match(NOTE_API);

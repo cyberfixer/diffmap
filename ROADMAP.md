@@ -2,7 +2,7 @@
 
 **Goal:** make code review feel as close as possible to working in an IDE, but focused on the changes, so the reviewer never gets lost.
 
-**What diffmap does today:** you give it two git refs (CLI) or open a GitLab merge request (service). It finds the changed lines, works out which function, method, class or template each line belongs to, finds who uses them, and shows it all as an interactive map: changed files as cards, callers outside the change shown in full, arrows to the exact lines. On GitLab you can comment, reply, react, edit or delete your comments, resolve threads, approve and mark functions as viewed.
+**What diffmap does today:** you give it two git refs (CLI) or open a GitLab merge request (service). It finds the changed lines, works out which function, method, class or template each line belongs to, finds who uses them, and shows it all as an interactive map: changed files as cards, callers outside the change shown in full, arrows to the exact lines. On GitLab you can comment, reply, react, edit or delete your comments, resolve threads, approve or request changes, merge (with conflicts shown), see stacked merge requests, and mark functions as viewed.
 
 ---
 
@@ -212,7 +212,7 @@
 
 ### 12. GitLab service — DONE
 - Docker image; sign in with GitLab (self-hosted or gitlab.com); open an MR by swapping the host or pasting the link.
-- Comments synced with GitLab (line comments; quoted general comments for files outside the MR), replies, reactions, editing and deleting comments, resolving threads, Approve / Revoke.
+- Comments synced with GitLab (line comments; quoted general comments for files outside the MR), replies, reactions, editing and deleting comments, resolving threads, Request changes, Merge (and auto-merge) with conflicts listed, stacked merge requests, Approve / Revoke.
 - Progress screen while the code downloads and is analysed; analysis in worker threads; results cached per MR version.
 - "Viewed" saved per GitLab user and MR. Sign-ins in memory on purpose (a restart signs everyone out).
 

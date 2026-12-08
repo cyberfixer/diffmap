@@ -142,6 +142,60 @@ export const STYLE = `
   .ovv b { color:var(--fg); }
   .ovv .bar { flex:1; width:auto; }
   .ovsum .hbtn { width:100%; min-height:36px; }
+  /* The merge box, under the description: can it be merged, conflicts, the Merge button. */
+  .mbox { padding:14px 16px; display:flex; flex-direction:column; gap:10px; border-left:4px solid var(--line-strong); }
+  .mbox.ok { border-left-color:var(--pipe-ok); } .mbox.bad { border-left-color:var(--del-fg); } .mbox.merged { border-left-color:#7b58cf; }
+  .mrow { display:flex; align-items:flex-start; gap:10px; }
+  .mtx b { color:var(--fg); font-weight:600; } .msub { color:var(--muted); font-size:13px; margin-top:2px; }
+  .mic { flex:none; width:22px; height:22px; border-radius:50%; display:inline-flex; align-items:center; justify-content:center; color:#fff;
+         font:700 13px/1 var(--sans); background:var(--line-strong); }
+  .mic.ok { background:var(--pipe-ok); } .mic.ok::after { content:"✓"; }
+  .mic.bad { background:var(--del-fg); } .mic.bad::after { content:"!"; }
+  .mic.warn { background:#c17d10; } .mic.warn::after { content:"!"; }
+  .mic.merged { background:#7b58cf; } .mic.merged::after { content:"✓"; }
+  .mic.wait { background:none; border:2px solid var(--line-strong); border-top-color:var(--accent); animation:mspin 1s linear infinite; width:18px; height:18px; margin:2px; }
+  @keyframes mspin { to { transform:rotate(360deg); } }
+  @media (prefers-reduced-motion: reduce) { .mic.wait { animation:none; } }
+  .mact { display:flex; flex-wrap:wrap; align-items:center; gap:8px 16px; padding-left:32px; }
+  .mact .err { color:var(--del-fg); font-size:13px; }
+  .mopt { display:inline-flex; align-items:center; gap:6px; font-size:14px; color:var(--fg); cursor:pointer; }
+  .mnote { margin:0; padding-left:32px; color:var(--muted); font-size:13px; }
+  .mact .mnote { padding-left:0; }
+  .mfiles ul { list-style:none; margin:6px 0 0; padding:0 0 0 32px; display:flex; flex-direction:column; gap:2px; }
+  .mfiles li { font-size:13px; } .mfiles .nil { color:var(--muted); }
+  .mfiles button { border:0; background:none; padding:0; color:var(--accent); font:13px var(--mono); cursor:pointer; text-align:left; }
+  .mfiles button:hover { text-decoration:underline; }
+  .mfiles .mono { font:13px var(--mono); }
+  /* The stack: merge requests that target each other's branches, top first. */
+  .ovstack { padding:14px 16px; display:flex; flex-direction:column; gap:8px; }
+  .ovstack h3 { margin:0; display:flex; align-items:center; justify-content:space-between; font-size:14px; font-weight:600; color:var(--fg); }
+  .ovstack h3 .cnt { font-weight:400; font-size:13px; color:var(--muted); }
+  .ovstack .hint { margin:0; font-size:12px; color:var(--muted); }
+  .stk { list-style:none; margin:0; padding:0; display:flex; flex-direction:column; }
+  .stk li { position:relative; }
+  .stk li + li::before { content:""; position:absolute; left:11px; top:-6px; height:12px; border-left:2px solid var(--line-strong); }
+  .stk .si { display:flex; gap:10px; align-items:flex-start; padding:6px 6px; border-radius:4px; color:inherit; text-decoration:none; }
+  .stk a.si:hover { background:var(--hover); }
+  .stk .dot { flex:none; width:10px; height:10px; margin:5px 1px 0 1px; border:2px solid var(--line-strong); border-radius:50%; background:var(--panel); }
+  .stk li.cur .dot { border-color:var(--accent); background:var(--accent); }
+  .stk li.cur .si { background:var(--accent-bg); }
+  .stk .st { min-width:0; display:flex; flex-direction:column; }
+  .stk .tt { font-size:13px; color:var(--fg); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .stk .sref { color:var(--muted); font-family:var(--mono); font-size:12px; }
+  .stk .br { font:11.5px var(--mono); color:var(--muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .stk .pill { min-height:18px; padding:0 6px; margin-left:6px; font-size:11px; }
+  .pill.bad { color:var(--del-fg); border-color:var(--del-edge); background:var(--del-bg); font-weight:600; cursor:pointer; font-family:var(--sans); }
+  .pill.stkpill { color:var(--accent); border-color:var(--accent); }
+  .mrside .rst { margin-left:auto; flex:none; font-size:12px; color:var(--muted); }
+  .mrside .rst.ok { color:var(--pipe-ok); } .mrside .rst.bad { color:var(--del-fg); }
+  .ovact .no { flex:none; width:24px; height:24px; border-radius:50%; display:inline-flex; align-items:center; justify-content:center; background:var(--del-bg); color:var(--del-fg); }
+  .ovact .no svg { width:14px; height:14px; fill:none; stroke:currentColor; stroke-width:2.6; stroke-linecap:round; }
+  .rqdlg .dbody { padding:16px; display:flex; flex-direction:column; gap:10px; }
+  .rqdlg .dbody p { margin:0; padding:0; color:var(--muted); }
+  .rqdlg textarea { width:100%; min-height:110px; resize:vertical; padding:8px 10px; border:1px solid var(--input); border-radius:4px;
+                    background:var(--panel); color:var(--fg); font:14px/20px var(--sans); unicode-bidi:plaintext; }
+  .rqdlg .err { color:var(--del-fg); font-size:13px; }
+  .rqdlg .err:empty { display:none; }
 
   /* ── the diff toolbar: what changed, how calls were found, how much is viewed ── */
   .dbar { flex:none; display:flex; flex-wrap:wrap; align-items:center; gap:4px 12px; min-height:44px; padding:6px 16px 6px 24px;

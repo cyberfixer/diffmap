@@ -67,6 +67,8 @@ export interface MergeRequestInfo {
   gitUser: string;
   /** Size of the project's git repository in bytes, when GitLab tells (null when it doesn't). */
   repositoryBytes?: number | null;
+  /** The project's default branch (a stack starts from it). */
+  defaultBranch?: string;
   labels?: string[];
   assignees?: UserRef[];
   reviewers?: UserRef[];
@@ -161,6 +163,58 @@ export interface Approvals {
   left?: number;
 }
 
+/**
+ * Whether a merge request can be merged now, from GitLab. `status` is GitLab's
+ * `detailed_merge_status`: "mergeable", "conflict", "need_rebase", "not_approved",
+ * "ci_must_pass", "ci_still_running", "discussions_not_resolved", "draft_status",
+ * "requested_changes", "checking", "unchecked", "blocked_status", "not_open", ...
+ */
+export interface MergeState {
+  /** opened, merged, closed, locked. */
+  state: string;
+  status: string;
+  hasConflicts: boolean;
+  /** Whether the signed-in user may merge into the target branch. */
+  canMerge: boolean;
+  draft: boolean;
+  /** Defaults for the merge box, from the MR and the project's settings. */
+  squash: boolean;
+  removeSourceBranch: boolean;
+  /** Merged already, or set to merge when its pipeline succeeds. */
+  mergedBy?: Person | null;
+  mergedAt?: string | null;
+  autoMerge?: boolean;
+  headSha: string;
+  targetBranch: string;
+}
+
+export interface MergeOptions {
+  /** The head commit the reviewer saw; GitLab refuses if newer commits arrived. */
+  sha: string;
+  squash: boolean;
+  removeSourceBranch: boolean;
+  /** Merge once the pipeline succeeds, rather than now. */
+  whenPipelineSucceeds: boolean;
+}
+
+/** One reviewer and where their review stands. */
+export interface ReviewerState {
+  user: UserRef;
+  /** GitLab's: unreviewed, review_started, reviewed, requested_changes, approved, unapproved. */
+  state: string;
+}
+
+/** One merge request of a stack (merge requests that target each other's branches). */
+export interface StackEntry {
+  iid: number;
+  title: string;
+  state: string;
+  draft: boolean;
+  sourceBranch: string;
+  targetBranch: string;
+  webUrl: string;
+}
+
 export interface NewComment {
   body: string;
   position?: LinePosition; // omit for a general MR comment
@@ -252,6 +306,22 @@ export interface MergeRequestHostPort {
   setAward?(projectPath: string, iid: number, noteId: number, name: string, on: boolean): Promise<Award[]>;
   /** Resolve or reopen a thread. */
   resolveDiscussion?(projectPath: string, iid: number, discussionId: string, resolved: boolean): Promise<ReviewDiscussion>;
+  /** Whether the merge request can be merged now. */
+  getMergeState?(projectPath: string, iid: number): Promise<MergeState>;
+  /** Merge (or set to merge when the pipeline succeeds). */
+  merge?(projectPath: string, iid: number, opts: MergeOptions): Promise<MergeState>;
+  /** The reviewers and where each one's review stands. */
+  reviewerStates?(projectPath: string, iid: number): Promise<ReviewerState[]>;
+  /**
+   * Post `body` as a review that requests changes. `applied`: whether GitLab now
+   * shows the user as requesting changes (older GitLab only posts the comment).
+   */
+  requestChanges?(mr: MergeRequestInfo, body: string): Promise<{ applied: boolean }>;
+  /**
+   * The open merge requests stacked with this one, bottom (next to the default
+   * branch) first, this one included. Just this one when it isn't stacked.
+   */
+  listStack?(mr: MergeRequestInfo): Promise<StackEntry[]>;
   getApprovals(projectPath: string, iid: number): Promise<Approvals>;
   approve(mr: MergeRequestInfo): Promise<Approvals>;
   unapprove(mr: MergeRequestInfo): Promise<Approvals>;
@@ -268,6 +338,11 @@ export interface Progress {
 export interface RepoCachePort {
   /** Make sure the MR's base and head commits are available; returns the git directory. */
   prepare(mr: MergeRequestInfo, token: string, onProgress?: (p: Progress) => void): Promise<string>;
+  /**
+   * Files that conflict when the MR's head is merged into its target branch as it
+   * is now; null when that can't be worked out (code not downloaded, old git).
+   */
+  conflicts?(mr: MergeRequestInfo, token: string): Promise<string[] | null>;
 }
 
 /**

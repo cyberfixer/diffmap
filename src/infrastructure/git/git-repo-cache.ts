@@ -62,8 +62,34 @@ export class GitRepoCache implements RepoCachePort {
     this.maxRepoBytes = limits.maxRepoBytes ?? Infinity;
   }
 
+  private dirOf(mr: MergeRequestInfo): string {
+    return join(this.root, mr.projectPath.replace(/[^A-Za-z0-9._-]/g, "_") + ".git");
+  }
+
+  /**
+   * Files that conflict when the MR's head is merged into its target branch as it
+   * is now: the branch is fetched again (only its new commits), then git merges
+   * the two in memory (`git merge-tree`, git 2.38 and newer). Null when the code
+   * isn't here or git can't tell.
+   */
+  async conflicts(mr: MergeRequestInfo, token: string): Promise<string[] | null> {
+    const gitDir = this.dirOf(mr);
+    if (!existsSync(join(gitDir, "HEAD")) || !hasCommit(gitDir, mr.diffRefs.headSha)) return null;
+    const branch = `refs/heads/${mr.targetBranch}`;
+    const auth = ["-c", `http.extraHeader=Authorization: Basic ${Buffer.from(`${mr.gitUser}:${token}`).toString("base64")}`];
+    await this.locked(gitDir, () => git([...auth, "fetch", "-q", "--no-tags", mr.cloneUrl, `+${branch}:${branch}`], gitDir)).catch(() => {});
+    if (!hasCommit(gitDir, branch)) return null;
+    const r = spawnSync("git", ["merge-tree", "--write-tree", "--name-only", "--no-messages", branch, mr.diffRefs.headSha], {
+      cwd: gitDir,
+      encoding: "utf8",
+      timeout: 60_000,
+      maxBuffer: 16 * 1024 * 1024,
+    });
+    return parseMergeTree(r.status, r.stdout ?? "");
+  }
+
   async prepare(mr: MergeRequestInfo, token: string, onProgress: (p: Progress) => void = () => {}): Promise<string> {
-    const gitDir = join(this.root, mr.projectPath.replace(/[^A-Za-z0-9._-]/g, "_") + ".git");
+    const gitDir = this.dirOf(mr);
     onProgress({ step: "Waiting for another download of this project", percent: null, detail: "" });
     const fetched = await this.locked(gitDir, async () => {
       const did = await this.fetch(gitDir, mr, token, onProgress);
@@ -247,6 +273,24 @@ async function sizeOf(dir: string): Promise<number> {
     else total += await lstat(p).then((s) => s.size, () => 0);
   }
   return total;
+}
+
+/**
+ * Read `git merge-tree --write-tree --name-only --no-messages`: exit 0 is a clean
+ * merge; exit 1 has the new tree's id, then one conflicted file per line. Anything
+ * else (an old git without --write-tree, unrelated histories) tells nothing.
+ */
+export function parseMergeTree(status: number | null, stdout: string): string[] | null {
+  if (status === 0) return [];
+  if (status !== 1) return null;
+  const lines = stdout.split("\n").map((l) => l.trim());
+  if (!/^[0-9a-f]{40,64}$/.test(lines[0] ?? "")) return null;
+  const files: string[] = [];
+  for (const l of lines.slice(1)) {
+    if (!l) break; // the messages, if any, come after an empty line
+    if (!files.includes(l)) files.push(l);
+  }
+  return files;
 }
 
 function hasCommit(gitDir: string, sha: string): boolean {
