@@ -101,7 +101,7 @@ sequenceDiagram
 ```
 
 1. **[cli/index.ts](src/interfaces/cli/index.ts)** reads the options. With `--scip`, it reads the index files.
-2. **[language-support.ts](src/infrastructure/language-support.ts)** loads every language once and returns three lists: *parsers* (find symbols), *graphs* (find references), *highlighters* (colours). With an index, `withIndex()` puts the SCIP graph in front.
+2. **[language-support.ts](src/infrastructure/language-support.ts)** loads every language once and returns three lists: *parsers* (find symbols), *graphs* (find references), *highlighters* (colours; HTML, XML, JSON, YAML and Prisma are only coloured, by the lexers in [parsers/markup/](src/infrastructure/parsers/markup/)). With an index, `withIndex()` puts the SCIP graph in front.
 3. **[AnalyzeRangeUseCase](src/application/use-cases/analyze-range.ts)** does the analysis (next section) and returns an `AnalysisResult`.
 4. **[render-html.ts](src/interfaces/html/render-html.ts)** turns it into one HTML file that needs no server.
 

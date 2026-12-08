@@ -8,6 +8,7 @@ import { TreeSitterEngine } from "./parsers/tree-sitter/engine.js";
 import { TreeSitterSymbolParser } from "./parsers/tree-sitter/tree-sitter.adapter.js";
 import { TreeSitterCallGraph } from "./parsers/tree-sitter/tree-sitter-call-graph.js";
 import { TreeSitterHighlighter } from "./parsers/tree-sitter/tree-sitter-highlighter.js";
+import { MarkupHighlighter } from "./parsers/markup/markup-highlighter.js";
 import { Project } from "ts-morph";
 import { extname } from "node:path";
 import { listSymbolNodes } from "./parsers/typescript/symbols.js";
@@ -32,27 +33,31 @@ let loading: Promise<LanguageSupport> | null = null;
  * the rest through tree-sitter (calls matched by name). Loaded once.
  */
 export function loadLanguageSupport(): Promise<LanguageSupport> {
-  loading ??= TreeSitterEngine.load().then((engine) => ({
-    parsers: [new TsMorphAdapter(), new TreeSitterSymbolParser(engine), new AngularTemplateParser()],
-    graphs: [new TsMorphCallGraph(), new TreeSitterCallGraph(engine), new AngularGraph()],
-    highlighters: [new TsHighlighter(), new TreeSitterHighlighter(engine)],
-    treeSitter: engine,
-    listSymbols: (files) => {
-      const out = new Map<string, ListedSymbol[]>();
-      const ts = files.filter((f) => /\.tsx?$/i.test(f.path));
-      if (ts.length) {
-        const project = new Project({ useInMemoryFileSystem: true, skipAddingFilesFromTsConfig: true });
-        for (const f of ts) {
-          const sf = project.createSourceFile("/" + f.path, f.source, { overwrite: true });
-          out.set(f.path, listSymbolNodes(sf).map((s) => ({ ...s.info, labels: s.labels })));
+  loading ??= TreeSitterEngine.load().then((engine) => {
+    const code = [new TsHighlighter(), new TreeSitterHighlighter(engine)];
+    return {
+      parsers: [new TsMorphAdapter(), new TreeSitterSymbolParser(engine), new AngularTemplateParser()],
+      graphs: [new TsMorphCallGraph(), new TreeSitterCallGraph(engine), new AngularGraph()],
+      // HTML, XML, JSON, YAML and Prisma are only coloured; a page's scripts by the code highlighters.
+      highlighters: [...code, new MarkupHighlighter(code)],
+      treeSitter: engine,
+      listSymbols: (files) => {
+        const out = new Map<string, ListedSymbol[]>();
+        const ts = files.filter((f) => /\.tsx?$/i.test(f.path));
+        if (ts.length) {
+          const project = new Project({ useInMemoryFileSystem: true, skipAddingFilesFromTsConfig: true });
+          for (const f of ts) {
+            const sf = project.createSourceFile("/" + f.path, f.source, { overwrite: true });
+            out.set(f.path, listSymbolNodes(sf).map((s) => ({ ...s.info, labels: s.labels })));
+          }
         }
-      }
-      for (const f of files) {
-        if (!out.has(f.path) && engine.extensions.includes(extname(f.path).toLowerCase())) out.set(f.path, engine.symbols(f.path, f.source));
-      }
-      return out;
-    },
-  }));
+        for (const f of files) {
+          if (!out.has(f.path) && engine.extensions.includes(extname(f.path).toLowerCase())) out.set(f.path, engine.symbols(f.path, f.source));
+        }
+        return out;
+      },
+    };
+  });
   return loading;
 }
 

@@ -401,6 +401,12 @@ the top bar says how many. Click that, or the **Removed code** tab, for the list
 of all of them, grouped by what was removed. Click one: the code goes to the
 removed function and the panel shows that call.
 
+**Syntax colours.** Code is coloured in every language diffmap reads, and so are
+HTML and XML (also SVG, plists, storyboards, `.csproj`), JSON, YAML and Prisma
+schemas: tags and attributes, keys and values, models, fields, their types and
+`@` attributes. A `<script>` in an HTML page is coloured as JavaScript (or
+TypeScript, or JSON for `application/ld+json`).
+
 **Arabic and other right-to-left text.** Code always stays left to right, and
 each Arabic or Hebrew phrase in it (a string, a comment) reads right to left in
 its place, without moving the quotes, numbers and operators around it. In files
