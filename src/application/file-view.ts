@@ -67,5 +67,6 @@ export function buildFileView(
   });
   lines.push(...tail);
 
-  return { path: fc.path, status: fc.basePath === null ? "added" : "modified", lines };
+  const renamed = fc.basePath !== null && fc.basePath !== fc.path ? { oldPath: fc.basePath } : {};
+  return { path: fc.path, status: fc.basePath === null ? "added" : "modified", ...renamed, lines };
 }

@@ -19,6 +19,7 @@ import {
   type NewComment,
 } from "../src/application/ports/merge-request.port.js";
 import { createFixtureRepo, type FixtureRepo } from "./fixtures/repo.js";
+import { parseBlame } from "../src/infrastructure/git/git-repo-cache.js";
 import { FileViewedStore } from "../src/infrastructure/storage/file-viewed-store.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -197,7 +198,17 @@ beforeAll(async () => {
     hostFor: () => host,
     viewed: new FileViewedStore(join(dataDir, "viewed.json")),
     review: new ReviewMergeRequestUseCase(
-      { prepare: async () => repo.dir },
+      {
+        prepare: async () => repo.dir,
+        blame: async (mr, side, path) => {
+          const sha = side === "new" ? mr.diffRefs.headSha : mr.diffRefs.baseSha;
+          try {
+            return parseBlame(repo.git("blame", "--porcelain", sha, "--", path));
+          } catch {
+            return null; // not a file at that commit
+          }
+        },
+      },
       (dir, b, h) =>
         new AnalyzeRangeUseCase(new GitDiffReader(dir), new GitSourceReader(dir), [new TsMorphAdapter()], [new TsMorphCallGraph()]).execute(b, h),
       { maxRepoBytes: 10 * GB },
@@ -230,7 +241,7 @@ async function openMap(cookie: string): Promise<{ status: number; html: string; 
   for (let i = 0; i < 100; i++) {
     const r = await get("/team/api/-/merge_requests/42", cookie);
     const html = await r.text();
-    if (!html.includes('id="s1"')) return { status: r.status, html, headers: r.headers };
+    if (!html.includes('id="prep"')) return { status: r.status, html, headers: r.headers };
     const s = await (await get("/api/team/api/-/merge_requests/42/status", cookie)).json();
     if (s.state === "error") throw new Error(s.error);
     await new Promise((res) => setTimeout(res, 50));
@@ -276,14 +287,40 @@ describe("diffmap service", () => {
     expect((await get("/auth/callback?code=good&state=forged")).status).toBe(400);
   });
 
-  it("shows download progress first, then the map", async () => {
+  it("shows the Overview at once, with the changes' progress, then the map", async () => {
     const cookie = await signIn();
     const first = await get("/team/api/-/merge_requests/42", cookie);
     const page = await first.text();
+    // The Overview works while the code is fetched: comments, approve, the merge box.
+    expect(page).toContain('<body class="mr tab-ov mr-write pending">');
+    expect(page).toContain('id="ovact"');
+    expect(page).toContain('id="approve"');
+    expect(page).toContain("Why trim here?");
+    expect(page).toContain('id="tabchn"');
+    expect(page).not.toContain('class="fsec"');
+    // The Changes tab shows how far the code is.
     expect(page).toContain("Download the code");
-    expect(page).toContain("/api/team/api/-/merge_requests/42/status");
+    expect(page).toContain('"statusUrl":"/api/team/api/-/merge_requests/42/status"');
     const { html } = await openMap(cookie);
     expect(html).toContain('class="fsec"');
+    expect(html).not.toContain('id="prep"');
+    expect(html).toContain('id="blame"');
+  });
+
+  it("gives the blame of a file in the merge request", async () => {
+    const cookie = await signIn();
+    await openMap(cookie);
+    const r = await get("/api/team/api/-/merge_requests/42/blame?side=new&path=src%2Fauth.ts", cookie);
+    expect(r.status).toBe(200);
+    const b = await r.json();
+    expect(b.lines).toHaveLength(3);
+    expect(b.commits[b.lines[1]].summary).toBe("Trim the email");
+    expect(b.commits[b.lines[0]].summary).toBe("initial");
+    const old = await (await get("/api/team/api/-/merge_requests/42/blame?side=old&path=src%2Fauth.ts", cookie)).json();
+    expect(old.commits.map((c: { summary: string }) => c.summary)).toEqual(["initial"]);
+    expect((await get("/api/team/api/-/merge_requests/42/blame?side=new", cookie)).status).toBe(400);
+    expect((await get("/api/team/api/-/merge_requests/42/blame?side=new&path=nope.ts", cookie)).status).toBe(409);
+    expect((await get("/api/team/api/-/merge_requests/42/blame?path=src%2Fauth.ts")).status).toBe(401);
   });
 
   it("opens the MR as a map with its title, approve button and comments", async () => {

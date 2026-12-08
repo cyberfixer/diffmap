@@ -152,6 +152,34 @@ export const STYLE = `
   .ovv b { color:var(--fg); }
   .ovv .bar { flex:1; width:auto; }
   .ovsum .hbtn { width:100%; min-height:36px; }
+  /* While the changes are got ready: the Overview works, the Changes tab shows the progress. */
+  .spin { display:inline-block; flex:none; width:12px; height:12px; border-radius:50%; border:2px solid var(--line-strong); border-top-color:var(--accent); animation:mspin 1s linear infinite; }
+  .spin.ok { animation:none; border-color:var(--ok-fg); background:var(--ok-fg); }
+  .mtab em.wait { display:inline-flex; align-items:center; padding:0 6px; min-height:18px; }
+  .mtab em.bad { background:var(--del-bg); color:var(--del-fg); }
+  .ovprep { display:flex; align-items:center; gap:8px; font-size:13px; color:var(--muted); }
+  .panes > .prep { grid-area:1 / 1; min-height:0; overflow:auto; background:var(--bg); }
+  .prep { display:none; }
+  body.pending:not(.tab-ov) .prep { display:block; }
+  body.pending .work { visibility:hidden; }
+  .prepin { max-width:560px; margin:48px auto; padding:0 24px; color:var(--fg2); }
+  .prepin h2 { margin:0 0 8px; font-size:20px; font-weight:600; color:var(--fg); }
+  .prepin p { margin:0; color:var(--muted); line-height:22px; }
+  .prepin .err { margin:16px 0 8px; color:var(--del-fg); }
+  .steps { list-style:none; padding:0; margin:20px 0 16px; display:flex; flex-direction:column; gap:4px; }
+  .steps li { display:flex; align-items:center; gap:12px; min-height:32px; color:var(--muted); }
+  .steps li::before { content:""; width:20px; height:20px; border-radius:999px; border:2px solid var(--line-strong); flex:none; box-sizing:border-box; }
+  .steps li.on { color:var(--fg); font-weight:600; }
+  .steps li.on::before { border-top-color:var(--confirm); animation:mspin .8s linear infinite; }
+  .steps li.done { color:var(--fg2); }
+  .steps li.done::before { border-color:var(--ok-fg); background:var(--ok-fg) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='white' stroke-width='3.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 12.5l4.5 4.5L19 7.5'/%3E%3C/svg%3E") center / 12px no-repeat; }
+  .prep .track, .ovsum .track { height:8px; border-radius:4px; background:var(--hover); overflow:hidden; position:relative; }
+  .prep .fill, .ovsum .fill { height:8px; width:0; border-radius:4px; background:var(--confirm); transition:width .4s; }
+  .prep .fill.unknown, .ovsum .fill.unknown { width:30%; position:absolute; animation:pslide 1.4s ease-in-out infinite; }
+  @keyframes pslide { from { left:-30%; } to { left:100%; } }
+  .prep .detail { display:flex; justify-content:space-between; gap:12px; margin-top:8px; font-size:13px; color:var(--muted); }
+  .prep .detail #prstep { color:var(--fg2); }
+  @media (prefers-reduced-motion: reduce) { .spin, .steps li.on::before, .prep .fill.unknown, .ovsum .fill.unknown { animation:none; } }
   /* The merge box, under the description: can it be merged, conflicts, the Merge button. */
   /* One card, like GitLab's merge widget: pipeline, approvals, then merging, split by lines. */
   .msec { padding:14px 16px; display:flex; flex-direction:column; gap:10px; }
@@ -470,6 +498,23 @@ export const STYLE = `
           font:600 13px/16px var(--sans); text-align:center; vertical-align:-2px; }
   .chint { margin:0; color:var(--muted); }
   .dl.has-c .lo { box-shadow:inset 3px 0 0 var(--accent); }
+  /* Blame: who last changed each line, in a column before the line numbers. */
+  .dl .bl { display:none; }
+  body.blame-on #ed .dl .bl { display:flex; align-items:baseline; gap:8px; flex:none; width:300px; padding:0 8px 0 11px; border-right:1px solid var(--line);
+    background:var(--side); color:var(--muted); font:12px/20px var(--sans); white-space:nowrap; overflow:hidden; text-decoration:none; user-select:none;
+    box-shadow:inset 3px 0 0 color-mix(in srgb, var(--accent) calc(15% + var(--age, 0) * 85%), transparent); }
+  body.blame-on #ed .dl a.bl:hover .bs { color:var(--accent); text-decoration:underline; }
+  body.blame-on #ed .dl .bl.cont { box-shadow:inset 3px 0 0 color-mix(in srgb, var(--accent) calc(15% + var(--age, 0) * 85%), transparent); }
+  body.blame-on #ed .dl .bl.cont > * { visibility:hidden; }
+  .dl .bl .ba { flex:none; max-width:96px; overflow:hidden; text-overflow:ellipsis; color:var(--fg2); font-weight:500; }
+  .dl .bl .bs { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; }
+  .dl .bl .bt { flex:none; color:var(--faint); }
+  /* A file not blamed yet keeps the column empty, so the code doesn't move when it comes. */
+  body.blame-on #ed .fsec:not(.bl-done) .dl::before { content:""; flex:none; width:300px; border-right:1px solid var(--line); background:var(--side); }
+  body.blame-on #ed .fsec.bl-wait .dl::before { background:linear-gradient(90deg, var(--side) 30%, var(--hover) 50%, var(--side) 70%) 0 0 / 300% 100%; animation:blwait 1.4s linear infinite; }
+  @keyframes blwait { from { background-position:100% 0; } to { background-position:0 0; } }
+  @media (prefers-reduced-motion: reduce) { body.blame-on #ed .fsec.bl-wait .dl::before { animation:none; } }
+  @media (max-width: 900px) { body.blame-on #ed .dl .bl, body.blame-on #ed .fsec:not(.bl-done) .dl::before { width:160px; } .dl .bl .bs { display:none; } }
   .thread, .composer { margin:8px 16px 12px 116px; max-width:720px; border:1px solid var(--line); border-radius:4px; background:var(--panel);
                        font:14px/20px var(--sans); color:var(--fg); cursor:auto; }
   .thread.resolved { opacity:.65; }

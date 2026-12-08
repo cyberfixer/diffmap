@@ -671,6 +671,8 @@ export const CLIENT_SCRIPT = `
       g.appendChild(h('span', 'gh', hunkText(n)));
       code.insertBefore(g, first);
     }
+    // Others that depend on which lines show (the blame's runs of one commit) follow.
+    sec.dispatchEvent(new CustomEvent('diffmap:regap', { bubbles: true }));
     var b = sec.querySelector('.expand');
     if (!b) return;
     var open = sec.classList.contains('whole') || !!sec.querySelector('.dl.shown');
@@ -883,7 +885,7 @@ export const CLIENT_SCRIPT = `
   /** After a report is sent: its flag shows a check. */
   function markReported(k, i) { reported['w' + k + ':' + i] = true; renderDock(); }
 
-  window.diffmap = { reveal: reveal, showTab: showTab, setShut: setShut, lp: lp, defRow: function (k) { return defRow[k]; }, markReported: markReported };
+  window.diffmap = { reveal: reveal, showTab: showTab, setShut: setShut, lp: lp, hiddenRow: hiddenRow, defRow: function (k) { return defRow[k]; }, markReported: markReported };
 
   // Files already viewed start collapsed.
   files.forEach(function (sec) { if (isViewed(sec)) setShut(sec, true); });

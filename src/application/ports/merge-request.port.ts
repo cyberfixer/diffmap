@@ -421,6 +421,12 @@ export interface RepoCachePort {
    */
   conflicts?(mr: MergeRequestInfo, token: string): Promise<string[] | null>;
   /**
+   * Who last changed each line of a file (`git blame`): on the "new" side at the MR's
+   * head, on the "old" side where the change starts from (the merge base). Null when
+   * the code isn't downloaded yet.
+   */
+  blame?(mr: MergeRequestInfo, side: "old" | "new", path: string): Promise<FileBlame | null>;
+  /**
    * How one file changed since a reviewer last viewed it: from the head commit they
    * viewed (`since.head`) to the merge request's head now. Null when that commit
    * can't be had any more.
@@ -446,6 +452,24 @@ export interface ChangesSince {
    * left out, false when they couldn't (they are shown too). Absent when there was no rebase.
    */
   rebased?: boolean;
+}
+
+/** The commit that last changed some lines of a file. */
+export interface BlameCommit {
+  sha: string;
+  author: string;
+  /** When it was written (the author's time), in seconds since 1970. */
+  time: number;
+  /** The first line of its message. */
+  summary: string;
+}
+
+/** `git blame` of one file at one commit. */
+export interface FileBlame {
+  /** Each commit once. */
+  commits: BlameCommit[];
+  /** For each line of the file (line 1 first), its commit's index in `commits`; -1 when git said nothing. */
+  lines: number[];
 }
 
 /**

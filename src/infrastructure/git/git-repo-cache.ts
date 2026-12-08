@@ -4,7 +4,9 @@ import { lstat, readdir, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
 import {
   RepoTooBigError,
+  type BlameCommit,
   type ChangesSince,
+  type FileBlame,
   type MergeRequestInfo,
   type Progress,
   type RepoCachePort,
@@ -43,6 +45,10 @@ const USED_MARK = "diffmap-used";
 const TIDIED_MARK = "diffmap-tidied";
 /** Measuring the whole cache walks every file, so do it at most this often. */
 const TRIM_EVERY_MS = 10 * 60_000;
+/** Blames kept in memory: a file's blame at one commit never changes. */
+const MAX_BLAMES = 200;
+/** A blame that takes longer than this (a huge file with a long history) is given up. */
+const BLAME_TIMEOUT_MS = 30_000;
 
 /**
  * One bare git repository per project under `root`. Each review fetches only what
@@ -56,6 +62,7 @@ const TRIM_EVERY_MS = 10 * 60_000;
  */
 export class GitRepoCache implements RepoCachePort {
   private locks = new Map<string, Promise<unknown>>();
+  private blames = new Map<string, Promise<FileBlame | null>>();
   private trimming: Promise<void> | null = null;
   private lastTrim = 0;
   private readonly keepRecentMs: number;
@@ -95,6 +102,31 @@ export class GitRepoCache implements RepoCachePort {
       maxBuffer: 16 * 1024 * 1024,
     });
     return parseMergeTree(r.status, r.stdout ?? "");
+  }
+
+  /**
+   * `git blame` of a file, on the "new" side at the MR's head, or on the "old" side at
+   * the merge base the diff starts from. Null when the code isn't here (yet) or the file
+   * isn't at that commit. Kept in memory, since a blame at one commit never changes.
+   */
+  async blame(mr: MergeRequestInfo, side: "old" | "new", path: string): Promise<FileBlame | null> {
+    const gitDir = this.dirOf(mr);
+    const { baseSha, headSha } = mr.diffRefs;
+    if (!existsSync(join(gitDir, "HEAD")) || !hasCommit(gitDir, headSha) || (side === "old" && !hasCommit(gitDir, baseSha))) return null;
+    const sha = side === "new" ? headSha : (await gitOut(["merge-base", baseSha, headSha], gitDir).catch(() => baseSha)).trim() || baseSha;
+    const key = `${gitDir}\0${sha}\0${path}`;
+    let blame = this.blames.get(key);
+    if (blame) {
+      this.blames.delete(key); // most recently used last
+    } else {
+      blame = run(["blame", "--porcelain", sha, "--", path], gitDir, undefined, undefined, AbortSignal.timeout(BLAME_TIMEOUT_MS))
+        .then(parseBlame, () => null);
+      // A failure (file not at that commit, too slow) isn't kept, so it can be tried again.
+      blame.then((b) => { if (!b && this.blames.get(key) === blame) this.blames.delete(key); });
+    }
+    this.blames.set(key, blame);
+    if (this.blames.size > MAX_BLAMES) this.blames.delete(this.blames.keys().next().value!);
+    return blame;
   }
 
   /**
@@ -349,6 +381,43 @@ export function parseMergeTree(status: number | null, stdout: string): string[] 
     if (!files.includes(l)) files.push(l);
   }
   return files;
+}
+
+/**
+ * Read `git blame --porcelain`: each line starts with a header "<sha> <old line> <line> [<count>]";
+ * the first time a commit appears, lines about it follow (author, author-time, summary...);
+ * then the line's text, after a tab.
+ */
+export function parseBlame(out: string): FileBlame {
+  const commits: BlameCommit[] = [];
+  const index = new Map<string, number>();
+  const lines: number[] = [];
+  let cur = -1;
+  let line = 0;
+  for (const l of out.split("\n")) {
+    if (l.startsWith("\t")) {
+      if (line > 0 && cur >= 0) lines[line - 1] = cur;
+      continue;
+    }
+    const head = /^([0-9a-f]{40}|[0-9a-f]{64}) \d+ (\d+)(?: \d+)?$/.exec(l);
+    if (head) {
+      let i = index.get(head[1]);
+      if (i === undefined) {
+        i = commits.length;
+        index.set(head[1], i);
+        commits.push({ sha: head[1], author: "", time: 0, summary: "" });
+      }
+      cur = i;
+      line = Number(head[2]);
+      continue;
+    }
+    if (cur < 0) continue;
+    const c = commits[cur];
+    if (l.startsWith("author ")) c.author = l.slice(7, 207);
+    else if (l.startsWith("author-time ")) c.time = Number(l.slice(12)) || 0;
+    else if (l.startsWith("summary ")) c.summary = l.slice(8, 308);
+  }
+  return { commits, lines: Array.from(lines, (i) => i ?? -1) };
 }
 
 function hasCommit(gitDir: string, sha: string): boolean {

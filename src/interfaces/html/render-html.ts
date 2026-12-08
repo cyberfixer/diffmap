@@ -21,6 +21,7 @@ import type {
   ReviewDiscussion,
   ViewedMarks,
 } from "../../application/ports/merge-request.port.js";
+import type { PreparingStatus } from "../../application/use-cases/review-merge-request.js";
 
 /** Extra data when the page shows a merge request from the service. */
 export interface MrPage {
@@ -42,6 +43,11 @@ export interface MrPage {
   labels?: Label[];
   /** Everyone taking part: author, commenters, assignees, reviewers. */
   participants?: UserRef[];
+  /**
+   * The changes aren't analysed yet: the page shows the Overview, the Changes tab shows
+   * the progress (polled from `statusUrl`), and the page loads the changes once ready.
+   */
+  pending?: { statusUrl: string; status: PreparingStatus };
 }
 
 /**
@@ -535,7 +541,7 @@ export function renderHtml(
       const bigBar = large
         ? `<button class="bigbar" type="button">${total.toLocaleString("en-US")} lines · hidden because the file is large · <b>Show</b></button>`
         : "";
-      return `<section class="fsec${large ? " big" : ""}" id="c${fi}" data-path="${esc(view.path)}" data-rev="${changeVersion(view)}">
+      return `<section class="fsec${large ? " big" : ""}" id="c${fi}" data-path="${esc(view.path)}"${view.oldPath ? ` data-old-path="${esc(view.oldPath)}"` : ""} data-rev="${changeVersion(view)}">
   <header class="fh"><button class="fold" type="button" aria-expanded="true" title="Collapse or open this file" aria-label="Collapse or open ${esc(view.path)}"><span class="chev" aria-hidden="true"></span></button>${pathHtml(view.path)}${copyButton(view.path)}${fileComment}${expand}<span class="cmeta"><span class="add">+${add}</span><span class="del">−${del}</span></span><label class="vf" title="Mark this file as viewed and collapse it"><input type="checkbox" class="fv"> Viewed</label></header>
   ${bigBar}<div class="code">${rows.join("")}</div>
   <footer class="fend"><span class="fend-line" aria-hidden="true"></span><span>End of ${esc(view.path.split("/").pop() ?? view.path)}</span><span class="fend-line" aria-hidden="true"></span></footer>
@@ -630,6 +636,7 @@ export function renderHtml(
           participants: mrPage.participants ?? [],
           pipeline: mrPage.mr.pipeline ?? null,
           author: mrPage.mr.author,
+          ...(mrPage.pending ? { pending: mrPage.pending } : {}),
         }
       : null,
   };
@@ -649,7 +656,7 @@ ${mrPage
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:ital,wght@0,400;0,500;0,600;1,400&amp;display=swap" media="print" onload="this.media='all'">`}
 <style>${STYLE}${TOUR_STYLE}${mrPage ? BADGE_STYLE : ""}</style>
 </head>
-<body class="${mrPage ? "mr tab-ov" : ""}${mrPage && !mrPage.readOnly ? " mr-write" : ""}">
+<body class="${mrPage ? "mr tab-ov" : ""}${mrPage && !mrPage.readOnly ? " mr-write" : ""}${mrPage?.pending ? " pending" : ""}">
 ${mrPage ? `<script>if (location.hash) document.body.classList.remove("tab-ov");</script>` : ""}
 <header class="top">
   <div class="bar1">
@@ -668,10 +675,11 @@ ${mrPage ? `<script>if (location.hash) document.body.classList.remove("tab-ov");
     ${mrPage ? mrActions(mrPage) : ""}
   </div>
   </div>
-  ${mrPage ? `<nav class="mrtabs" role="tablist" aria-label="Merge request"><button class="mtab" id="tabov" type="button" role="tab" aria-selected="true" aria-controls="ov">Overview</button><button class="mtab" id="tabch" type="button" role="tab" aria-selected="false" aria-controls="work">Changes<em>${views.length}</em></button></nav>` : ""}
+  ${mrPage ? `<nav class="mrtabs" role="tablist" aria-label="Merge request"><button class="mtab" id="tabov" type="button" role="tab" aria-selected="true" aria-controls="ov">Overview</button><button class="mtab" id="tabch" type="button" role="tab" aria-selected="false" aria-controls="work">Changes${mrPage.pending ? `<em class="wait" id="tabchn" title="Getting the changes ready"><span class="spin" aria-label="Getting the changes ready"></span></em>` : `<em>${views.length}</em>`}</button></nav>` : ""}
 </header>
 <div class="panes">
 ${mrPage ? overviewHtml(mrPage, { files: views.length, add: addedLines, del: removedLines, symbols: changed.length }) : ""}
+${mrPage?.pending ? prepHtml(mrPage.pending.status) : ""}
 <div class="work" id="work">
   <aside class="side">
     <div class="rz l" id="rzl" title="Drag to resize · double-click to reset" aria-hidden="true"></div>
@@ -685,6 +693,7 @@ ${mrPage ? overviewHtml(mrPage, { files: views.length, add: addedLines, del: rem
       <span>· ${changed.length} symbol${changed.length === 1 ? "" : "s"}</span>
       ${outSummary}
       ${exactNote(result, mrPage?.indexState)}
+      ${mrPage && !empty ? `<button class="cbtn blbtn" id="blame" type="button" aria-pressed="false" title="Show who last changed each line, and in which commit (B)">Blame</button>` : ""}
       <span class="vprog"><span><b id="vcount">0</b> of ${views.length} file${views.length === 1 ? "" : "s"} viewed</span><span class="bar"><span id="vbar"></span></span></span>
     </div>
     <div class="ed" id="ed">
@@ -715,7 +724,7 @@ ${mrPage ? overviewHtml(mrPage, { files: views.length, add: addedLines, del: rem
     </section>
   <footer class="status">
     ${mrPage && !mrPage.readOnly ? `<span class="chint"><span class="plus" aria-hidden="true">+</span>Click a line number to comment on that line</span>` : ""}
-    <span class="keys" title="Keyboard shortcuts. The up and down arrows move through usages while a symbol is selected; otherwise they scroll."><span><kbd>←</kbd><kbd>→</kbd> back / forward</span><span><kbd>↑</kbd><kbd>↓</kbd> usages</span><span><kbd>N</kbd><kbd>P</kbd> next / previous file</span><span><kbd>/</kbd> search</span><span><kbd>V</kbd> viewed</span><span><kbd>C</kbd> collapse</span><span><kbd>Esc</kbd> close</span></span>
+    <span class="keys" title="Keyboard shortcuts. The up and down arrows move through usages while a symbol is selected; otherwise they scroll."><span><kbd>←</kbd><kbd>→</kbd> back / forward</span><span><kbd>↑</kbd><kbd>↓</kbd> usages</span><span><kbd>N</kbd><kbd>P</kbd> next / previous file</span><span><kbd>/</kbd> search</span><span><kbd>V</kbd> viewed</span><span><kbd>C</kbd> collapse</span>${mrPage ? `<span><kbd>B</kbd> blame</span>` : ""}<span><kbd>Esc</kbd> close</span></span>
   </footer>
   </main>
 </div>
@@ -782,14 +791,43 @@ function overviewHtml(p: MrPage, n: { files: number; add: number; del: number; s
     </div>
     <div class="ovside">
       <section class="ovcard ovstack" id="ovstack" aria-label="Stack" hidden></section>
-      <section class="ovcard ovsum" aria-label="Changes">
+      ${p.pending
+        ? `<section class="ovcard ovsum" aria-label="Changes">
+        <h3>Changes</h3>
+        <div class="ovprep" aria-live="polite"><span class="spin" aria-hidden="true"></span><span id="ovstep">${esc(p.pending.status.step)}</span></div>
+        <div class="track"><div class="fill unknown" id="ovfill"></div></div>
+        <button class="hbtn primary" id="ovgo" type="button">Review changes</button>
+      </section>`
+        : `<section class="ovcard ovsum" aria-label="Changes">
         <h3>Changes</h3>
         <div>${files} · <span class="add">+${n.add}</span> <span class="del">−${n.del}</span> · ${n.symbols} symbol${n.symbols === 1 ? "" : "s"}</div>
         <div class="ovv"><span><b id="ovcount">0</b> of ${files} viewed</span><span class="bar"><span id="ovbar"></span></span></div>
         <button class="hbtn primary" id="ovgo" type="button">Review changes</button>
-      </section>
+      </section>`}
       <aside class="mrside" id="mrside" aria-label="Merge request details"></aside>
     </div>
+  </div>
+</section>`;
+}
+
+/**
+ * The Changes tab while the code is fetched and analysed: the steps, a bar, and what git
+ * is doing. The page fills it from the status it polls, then loads the changes.
+ */
+function prepHtml(status: PreparingStatus): string {
+  return `<section class="prep" id="prep" aria-label="Getting the changes ready">
+  <div class="prepin">
+    <h2>Getting the changes ready</h2>
+    <p>The Overview works already: read and write comments, approve, merge. The changes open here as soon as they are analysed. Big projects take longer the first time; after that only new commits are fetched.</p>
+    <ol class="steps">
+      <li id="prs1">Download the code</li>
+      <li id="prs2">Analyse the changes</li>
+      <li id="prs3">Open the changes</li>
+    </ol>
+    <div class="track" role="progressbar" aria-label="Progress" id="prbar"><div class="fill unknown" id="prfill"></div></div>
+    <div class="detail"><span id="prstep" aria-live="polite">${esc(status.step)}</span><span id="prtime"></span></div>
+    <div class="detail"><span id="prmore">${esc(status.detail)}</span></div>
+    <div id="prerr" hidden><p class="err" id="prerrmsg"></p><button class="hbtn" id="prretry" type="button">Try again</button></div>
   </div>
 </section>`;
 }

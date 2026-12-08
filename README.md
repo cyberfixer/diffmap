@@ -241,9 +241,12 @@ only the host of a merge request's URL to your diffmap:
 | `https://gitlab.company.com/team/api/-/merge_requests/42` | `http://localhost:8080/team/api/-/merge_requests/42` |
 | `https://gitlab.company.com/team/api/-/merge_requests` | `http://localhost:8080/team/api/-/merge_requests` |
 
-The first time, you sign in. If the review isn't ready yet, a progress screen
-shows the steps (download the code, analyse the changes) with git's real
-download progress, and opens the map when it's done.
+The first time, you sign in. The merge request opens on its **Overview** at once,
+even before its code is downloaded and analysed: you can read and write comments,
+approve, request changes and merge straight away. Meanwhile the **Changes** tab
+shows the steps (download the code, analyse the changes) with git's real download
+progress. When they are done, the page loads the changes in the background, so
+**Changes** opens without waiting; a comment in the activity opens them at its line.
 
 In full mode you can also:
 
@@ -292,6 +295,13 @@ In full mode you can also:
   says "Stack 2/4". The list of merge requests shows each stack together as a tree:
   the one at the bottom first, each one built on it indented under it with a line,
   and an "On !N" tag saying which one it's on.
+- **Blame:** the **Blame** button over the code (or `B`) shows who last changed
+  each line, in which commit and when, in a column left of the line numbers, like
+  an editor's blame. A commit is named on the first line of each run of its lines;
+  the stripe is darker the newer the commit. Added and unchanged lines are blamed at
+  the merge request's head, removed lines where the change starts from. Click one to
+  open its commit in GitLab. It comes from diffmap's own copy of the code
+  (`git blame`), one file at a time as you scroll to it, and stays on until you turn it off.
 - **Approve:** works like GitLab's button; **Revoke approval** takes it back. The
   top bar shows how many have approved, against how many the rules ask for
   ("1 of 2 approvals").

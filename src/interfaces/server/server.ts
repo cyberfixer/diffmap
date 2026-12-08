@@ -19,6 +19,7 @@ import {
   type UserRef,
 } from "../../application/ports/merge-request.port.js";
 import type { ReviewMergeRequestUseCase } from "../../application/use-cases/review-merge-request.js";
+import type { AnalysisResult } from "../../domain/analysis-result.js";
 import { folderView } from "../../application/project-tree.js";
 import { mapLimit } from "../../application/map-limit.js";
 import type { SyntaxHighlighterPort } from "../../application/ports/syntax-highlighter.port.js";
@@ -26,7 +27,7 @@ import { pkcePair, type OAuthTokens } from "../../infrastructure/gitlab/gitlab-o
 import { changesSinceHtml, renderHtml } from "../html/render-html.js";
 import { PER_PAGE, hasFilters, readFilters, readPerPage, withMe } from "./mr-filters.js";
 import type { ServerConfig } from "./config.js";
-import { errorPage, loadingPage, mergeRequestsPage, projectsPage, signInPage } from "./pages.js";
+import { errorPage, mergeRequestsPage, projectsPage, signInPage } from "./pages.js";
 import { dashboardPage, type DashboardData } from "./dashboard-page.js";
 import type { RepoCacheUsage } from "../../infrastructure/git/git-repo-cache.js";
 import { SessionStore, type Session } from "./sessions.js";
@@ -68,7 +69,7 @@ export interface AppDeps {
 const COOKIE = "diffmap_session";
 const MR_API = /^\/api\/(.+?)\/-\/merge_requests\/(\d+)\/(discussions|approve|unapprove|viewed|since|status|labels|members|milestones|details|discussions\/([^/]+)\/notes)$/;
 /** Merging, requesting changes, and what the Overview shows about them (the stack, reviewers, conflicts). */
-const REVIEW_API = /^\/api\/(.+?)\/-\/merge_requests\/(\d+)\/(merge|cancel_auto_merge|request_changes|state|conflicts|subscribe|rereview)$/;
+const REVIEW_API = /^\/api\/(.+?)\/-\/merge_requests\/(\d+)\/(merge|cancel_auto_merge|request_changes|state|conflicts|blame|subscribe|rereview)$/;
 /** One comment (PUT: edit, DELETE: delete, POST …/award: react), or one thread (POST …/resolve). */
 const NOTE_API = /^\/api\/(.+?)\/-\/merge_requests\/(\d+)\/(?:notes\/(\d+)(\/award)?|discussions\/([^/]+)\/resolve)$/;
 /** GitLab's emoji names, e.g. "thumbsup", "+1", "white_check_mark". */
@@ -803,6 +804,15 @@ export function createApp(deps: AppDeps): Server {
       const token = tokenFor(session);
       const client = deps.hostFor(token);
       const what = reviewApi[3];
+      if (what === "blame") {
+        if (method !== "GET") throw new HttpError(405, "Use GET.");
+        const file = url.searchParams.get("path") ?? "";
+        const side = url.searchParams.get("side") === "old" ? "old" : "new";
+        if (!file || file.length > 4096 || file.includes("\0")) throw new HttpError(400, "Expected ?path=<file>&side=old|new.");
+        const blame = await deps.review.blame(client, projectPath, iid, file, side);
+        if (!blame) throw new HttpError(409, "No blame for this file yet: its code may still be downloading.");
+        return json(res, 200, blame);
+      }
       if (what === "state" || what === "conflicts") {
         if (method !== "GET") throw new HttpError(405, "Use GET.");
         if (what === "conflicts") {
@@ -970,33 +980,40 @@ export function createApp(deps: AppDeps): Server {
       const token = tokenFor(session);
       const review = await deps.review.open(deps.hostFor(token), await token(), projectPath, iid);
       const apiBase = `/api/${encodePath(review.mr.projectPath)}/-/merge_requests/${iid}`;
-      if (!review.ready) {
-        // Show the download/analysis progress; the page reloads itself when ready.
-        return send(res, 200, loadingPage(`${host.refPrefix}${iid} · ${review.mr.title}`, `${apiBase}/status`, review.status));
-      }
-      counters.mapsOpened++;
-      log(`map: ${review.mr.projectPath}!${iid} for @${session.user.username}`);
       const client = deps.hostFor(token);
-      const [viewed, participants, labels] = await Promise.all([
+      // Whatever the analysis is doing, the Overview shows at once: comments, approvals,
+      // merging. While the code is fetched and analysed, the Changes tab shows how far it
+      // is, and the page loads the changes in the background once they are ready.
+      const [discussions, approvals, viewed, participants, labels] = await Promise.all([
+        review.ready ? review.discussions : client.listDiscussions(review.mr.projectPath, iid),
+        review.ready ? review.approvals : client.getApprovals(review.mr.projectPath, iid),
         deps.viewed.getViewed(session.user.username, review.mr.projectPath, iid),
         client.listParticipants ? client.listParticipants(review.mr.projectPath, iid).catch(() => []) : [],
         withColors(session, review.mr.projectPath, review.mr.labels ?? []),
       ]);
-      const html = renderHtml(review.result, deps.highlighters ?? [], {
+      if (review.ready) {
+        counters.mapsOpened++;
+        log(`map: ${review.mr.projectPath}!${iid} for @${session.user.username}`);
+      }
+      const result: AnalysisResult = review.ready
+        ? review.result
+        : { base: review.mr.diffRefs.baseSha, head: review.mr.diffRefs.headSha, symbols: [], nodes: [], edges: [], files: [] };
+      const html = renderHtml(result, review.ready ? deps.highlighters ?? [] : [], {
         mr: {
           readOnly: viewOnly,
           hostName: host.name,
           refPrefix: host.refPrefix,
           projectUrl: host.projectPathFor(review.mr.projectPath),
           mr: review.mr,
-          discussions: review.discussions,
-          approvals: review.approvals,
+          discussions,
+          approvals,
           user: session.user,
           apiBase,
-          indexState: review.indexState,
+          indexState: review.ready ? review.indexState : undefined,
           viewed,
           labels,
           participants,
+          ...(review.ready ? {} : { pending: { statusUrl: `${apiBase}/status`, status: review.status } }),
         },
       });
       return send(res, 200, html);

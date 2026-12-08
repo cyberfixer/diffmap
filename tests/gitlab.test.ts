@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { GitLabClient, mergeRequestFilterQuery, toLabel } from "../src/infrastructure/gitlab/gitlab-client.js";
 import { GitLabOAuth, pkcePair } from "../src/infrastructure/gitlab/gitlab-oauth.js";
-import { GitRepoCache, parseGitProgress, parseMergeTree, receivedBytes } from "../src/infrastructure/git/git-repo-cache.js";
+import { GitRepoCache, parseBlame, parseGitProgress, parseMergeTree, receivedBytes } from "../src/infrastructure/git/git-repo-cache.js";
 import { ReviewMergeRequestUseCase, quoteLine } from "../src/application/use-cases/review-merge-request.js";
 import {
   PositionRejectedError,
@@ -752,6 +752,62 @@ describe("GitRepoCache", () => {
     remote.write("a.ts", "export const a = 3;\n");
     remote.commit("main changes a");
     expect(await cache.conflicts(mr, "tok")).toEqual(["a.ts"]);
+  });
+
+  it("blames a file at the head and where the change starts, once its code is here", async () => {
+    remote = createFixtureRepo();
+    remote.write("a.ts", "one\ntwo\nthree\n");
+    remote.commit("First lines");
+    remote.write("old.ts", "kept\n");
+    remote.commit("Add old");
+    const base = remote.git("rev-parse", "HEAD");
+    remote.git("checkout", "-q", "-b", "feature");
+    remote.write("a.ts", "one\nTWO\nthree\n");
+    remote.commit("Shout two");
+    const head = remote.git("rev-parse", "HEAD");
+    remote.git("update-ref", "refs/merge-requests/5/head", head);
+    remote.git("checkout", "-q", "main");
+
+    cacheDir = mkdtempSync(join(tmpdir(), "diffmap-cache-"));
+    const mr: MergeRequestInfo = {
+      projectPath: "team/api", iid: 5, title: "t", webUrl: "", state: "opened",
+      author: { name: "a", username: "a" }, sourceBranch: "feature", targetBranch: "main",
+      diffRefs: { baseSha: base, headSha: head, startSha: base }, cloneUrl: remote.dir,
+      fetchRef: "refs/merge-requests/5/head", gitUser: "oauth2",
+    };
+    const cache = new GitRepoCache(cacheDir);
+    expect(await cache.blame(mr, "new", "a.ts")).toBeNull(); // not downloaded yet
+    await cache.prepare(mr, "tok");
+
+    const now = (await cache.blame(mr, "new", "a.ts"))!;
+    const by = (i: number) => now.commits[now.lines[i]];
+    expect(now.lines).toHaveLength(3);
+    expect(by(0).summary).toBe("First lines");
+    expect(by(1)).toMatchObject({ sha: head, summary: "Shout two", author: "Test", time: Date.parse("2024-01-01T00:00:00Z") / 1000 });
+    expect(by(2).sha).toBe(by(0).sha);
+    expect(now.commits).toHaveLength(2); // each commit once
+
+    const before = (await cache.blame(mr, "old", "a.ts"))!;
+    expect(before.lines.map((i) => before.commits[i].summary)).toEqual(["First lines", "First lines", "First lines"]);
+    // A file that isn't at that commit.
+    expect(await cache.blame(mr, "new", "missing.ts")).toBeNull();
+  });
+
+  it("reads git blame's porcelain output", () => {
+    const a = "a".repeat(40), b = "b".repeat(40);
+    const out = [
+      `${a} 1 1 2`, "author Sara K", "author-mail <s@x>", "author-time 1700000000", "author-tz +0300", "summary Start", "filename f.ts", "\tline one",
+      `${a} 2 2`, "\tline two",
+      `${b} 3 3 1`, "author Ali", "author-time 1710000000", "summary Fix", "previous " + a + " f.ts", "filename f.ts", "\tsummary looking text",
+      "",
+    ].join("\n");
+    expect(parseBlame(out)).toEqual({
+      commits: [
+        { sha: a, author: "Sara K", time: 1700000000, summary: "Start" },
+        { sha: b, author: "Ali", time: 1710000000, summary: "Fix" },
+      ],
+      lines: [0, 0, 1],
+    });
   });
 
   it("shows a file's changes since it was viewed, leaving out the target branch's after a rebase", async () => {

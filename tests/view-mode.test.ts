@@ -89,7 +89,7 @@ const cookieOf = (r: Response) => r.headers.get("set-cookie")!.split(";")[0];
 async function openMap(cookie: string): Promise<string> {
   for (let i = 0; i < 100; i++) {
     const html = await (await get("/team/api/-/merge_requests/7", cookie)).text();
-    if (!html.includes('id="s1"')) return html;
+    if (!html.includes('id="prep"')) return html;
     await get("/api/team/api/-/merge_requests/7/status", cookie);
     await new Promise((r) => setTimeout(r, 30));
   }

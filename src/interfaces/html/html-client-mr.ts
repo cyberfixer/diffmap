@@ -32,6 +32,9 @@ export const MR_CLIENT_SCRIPT = `
   }
 
   function post(path, body) { return send('POST', path, body); }
+  // Changes made from this page (comments, approvals...): a copy of the page loaded
+  // before one of them is out of date.
+  var writes = 0;
   function send(method, path, body) {
     return fetch(M.apiBase + path, {
       method: method,
@@ -42,6 +45,7 @@ export const MR_CLIENT_SCRIPT = `
       return r.json().catch(function () { return {}; }).then(function (j) {
         if (r.status === 401) throw new Error('Your sign-in has expired. Reload the page to sign in again.');
         if (!r.ok) throw new Error(j.error || ('Request failed (' + r.status + ')'));
+        writes++;
         return j;
       });
     });
@@ -928,12 +932,135 @@ export const MR_CLIENT_SCRIPT = `
 
   // ── the Overview tab: description, activity, a comment box, the changes in short ──
   var tov = byId('tabov'), tch = byId('tabch');
-  /** Show the Overview ("ov") or the code ("ch"). */
-  function setTab(which) {
+  /**
+   * Show the Overview ("ov") or the code ("ch"). While the changes are still being got
+   * ready, "ch" shows how far that is, and opens them (at pos, the line of a comment) once they are.
+   */
+  function setTab(which, pos) {
     var ov = which === 'ov';
     document.body.classList.toggle('tab-ov', ov);
     if (tov) tov.setAttribute('aria-selected', String(ov));
     if (tch) tch.setAttribute('aria-selected', String(!ov));
+    if (P) { if (ov) wantChanges = false; else openChanges(pos); }
+  }
+
+  // ── the changes, while they are got ready: the Overview works in the meantime ──
+  // The page polls how far the download and analysis are. When they are done it loads the
+  // whole page (with the changes) in the background, and shows it the moment the reviewer
+  // opens Changes. A copy loaded before a comment or approval from here, or a while ago,
+  // is loaded again first.
+  var P = M.pending, prepared = null, wantChanges = false, gotoPos = null, swapped = false, prepTimer = 0;
+  var DRAFT_KEY = 'diffmap:ovdraft:' + M.apiBase, GOTO_KEY = 'diffmap:goto:' + M.apiBase;
+  function showPrep(s) {
+    var at = s.state === 'downloading' ? 1 : s.state === 'analysing' ? 2 : 3;
+    [1, 2, 3].forEach(function (i) { var li = byId('prs' + i); if (li) li.className = i < at ? 'done' : i === at ? 'on' : ''; });
+    var step = byId('prstep'), more = byId('prmore'), ovs = byId('ovstep');
+    if (step) step.textContent = s.step;
+    if (more) more.textContent = s.detail || '';
+    if (ovs) ovs.textContent = s.step + (typeof s.percent === 'number' && s.state !== 'ready' ? ' · ' + s.percent + '%' : '');
+    ['prfill', 'ovfill'].forEach(function (id) {
+      var f = byId(id);
+      if (!f) return;
+      if (typeof s.percent === 'number') { f.className = 'fill'; f.style.width = s.percent + '%'; }
+      else { f.className = 'fill unknown'; f.style.width = ''; }
+    });
+    if (s.startedAt) P.status.startedAt = s.startedAt;
+  }
+  function prepTick() {
+    var t = byId('prtime');
+    if (!t) return;
+    var sec = Math.max(0, Math.round((Date.now() - P.status.startedAt) / 1000));
+    t.textContent = sec < 60 ? sec + ' s' : Math.floor(sec / 60) + ' min ' + (sec % 60) + ' s';
+  }
+  function prepFailed(e) {
+    if (swapped) return;
+    var box = byId('prerr'), msg = byId('prerrmsg'), ovs = byId('ovstep'), n = byId('tabchn');
+    if (msg) msg.textContent = 'Could not get the changes ready: ' + e.message;
+    if (box) box.hidden = false;
+    if (ovs) ovs.textContent = 'Could not get the changes ready. Open Changes to try again.';
+    if (n) { n.className = 'bad'; n.textContent = '!'; }
+  }
+  function pollPrep() {
+    if (swapped) return;
+    fetch(P.statusUrl, { credentials: 'same-origin' }).then(function (r) {
+      if (r.status === 401) throw new Error('Your sign-in has expired. Reload the page to sign in again.');
+      return r.json();
+    }).then(function (s) {
+      if (s.error && !s.state) throw new Error(s.error);
+      showPrep(s);
+      if (s.state === 'error') throw new Error(s.error || 'Something went wrong.');
+      if (s.state === 'ready') return loadChanges();
+      setTimeout(pollPrep, 900);
+    }).catch(prepFailed);
+  }
+  /** Load the whole page, with the changes, in the background. */
+  function loadChanges() {
+    var at = Date.now(), w = writes;
+    return fetch(location.pathname + location.search, { credentials: 'same-origin' }).then(function (r) {
+      if (!r.ok) throw new Error('the page answered ' + r.status + '. Reload the page.');
+      return r.text();
+    }).then(function (html) {
+      if (swapped) return;
+      // Analysed, then dropped from memory before this load: wait for it again.
+      if (/<body class="[^"]*pending/.test(html)) { setTimeout(pollPrep, 900); return; }
+      if (!/<body class="mr/.test(html)) throw new Error('the page could not be loaded. Reload the page.');
+      prepared = { html: html, at: at, writes: w };
+      var m = /aria-controls="work">Changes<em>([0-9]+)/.exec(html), n = byId('tabchn'), ovs = byId('ovstep');
+      if (n) { n.className = ''; n.removeAttribute('title'); n.textContent = m ? m[1] : '✓'; }
+      if (ovs) ovs.textContent = m ? 'Ready: ' + m[1] + (m[1] === '1' ? ' changed file' : ' changed files') : 'Ready';
+      var sp = document.querySelector('.ovprep .spin'), tr = document.querySelector('.ovsum .track');
+      if (sp) sp.className = 'spin ok';
+      if (tr) tr.hidden = true;
+      if (wantChanges) openChanges();
+    });
+  }
+  function openChanges(pos) {
+    if (pos) gotoPos = pos;
+    wantChanges = true;
+    if (!prepared) {
+      // Failed before: start again.
+      var box = byId('prerr');
+      if (box && !box.hidden) { box.hidden = true; var n = byId('tabchn'); if (n) { n.className = 'wait'; n.innerHTML = '<span class="spin"></span>'; } pollPrep(); }
+      return;
+    }
+    if (prepared.writes !== writes || Date.now() - prepared.at > 120000) {
+      prepared = null;
+      showPrep({ state: 'ready', step: 'Opening the changes', percent: 100, detail: '' });
+      loadChanges().catch(prepFailed);
+      return;
+    }
+    swap();
+  }
+  /** Put the loaded page in place of this one, on its Changes tab. */
+  function swap() {
+    var ovnew = byId('ovnew');
+    var unsent = qa('textarea').filter(function (t) { return t.value.trim() && !(ovnew && ovnew.contains(t)); });
+    function go() {
+      if (!prepared || swapped) return;
+      swapped = true;
+      clearInterval(prepTimer);
+      var ta = ovnew && ovnew.querySelector('textarea');
+      try {
+        if (ta && ta.value.trim()) sessionStorage.setItem(DRAFT_KEY, ta.value);
+        if (gotoPos) sessionStorage.setItem(GOTO_KEY, JSON.stringify(gotoPos));
+      } catch (e) { /* private mode: nothing kept */ }
+      var html = prepared.html.replace('<body class="mr tab-ov', '<body class="mr');
+      document.open();
+      document.write(html);
+      document.close();
+    }
+    if (!unsent.length) return go();
+    confirmBox('Open the changes?', 'A reply or an edit you have not sent will be lost.', 'Open the changes').then(function (ok) {
+      if (ok) go(); else setTab('ov');
+    });
+  }
+  if (P) {
+    showPrep(P.status);
+    prepTimer = setInterval(prepTick, 1000);
+    prepTick();
+    setTimeout(pollPrep, 600);
+    var retry = byId('prretry');
+    if (retry) retry.addEventListener('click', function () { openChanges(); });
   }
   if (tov && tch) {
     setTab(document.body.classList.contains('tab-ov') ? 'ov' : 'ch');
@@ -961,7 +1088,7 @@ export const MR_CLIENT_SCRIPT = `
       var b = h('button', '', G.lp(d.position.path) + (onFile(d.position) ? '' : ':' + (d.position.newLine !== null ? d.position.newLine : d.position.oldLine)));
       b.type = 'button';
       b.addEventListener('click', function () {
-        setTab('ch');
+        setTab('ch', d.position);
         var target = rowFor(d.position) || cardByPath[d.position.path];
         if (!target) return;
         G.setShut(target.closest('.fsec'), false);
@@ -1004,6 +1131,19 @@ export const MR_CLIENT_SCRIPT = `
     return c;
   }
   if (ovnew && !M.readOnly) ovnew.appendChild(ovBox());
+
+  // Coming from the Overview shown while the changes were got ready: keep what was being
+  // written there, and go to the line of the comment that was picked.
+  if (!P) {
+    try {
+      var draft = sessionStorage.getItem(DRAFT_KEY), goto = sessionStorage.getItem(GOTO_KEY);
+      sessionStorage.removeItem(DRAFT_KEY); sessionStorage.removeItem(GOTO_KEY);
+      var dta = draft && ovnew && ovnew.querySelector('textarea');
+      if (dta) dta.value = draft;
+      var gp = goto && JSON.parse(goto), gt = gp && (rowFor(gp) || cardByPath[gp.path]);
+      if (gt) { G.setShut(gt.closest('.fsec'), false); G.reveal(gt); }
+    } catch (e) { /* nothing kept */ }
+  }
 
   // ── the stack, the merge box, reviewers' states and Request changes (filled from /state) ──
   M.reviewerStates = {}; // username -> GitLab's review state
@@ -1390,6 +1530,145 @@ export const MR_CLIENT_SCRIPT = `
   });
 
   loadState(); // answers after this script has run, so everything below is set up
+
+  // ── blame: who last changed each line, and in which commit (the Blame button, or B) ──
+  // Asked from diffmap's own copy of the code, one file at a time as it comes near the
+  // screen: added and unchanged lines at the head of the merge request, removed lines
+  // where the change starts from. A commit shows on the first of its lines in a row.
+  var blameBtn = byId('blame'), edEl = byId('ed'), BLAME_KEY = 'diffmap:blame';
+  var blameOn = false, near = [], blameQueue = [], blameBusy = 0, blameWarned = false;
+  var commitUrl = M.webUrl.split('/-/merge_requests/')[0] + '/-/commit/';
+  var RTF = window.Intl && Intl.RelativeTimeFormat ? new Intl.RelativeTimeFormat(undefined, { numeric: 'auto', style: 'short' }) : null;
+  function ago(t) {
+    var s = t - Date.now() / 1000, a = Math.abs(s);
+    var u = a < 3600 ? ['minute', 60] : a < 86400 ? ['hour', 3600] : a < 2592000 ? ['day', 86400] : a < 31536000 ? ['month', 2592000] : ['year', 31536000];
+    var n = Math.round(s / u[1]);
+    if (RTF) return RTF.format(n, u[0]);
+    n = Math.abs(n);
+    return n + ' ' + u[0] + (n === 1 ? '' : 's') + ' ago';
+  }
+  function paintBlame(sec, nb, ob) {
+    var times = [];
+    [nb, ob].forEach(function (b) { if (b) b.commits.forEach(function (c) { if (c.time) times.push(c.time); }); });
+    sec._blame = { nb: nb, lo: Math.min.apply(null, times.concat([Infinity])), hi: Math.max.apply(null, times.concat([0])) };
+    qa('.code > .dl', sec).forEach(function (r) { blameRow(sec, r, r.classList.contains('del') ? ob : nb); });
+    blameRuns(sec);
+    blameSince(sec);
+    // "What changed since you viewed it" can come later; its rows get the blame too.
+    if (window.MutationObserver) new MutationObserver(function () { blameSince(sec); }).observe(sec, { childList: true, subtree: true });
+  }
+  /**
+   * The rows of what changed since the file was viewed: their added and unchanged lines are
+   * the head's, so they take its blame; their removed lines are from the version viewed,
+   * which isn't blamed, and keep an empty cell so the code stays in line.
+   */
+  function blameSince(sec) {
+    var x = sec._blame;
+    qa('.since .dl', sec).forEach(function (r) {
+      if (r.querySelector('.bl')) return;
+      blameRow(sec, r, r.classList.contains('del') ? null : x.nb);
+    });
+    qa('.since', sec).forEach(function (box) { blameRuns(sec, box); });
+  }
+  function blameRow(sec, r, b) {
+    var x = sec._blame, lo = x.lo, hi = x.hi;
+    var del = r.classList.contains('del');
+    var n = Number(r.querySelector(del ? '.lo' : '.ln').textContent);
+    var i = b && n ? b.lines[n - 1] : -1, c = i >= 0 && b ? b.commits[i] : null;
+    var el = r.querySelector('.bl');
+    if (!el) { el = h('a', 'bl'); r.insertBefore(el, r.firstChild); }
+    el.textContent = '';
+    if (!c) { el.removeAttribute('href'); el.removeAttribute('title'); el.removeAttribute('data-sha'); return; }
+    el.dataset.sha = c.sha;
+    el.href = commitUrl + c.sha;
+    el.target = '_blank';
+    el.rel = 'noopener';
+    el.title = c.sha.slice(0, 8) + ' · ' + c.author + ' · ' + (c.time ? new Date(c.time * 1000).toLocaleString() : '') + '\\n' + c.summary;
+    el.style.setProperty('--age', String(hi > lo && c.time ? (c.time - lo) / (hi - lo) : 1));
+    el.appendChild(h('span', 'ba', c.author));
+    el.appendChild(h('span', 'bs', c.summary));
+    el.appendChild(h('span', 'bt', c.time ? ago(c.time) : ''));
+  }
+  /** A commit shows on the first line of each run of its lines that are on screen together. */
+  function blameRuns(sec, box) {
+    var prev = null, whole = !box && sec.classList.contains('whole');
+    [].forEach.call((box || sec.querySelector('.code')).children, function (r) {
+      if (r.classList.contains('gap') || r.classList.contains('sgap')) { if (!whole) prev = null; return; }
+      if (!r.classList.contains('dl') || (!whole && G.hiddenRow(r))) return; // comment threads and folded lines keep the run going
+      var el = r.querySelector('.bl'), sha = el && el.dataset.sha || null;
+      if (el) el.classList.toggle('cont', !!sha && sha === prev);
+      prev = sha;
+    });
+  }
+  function blameNext() {
+    while (blameBusy < 3 && blameQueue.length) {
+      var sec = blameQueue.shift();
+      if (sec.classList.contains('shut')) { sec.dataset.bl = ''; continue; }
+      blameBusy++;
+      blameFile(sec).then(function () { blameBusy--; blameNext(); });
+    }
+  }
+  function blameFile(sec) {
+    var rows = qa('.code > .dl', sec);
+    var path = sec.dataset.path, oldPath = sec.dataset.oldPath || path;
+    var wantNew = rows.some(function (r) { return !r.classList.contains('del'); });
+    var wantOld = rows.some(function (r) { return r.classList.contains('del'); });
+    sec.classList.add('bl-wait');
+    function one(side, p) { return get('/blame?side=' + side + '&path=' + encodeURIComponent(p)); }
+    return Promise.all([wantNew ? one('new', path) : null, wantOld ? one('old', oldPath) : null]).then(function (r) {
+      paintBlame(sec, r[0], r[1]);
+      sec.dataset.bl = 'done';
+      sec.classList.add('bl-done');
+    }, function (e) {
+      sec.dataset.bl = '';
+      if (!blameWarned) { blameWarned = true; toast('Could not get the blame of ' + G.lp(path) + ': ' + e.message); }
+    }).then(function () { sec.classList.remove('bl-wait'); });
+  }
+  /** Blame the files near the screen that are open and not blamed yet. */
+  function blameNear() {
+    if (!blameOn) return;
+    near.forEach(function (sec) {
+      if (sec.dataset.bl || sec.classList.contains('shut')) return;
+      sec.dataset.bl = 'queued';
+      blameQueue.push(sec);
+    });
+    blameNext();
+  }
+  function setBlame(on) {
+    blameOn = on;
+    document.body.classList.toggle('blame-on', on);
+    if (blameBtn) blameBtn.setAttribute('aria-pressed', String(on));
+    try { localStorage.setItem(BLAME_KEY, on ? '1' : ''); } catch (e) { /* not kept */ }
+    blameNear();
+  }
+  if (blameBtn && edEl) {
+    if (window.IntersectionObserver) {
+      var io = new IntersectionObserver(function (entries) {
+        entries.forEach(function (en) {
+          var i = near.indexOf(en.target);
+          if (en.isIntersecting && i < 0) near.push(en.target);
+          else if (!en.isIntersecting && i >= 0) near.splice(i, 1);
+        });
+        blameNear();
+      }, { root: edEl, rootMargin: '800px 0px' });
+      qa('.fsec', edEl).forEach(function (sec) { io.observe(sec); });
+    } else near = qa('.fsec', edEl);
+    blameBtn.addEventListener('click', function () { setBlame(!blameOn); });
+    edEl.addEventListener('diffmap:regap', function (e) { if (e.target.dataset.bl === 'done') blameRuns(e.target); });
+    // Opening a collapsed file blames it too.
+    document.addEventListener('click', function () { if (blameOn) setTimeout(blameNear, 0); });
+    // A click on a commit opens it, and does nothing else (select, comment).
+    edEl.addEventListener('click', function (e) { if (e.target.closest && e.target.closest('.bl')) e.stopPropagation(); }, true);
+    document.addEventListener('keydown', function (e) {
+      if (e.key !== 'b' && e.key !== 'B') return;
+      if (/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName) || e.target.isContentEditable || e.ctrlKey || e.metaKey || e.altKey) return;
+      if (document.body.classList.contains('tab-ov') || document.querySelector('dialog[open]')) return;
+      setBlame(!blameOn);
+    });
+    var keep = '';
+    try { keep = localStorage.getItem(BLAME_KEY) || ''; } catch (e) { /* not kept */ }
+    if (keep) setBlame(true);
+  }
 
   // ── details, in the Overview: pipeline, approvals, assignees, reviewers, labels, participants ──
   var side = byId('mrside'), B = window.diffmapBadges;
