@@ -480,8 +480,8 @@ export const CLIENT_SCRIPT = `
     if (facts.length) what.appendChild(h('span', 'wf' + (sy.status === 'removed' && n ? ' bad' : ''), '· ' + facts.join(' · ')));
     // Reviewers can say a usage is missing (then click its line in the code): see the merge request script.
     if (D.report) {
-      var miss = btn('rmiss', 'Missing a usage?');
-      miss.title = 'Report a line that uses ' + sy.name + ' but is not listed here (no code is sent)';
+      var miss = btn('rmiss', 'Report a missing usage');
+      miss.title = 'A line uses ' + sy.name + ' but isn\u2019t listed here? Click this, then click that line in the code. You can check it before it is sent.';
       miss.addEventListener('click', function () { report('missing', sel, -1); });
       what.appendChild(miss);
     }

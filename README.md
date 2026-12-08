@@ -278,13 +278,16 @@ In full mode you can also:
 In view-only mode the Overview shows the same, without Edit or the comment box.
 
 **Reporting linking mistakes:** in the Usages panel, the flag next to a usage says
-"this is not a real usage of it", and **Missing a usage?** then a click on a line says
-"this line uses it but is not listed". Only the shape of the case is sent and kept
+"this is not a real usage of it", and **Report a missing usage** then a click on a line
+in the code says "this line uses it but is not listed" (a line already listed, or the
+definition, is refused). Nothing is sent on one click: a dialog shows the line and what is
+sent, and only **Report** sends it (Cancel is the default). Only the shape of the case is sent and kept
 (languages, kind of symbol, parameters, how the call is written and imported, how
 calls were found): no code, names or paths; the server keeps only those fields.
 Identical cases are counted once. Admins see them on the dashboard under **Linking
 reports**, with **Copy for Claude** to hand them over for a fix, and **Clear**. They
-are kept in `DATA_DIR/link-reports.json`.
+are kept in `DATA_DIR/link-reports.json`, at most 100 cases: past that, the case reported
+longest ago is dropped.
 
 The first time someone opens a review, a short tour explains what the Changes tab
 adds to GitLab's: diffmap finds the functions the merge request changes and every

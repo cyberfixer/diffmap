@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describeReport, readReport, reportsText } from "../src/application/link-report.js";
-import { FileReportStore } from "../src/infrastructure/storage/report-store.js";
+import { FileReportStore, MAX_CASES } from "../src/infrastructure/storage/report-store.js";
 
 const dir = mkdtempSync(join(tmpdir(), "diffmap-reports-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -66,5 +66,19 @@ describe("linking reports", () => {
     expect(readFileSync(path, "utf8")).not.toMatch(/save|order/i);
     store.clear();
     expect(store.list()).toEqual([]);
+  });
+
+  it("keep at most 100 cases, dropping the one reported longest ago", () => {
+    expect(MAX_CASES).toBe(100);
+    const store = new FileReportStore(join(dir, "capped.json"));
+    // 101 different cases (diffmap listed a different number of usages for each), case 0 first.
+    const nth = (i: number) => readReport({ ...MISSING, target: { ...MISSING.target, usages: i } })!;
+    for (let i = 0; i < 100; i++) store.add(nth(i), 1000 + i);
+    store.add(nth(1), 5000); // case 1 is reported again: it is kept
+    store.add(nth(100), 6000);
+    const kept = store.list().map((c) => c.target.usages);
+    expect(kept).toHaveLength(100);
+    expect(kept).not.toContain(0); // the oldest went
+    expect(kept.slice(0, 2)).toEqual([100, 1]);
   });
 });
