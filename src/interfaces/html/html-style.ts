@@ -391,12 +391,53 @@ export const STYLE = `
   .fcs .thread, .fcs .composer { margin:8px 16px; }
   .composer textarea, .nb { unicode-bidi:plaintext; }
   .note { padding:12px 16px; } .note + .note { border-top:1px solid var(--line); }
-  .nh { font-size:14px; color:var(--muted); margin-bottom:4px; } .nh b { color:var(--fg); font-weight:600; }
+  .nh { display:flex; align-items:flex-start; gap:8px; font-size:14px; color:var(--muted); margin-bottom:4px; }
+  .nh .who { flex:1; min-width:0; padding-top:4px; } .nh b { color:var(--fg); font-weight:600; }
   .nh .av { margin-right:6px; vertical-align:-4px; }
   .nb { white-space:pre-wrap; overflow-wrap:anywhere; }
-  .thread > .link { display:block; width:calc(100% - 32px); margin:0 16px 12px; min-height:32px; padding:0 10px; border:1px solid var(--line-strong);
-                   border-radius:4px; background:var(--panel); color:var(--muted); text-align:left; cursor:text; }
-  .thread > .link:hover { text-decoration:none; border-color:var(--input); }
+  /* A comment's actions (react, edit, more), at the right of its header, like GitLab's. */
+  .nact { flex:none; display:flex; gap:2px; margin:0 -6px 0 0; }
+  .nbtn { display:inline-flex; align-items:center; justify-content:center; width:28px; height:28px; padding:0; border:0; border-radius:4px;
+          background:none; color:var(--muted); cursor:pointer; }
+  .nbtn:hover, .nbtn[aria-expanded=true] { background:var(--hover); color:var(--fg); }
+  .nbtn svg { fill:none; stroke:currentColor; stroke-width:1.4; stroke-linecap:round; stroke-linejoin:round; }
+  .nbtn svg .dot { stroke-width:2.4; }
+  .note :focus-visible, .tfoot :focus-visible, .epick :focus-visible, .nmenu :focus-visible, .cdlg :focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
+  /* Reactions under a comment: one pill per emoji; yours are blue. */
+  .awards { display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin-top:8px; }
+  .aw { display:inline-flex; align-items:center; gap:4px; height:28px; padding:0 8px; border:1px solid var(--line-strong); border-radius:14px;
+        background:var(--panel); color:var(--fg); font:13px var(--sans); cursor:pointer; }
+  .aw:hover { background:var(--hover); }
+  .aw.me { background:var(--accent-bg); border-color:var(--accent); }
+  .aw .e { font-size:15px; line-height:1; }
+  .aw .c { color:var(--muted); font-variant-numeric:tabular-nums; } .aw.me .c { color:var(--accent); font-weight:600; }
+  .aw:disabled { cursor:default; }
+  .awards .nbtn { border-radius:14px; }
+  .epick, .nmenu { position:fixed; z-index:30; background:var(--panel); border:1px solid var(--line-strong); border-radius:6px;
+                   box-shadow:0 4px 12px rgba(0,0,0,.16); font:14px/20px var(--sans); }
+  .epick { display:grid; grid-template-columns:repeat(7, 34px); gap:2px; padding:6px; }
+  .epick button { width:34px; height:34px; padding:0; border:0; border-radius:4px; background:none; font-size:20px; line-height:1; cursor:pointer; }
+  .epick button:hover { background:var(--hover); }
+  .epick button.me { background:var(--accent-bg); }
+  .nmenu { display:flex; flex-direction:column; min-width:180px; padding:4px 0; }
+  .nmenu button { padding:8px 16px; border:0; background:none; color:var(--fg); font:inherit; text-align:left; cursor:pointer; }
+  .nmenu button:hover { background:var(--hover); }
+  .nmenu button.danger { color:var(--del-fg); }
+  /* Under a thread: the reply box and Resolve thread. */
+  .tfoot { display:flex; gap:8px; margin:0 16px 12px; }
+  .tfoot .link { flex:1; min-height:32px; padding:0 10px; border:1px solid var(--line-strong); border-radius:4px; background:var(--panel);
+                 color:var(--muted); font:inherit; text-align:left; cursor:text; }
+  .tfoot .link:hover { text-decoration:none; border-color:var(--input); }
+  .thread .composer { margin:0 16px 12px; max-width:none; }
+  .thread .note .composer { margin:8px 0 0; }
+  .hbtn.danger { background:#dd2b0e; color:#fff; border-color:#c91c00; font-weight:600; }
+  .hbtn.danger:hover { background:#c91c00; }
+  .cdlg { width:min(480px, 92vw); padding:0; border:1px solid var(--line-strong); border-radius:8px; background:var(--panel); color:var(--fg);
+          font:14px/20px var(--sans); box-shadow:0 8px 24px rgba(0,0,0,.24); }
+  .cdlg::backdrop { background:rgba(5,5,6,.4); }
+  .cdlg h2 { margin:0; padding:16px; border-bottom:1px solid var(--line); font-size:16px; }
+  .cdlg p { margin:0; padding:16px; }
+  .cdlg .row { display:flex; justify-content:flex-end; gap:8px; padding:12px 16px; border-top:1px solid var(--line); background:var(--side); border-radius:0 0 8px 8px; }
   .composer { padding:12px; display:flex; flex-direction:column; gap:8px; background:var(--side); }
   .composer textarea { width:100%; min-height:72px; resize:vertical; padding:8px 10px; border:1px solid var(--input);
                        border-radius:4px; background:var(--panel); color:var(--fg); font:14px/20px var(--sans); }

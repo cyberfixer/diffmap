@@ -29,6 +29,7 @@ function fakeFetch(routes: Record<string, (body: unknown) => [number, unknown] |
     const route = routes[`${method} ${path}`];
     const [status, data, extra] = route ? route(body && body.startsWith("{") ? JSON.parse(body) : body) : [404, { message: "404" }];
     if (data instanceof Uint8Array) return new Response(data, { status });
+    if (status === 204) return new Response(null, { status });
     return new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json", ...(extra ?? {}) } });
   }) as typeof fetch;
   return { impl, calls };
@@ -117,6 +118,102 @@ describe("GitLabClient", () => {
     expect(ds[0].position).toEqual({ path: "src/config.ts", oldLine: null, newLine: 2 });
     expect(ds[0].resolved).toBe(false);
     expect(ds[1].position).toBeNull();
+  });
+
+  it("reads the reactions on comments in one GraphQL query", async () => {
+    const queries: unknown[] = [];
+    const f = fakeFetch({
+      [`GET ${MR_PATH}/discussions?per_page=100&page=1`]: () => [200, [
+        { id: "d1", notes: [{ id: 5, body: "Why?", system: false, resolvable: true, resolved: true, author: { name: "Ali", username: "ali" }, created_at: "t" }] },
+        { id: "d2", notes: [{ id: 6, body: "LGTM", system: false, author: { name: "Ali", username: "ali" }, created_at: "t" }] },
+      ]],
+      "POST /api/graphql": (body) => {
+        queries.push((body as { variables: unknown }).variables);
+        return [200, { data: { project: { mergeRequest: { notes: {
+          pageInfo: { hasNextPage: false, endCursor: null },
+          nodes: [
+            { id: "gid://gitlab/DiscussionNote/5", awardEmoji: { nodes: [
+              { name: "thumbsup", user: { name: "Sara K", username: "sara", avatarUrl: "/uploads/-/system/user/avatar/3/a.png" } },
+              { name: "tada", user: { name: "Omar", username: "omar", avatarUrl: null } },
+              { name: "thumbsup", user: { name: "Omar", username: "omar", avatarUrl: null } },
+            ] } },
+            { id: "gid://gitlab/Note/6", awardEmoji: { nodes: [] } },
+          ],
+        } } } } }];
+      },
+    });
+    const ds = await new GitLabClient("https://gitlab.test", async () => "t", f.impl).listDiscussions("team/api", 42);
+
+    expect(queries).toEqual([{ path: "team/api", iid: "42", after: null }]);
+    expect(ds[0].resolvable).toBe(true);
+    expect(ds[1].resolvable).toBe(false);
+    expect(ds[0].notes[0].awards).toEqual([
+      { name: "thumbsup", users: [
+        { name: "Sara K", username: "sara", avatarUrl: "/uploads/-/system/user/avatar/3/a.png" },
+        { name: "Omar", username: "omar" },
+      ] },
+      { name: "tada", users: [{ name: "Omar", username: "omar" }] },
+    ]);
+    expect(ds[1].notes[0].awards).toEqual([]);
+  });
+
+  it("reads reactions one comment at a time where GraphQL has none, and never fails the page over them", async () => {
+    const f = fakeFetch({
+      [`GET ${MR_PATH}/discussions?per_page=100&page=1`]: () => [200, [
+        { id: "d1", notes: [
+          { id: 5, body: "Why?", system: false, author: { name: "Ali", username: "ali" }, created_at: "t" },
+          { id: 6, body: "Because", system: false, author: { name: "Sara", username: "sara" }, created_at: "t" },
+        ] },
+      ]],
+      // An older GitLab: no awardEmoji on notes.
+      "POST /api/graphql": () => [200, { errors: [{ message: "Field 'awardEmoji' doesn't exist on type 'Note'" }] }],
+      [`GET ${MR_PATH}/notes/5/award_emoji?per_page=100`]: () => [200, [{ id: 1, name: "eyes", user: { name: "Sara", username: "sara" } }]],
+      [`GET ${MR_PATH}/notes/6/award_emoji?per_page=100`]: () => [500, {}],
+    });
+    const ds = await new GitLabClient("https://gitlab.test", async () => "t", f.impl).listDiscussions("team/api", 42);
+    expect(ds[0].notes[0].awards).toEqual([{ name: "eyes", users: [{ name: "Sara", username: "sara" }] }]);
+    expect(ds[0].notes[1].awards).toEqual([]);
+  });
+
+  it("gives and takes back the signed-in user's reaction, once", async () => {
+    let awards = [{ id: 70, name: "thumbsup", user: { name: "Sara", username: "sara" } }];
+    const f = fakeFetch({
+      "GET /api/v4/user": () => [200, { name: "Ali", username: "ali" }],
+      [`GET ${MR_PATH}/notes/5/award_emoji?per_page=100`]: () => [200, awards],
+      [`POST ${MR_PATH}/notes/5/award_emoji`]: (b) => {
+        const a = { id: 71, name: (b as { name: string }).name, user: { name: "Ali", username: "ali" } };
+        awards = [...awards, a];
+        return [201, a];
+      },
+      [`DELETE ${MR_PATH}/notes/5/award_emoji/71`]: () => ((awards = awards.filter((a) => a.id !== 71)), [204, null]),
+    });
+    const gl = new GitLabClient("https://gitlab.test", async () => "t", f.impl);
+
+    expect(await gl.setAward("team/api", 42, 5, "thumbsup", true)).toEqual([
+      { name: "thumbsup", users: [{ name: "Sara", username: "sara" }, { name: "Ali", username: "ali" }] },
+    ]);
+    // Already given: nothing is sent again.
+    await gl.setAward("team/api", 42, 5, "thumbsup", true);
+    expect(f.calls.filter((c) => c.method === "POST")).toHaveLength(1);
+    // Taking it back removes only Ali's, not Sara's.
+    expect(await gl.setAward("team/api", 42, 5, "thumbsup", false)).toEqual([{ name: "thumbsup", users: [{ name: "Sara", username: "sara" }] }]);
+    expect(f.calls.filter((c) => c.method === "DELETE").map((c) => c.url)).toEqual([`https://gitlab.test${MR_PATH}/notes/5/award_emoji/71`]);
+    // The user is asked for once.
+    expect(f.calls.filter((c) => c.url.endsWith("/api/v4/user"))).toHaveLength(1);
+  });
+
+  it("edits and deletes a comment, and resolves a thread", async () => {
+    const f = fakeFetch({
+      [`PUT ${MR_PATH}/notes/5`]: (b) => [200, { id: 5, body: (b as { body: string }).body, system: false, author: { name: "Ali", username: "ali" }, created_at: "t" }],
+      [`DELETE ${MR_PATH}/notes/5`]: () => [204, null],
+      [`PUT ${MR_PATH}/discussions/d1?resolved=true`]: () => [200, {
+        id: "d1", notes: [{ id: 5, body: "x", system: false, resolvable: true, resolved: true, author: { name: "Ali", username: "ali" }, created_at: "t" }],
+      }],
+    });
+    const gl = new GitLabClient("https://gitlab.test", async () => "t", f.impl);
+    expect((await gl.editNote("team/api", 42, 5, "Better words")).body).toBe("Better words");
+    await expect(gl.deleteNote("team/api", 42, 5)).resolves.toBeUndefined();
+    expect((await gl.resolveDiscussion("team/api", 42, "d1", true)).resolved).toBe(true);
   });
 
   it("posts a line comment with the MR's diff refs, and reports a refused line", async () => {

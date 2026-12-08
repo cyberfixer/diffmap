@@ -126,16 +126,27 @@ export interface LinePosition {
   newLine: number | null; // line in the new file (added or unchanged lines)
 }
 
+/** One emoji reaction on a comment, with everyone who gave it. */
+export interface Award {
+  /** GitLab's emoji name, e.g. "thumbsup". */
+  name: string;
+  users: Person[];
+}
+
 export interface ReviewNote {
   id: number;
   author: Person;
   body: string;
   createdAt: string;
+  /** Reactions, in the order they were first given. */
+  awards?: Award[];
 }
 
 export interface ReviewDiscussion {
   id: string;
   resolved: boolean;
+  /** Whether the thread can be resolved (GitLab's plain one-off comments can't). */
+  resolvable?: boolean;
   position: LinePosition | null; // null for general MR comments
   notes: ReviewNote[];
 }
@@ -233,6 +244,14 @@ export interface MergeRequestHostPort {
   listDiscussions(projectPath: string, iid: number): Promise<ReviewDiscussion[]>;
   createDiscussion(mr: MergeRequestInfo, comment: NewComment): Promise<ReviewDiscussion>;
   reply(projectPath: string, iid: number, discussionId: string, body: string): Promise<ReviewNote>;
+  /** Change the text of a comment (only its author may). */
+  editNote?(projectPath: string, iid: number, noteId: number, body: string): Promise<ReviewNote>;
+  /** Delete a comment (its author, or a maintainer). */
+  deleteNote?(projectPath: string, iid: number, noteId: number): Promise<void>;
+  /** Give (`on`) or take back the signed-in user's reaction; answers the comment's reactions after. */
+  setAward?(projectPath: string, iid: number, noteId: number, name: string, on: boolean): Promise<Award[]>;
+  /** Resolve or reopen a thread. */
+  resolveDiscussion?(projectPath: string, iid: number, discussionId: string, resolved: boolean): Promise<ReviewDiscussion>;
   getApprovals(projectPath: string, iid: number): Promise<Approvals>;
   approve(mr: MergeRequestInfo): Promise<Approvals>;
   unapprove(mr: MergeRequestInfo): Promise<Approvals>;

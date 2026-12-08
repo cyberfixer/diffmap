@@ -2,7 +2,7 @@
  * Browser script added only when the page shows a merge/pull request from the service:
  * shows existing comment threads on their lines and files, lets the reviewer comment on
  * any line (click its line number) or on a file as a whole (Comment, by its name),
- * reply, and approve; the Details panel shows the pipeline, approvals, assignees,
+ * reply, react, edit or delete a comment, resolve a thread, and approve; the Details panel shows the pipeline, approvals, assignees,
  * reviewers, labels and participants, and edits labels, assignees and reviewers.
  * Talks to the diffmap server, which calls GitLab as the signed-in user.
  * Kept free of template-literal syntax so it can live in a TS string.
@@ -31,9 +31,10 @@ export const MR_CLIENT_SCRIPT = `
     setTimeout(function () { t.remove(); }, 5000);
   }
 
-  function post(path, body) {
+  function post(path, body) { return send('POST', path, body); }
+  function send(method, path, body) {
     return fetch(M.apiBase + path, {
-      method: 'POST',
+      method: method,
       credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body)
@@ -85,47 +86,360 @@ export const MR_CLIENT_SCRIPT = `
   }
 
   // ── threads ──
-  function noteEl(n) {
-    var d = h('div', 'note');
-    var hd = h('div', 'nh');
-    if (window.diffmapBadges) hd.appendChild(window.diffmapBadges.avatar(n.author, 'sm'));
-    hd.appendChild(h('b', '', n.author.name));
-    hd.appendChild(document.createTextNode(' @' + n.author.username + ' · ' + when(n.createdAt)));
-    d.appendChild(hd);
+  // A thread can show twice (on its line and in the Overview), so each comment and
+  // thread keeps its elements, and a change (edit, reaction, resolve) redraws them all.
+  var notesById = {};   // note id -> { n: note, d: its thread, els: [elements] }
+  var threadsById = {}; // thread id -> { d: thread, els: [elements], rsv: [resolve buttons] }
+
+  function mine(u) { return !!(M.user && u && u.username === M.user.username); }
+  function svg(paths) {
+    return '<svg aria-hidden="true" viewBox="0 0 16 16" width="16" height="16">' + paths + '</svg>';
+  }
+  var ICON = {
+    smile: svg('<circle cx="8" cy="8" r="6.25"></circle><path d="M5.5 9.5c.6.9 1.5 1.4 2.5 1.4s1.9-.5 2.5-1.4"></path><path class="dot" d="M6 6.4h.01M10 6.4h.01"></path>'),
+    edit: svg('<path d="M10.5 2.5l3 3L6 13H3v-3z"></path><path d="M9 4l3 3"></path>'),
+    more: svg('<path class="dot" d="M8 3.5h.01M8 8h.01M8 12.5h.01"></path>')
+  };
+  function iconBtn(cls, label, icon) {
+    var b = h('button', 'nbtn ' + cls);
+    b.type = 'button';
+    b.title = label;
+    b.setAttribute('aria-label', label);
+    b.innerHTML = icon;
+    return b;
+  }
+
+  // GitLab's names for emoji, and the ones offered in the picker.
+  var EMOJI = {
+    thumbsup: '👍', '+1': '👍', thumbsdown: '👎', '-1': '👎', smile: '😄', laughing: '😆', joy: '😂', slight_smile: '🙂',
+    sweat_smile: '😅', tada: '🎉', heart: '❤️', rocket: '🚀', eyes: '👀', confused: '😕', thinking: '🤔', sob: '😭',
+    white_check_mark: '✅', x: '❌', '100': '💯', fire: '🔥', pray: '🙏', clap: '👏', raised_hands: '🙌', ok_hand: '👌',
+    muscle: '💪', sparkles: '✨', bulb: '💡', warning: '⚠️', question: '❓', bug: '🐛', star: '⭐', wave: '👋'
+  };
+  var PICK = ['thumbsup', 'thumbsdown', 'smile', 'laughing', 'joy', 'tada', 'heart', 'rocket', 'eyes', 'confused',
+    'thinking', 'sweat_smile', 'white_check_mark', 'x', '100', 'fire', 'pray', 'clap', 'raised_hands', 'ok_hand',
+    'muscle', 'sparkles', 'bulb', 'warning', 'question', 'bug', 'star', 'wave'];
+  function emoji(name) { return EMOJI[name] || ':' + name + ':'; }
+  /** "You, Sara K and 2 others" */
+  function names(users) {
+    var list = users.map(function (u) { return mine(u) ? 'You' : u.name; });
+    if (list.length <= 3) return list.length > 1 ? list.slice(0, -1).join(', ') + ' and ' + list[list.length - 1] : list[0] || '';
+    return list.slice(0, 2).join(', ') + ' and ' + (list.length - 2) + ' others';
+  }
+  function hasMine(rec, name) {
+    return (rec.n.awards || []).some(function (a) { return a.name === name && a.users.some(mine); });
+  }
+
+  // ── small pop-overs: the emoji picker and a comment's ⋮ menu ──
+  var pop = null;
+  function closePop() { if (pop) { pop.anchor.setAttribute('aria-expanded', 'false'); pop.el.remove(); pop = null; } }
+  function openPop(anchor, el) {
+    var again = pop && pop.anchor === anchor;
+    closePop();
+    if (again) return; // a second click on the same button closes it
+    document.body.appendChild(el);
+    var r = anchor.getBoundingClientRect(), w = el.offsetWidth, hgt = el.offsetHeight;
+    var left = Math.max(8, Math.min(r.right - w, window.innerWidth - w - 8));
+    var top = r.bottom + 4 + hgt > window.innerHeight - 8 ? Math.max(8, r.top - 4 - hgt) : r.bottom + 4;
+    el.style.left = left + 'px';
+    el.style.top = top + 'px';
+    pop = { el: el, anchor: anchor };
+    anchor.setAttribute('aria-expanded', 'true');
+    var first = el.querySelector('button');
+    if (first) first.focus();
+  }
+  document.addEventListener('mousedown', function (e) {
+    if (pop && !pop.el.contains(e.target) && !pop.anchor.contains(e.target)) closePop();
+  }, true);
+  document.addEventListener('keydown', function (e) {
+    if (pop && e.key === 'Escape') { e.stopPropagation(); var a = pop.anchor; closePop(); a.focus(); }
+  }, true);
+  window.addEventListener('scroll', function (e) { if (pop && !pop.el.contains(e.target)) closePop(); }, true);
+  window.addEventListener('resize', closePop);
+
+  function openPicker(anchor, rec) {
+    var p = h('div', 'epick');
+    p.setAttribute('role', 'dialog');
+    p.setAttribute('aria-label', 'Add reaction');
+    PICK.forEach(function (name) {
+      var on = hasMine(rec, name);
+      var b = h('button', on ? 'me' : '', EMOJI[name]);
+      b.type = 'button';
+      b.title = ':' + name + ':';
+      b.setAttribute('aria-label', name.replace(/_/g, ' '));
+      b.setAttribute('aria-pressed', String(on));
+      b.addEventListener('click', function () { closePop(); toggleAward(rec, name, !on); });
+      p.appendChild(b);
+    });
+    openPop(anchor, p);
+  }
+
+  function openMenu(anchor, rec, el) {
+    var m = h('div', 'nmenu');
+    m.setAttribute('role', 'menu');
+    function item(label, cls, fn) {
+      var b = h('button', cls, label);
+      b.type = 'button';
+      b.setAttribute('role', 'menuitem');
+      b.addEventListener('click', function () { closePop(); fn(); });
+      m.appendChild(b);
+    }
+    item('Copy link', '', function () {
+      var link = M.webUrl + '#note_' + rec.n.id;
+      var p = navigator.clipboard ? navigator.clipboard.writeText(link) : Promise.reject(new Error());
+      p.then(function () { toast('Link copied.'); }, function () { window.prompt('Copy the link to this comment:', link); });
+    });
+    if (mine(rec.n.author)) {
+      item('Edit comment', '', function () { startEdit(el, rec); });
+      item('Delete comment', 'danger', function () { deleteNote(rec); });
+    }
+    openPop(anchor, m);
+  }
+
+  // ── a confirmation, like GitLab's "Delete comment?" ──
+  function confirmBox(title, text, okLabel) {
+    return new Promise(function (resolve) {
+      var dlg = h('dialog', 'cdlg');
+      dlg.setAttribute('aria-label', title);
+      dlg.appendChild(h('h2', '', title));
+      dlg.appendChild(h('p', '', text));
+      var row = h('div', 'row');
+      var no = h('button', 'hbtn', 'Cancel'), ok = h('button', 'hbtn danger', okLabel);
+      no.type = ok.type = 'button';
+      no.addEventListener('click', function () { dlg.close('no'); });
+      ok.addEventListener('click', function () { dlg.close('ok'); });
+      row.appendChild(no); row.appendChild(ok);
+      dlg.appendChild(row);
+      dlg.addEventListener('keydown', function (e) { if (e.key === 'Escape') e.stopPropagation(); });
+      dlg.addEventListener('close', function () { resolve(dlg.returnValue === 'ok'); dlg.remove(); });
+      document.body.appendChild(dlg);
+      if (dlg.showModal) { dlg.showModal(); no.focus(); }
+      else { dlg.remove(); resolve(window.confirm(title + '\\n' + text)); }
+    });
+  }
+
+  // ── one comment: who and when, its actions, its text, its reactions ──
+  function noteEl(n, d) {
+    var rec = notesById[n.id];
+    if (!rec) rec = notesById[n.id] = { n: n, d: d, els: [] };
+    var el = h('div', 'note');
+    el.dataset.note = n.id;
+    rec.els.push(el);
+    fillNote(el, rec);
+    return el;
+  }
+  function fillNote(el, rec) {
+    var n = rec.n;
+    el.textContent = '';
+    el.classList.remove('editing');
+    var hd = h('div', 'nh'), who = h('span', 'who');
+    if (window.diffmapBadges) who.appendChild(window.diffmapBadges.avatar(n.author, 'sm'));
+    who.appendChild(h('b', '', n.author.name));
+    var meta = ['@' + n.author.username, when(n.createdAt), rec.edited ? 'edited' : ''].filter(Boolean);
+    who.appendChild(document.createTextNode(' ' + meta.join(' · ')));
+    hd.appendChild(who);
+    if (!M.readOnly) {
+      var acts = h('span', 'nact');
+      var react = iconBtn('eadd', 'Add reaction', ICON.smile);
+      react.addEventListener('click', function () { openPicker(react, rec); });
+      acts.appendChild(react);
+      if (mine(n.author)) {
+        var ed = iconBtn('', 'Edit comment', ICON.edit);
+        ed.addEventListener('click', function () { startEdit(el, rec); });
+        acts.appendChild(ed);
+      }
+      var more = iconBtn('', 'More actions', ICON.more);
+      more.setAttribute('aria-haspopup', 'menu');
+      more.addEventListener('click', function () { openMenu(more, rec, el); });
+      acts.appendChild(more);
+      hd.appendChild(acts);
+    }
+    el.appendChild(hd);
     var body = h('div', 'nb', n.body);
     body.dir = 'auto'; // Arabic and Hebrew comments read right to left
-    d.appendChild(body);
-    return d;
+    el.appendChild(body);
+    var aw = awardsEl(rec);
+    if (aw) el.appendChild(aw);
   }
-  function threadEl(d) {
-    var t = h('div', 'thread' + (d.resolved ? ' resolved' : ''));
-    t.dataset.id = d.id;
-    if (d.resolved) t.title = 'Resolved';
-    d.notes.forEach(function (n) { t.appendChild(noteEl(n)); });
-    if (M.readOnly) return t; // view mode: read the thread, answer on the host
-    var rb = h('button', 'link', 'Reply');
-    rb.type = 'button';
-    rb.addEventListener('click', function () {
-      var c = composer({
-        label: 'Reply',
-        submit: function (body) { return post('/discussions/' + encodeURIComponent(d.id) + '/notes', { body: body }); },
-        done: function (note) { t.insertBefore(noteEl(note), c); c.replaceWith(rb); },
-        cancel: function () { c.replaceWith(rb); }
-      });
-      rb.replaceWith(c);
-      c.querySelector('textarea').focus();
+  function redraw(rec) {
+    rec.els.forEach(function (el) { if (!el.classList.contains('editing')) fillNote(el, rec); });
+  }
+
+  function awardsEl(rec) {
+    var list = rec.n.awards || [];
+    if (!list.length) return null;
+    var w = h('div', 'awards');
+    list.forEach(function (a) {
+      var me = a.users.some(mine);
+      var b = h('button', 'aw' + (me ? ' me' : ''));
+      b.type = 'button';
+      b.appendChild(h('span', 'e', emoji(a.name)));
+      b.appendChild(h('span', 'c', String(a.users.length)));
+      b.title = names(a.users) + ' reacted with :' + a.name + ':';
+      b.setAttribute('aria-pressed', String(me));
+      if (M.readOnly) b.disabled = true;
+      else b.addEventListener('click', function () { toggleAward(rec, a.name, !me); });
+      w.appendChild(b);
     });
-    t.appendChild(rb);
+    if (!M.readOnly) {
+      var add = iconBtn('eadd', 'Add reaction', ICON.smile);
+      add.addEventListener('click', function () { openPicker(add, rec); });
+      w.appendChild(add);
+    }
+    return w;
+  }
+
+  /** Give or take back a reaction: shown at once, then set to what GitLab says. */
+  function toggleAward(rec, name, on) {
+    var before = rec.n.awards || [];
+    var me = { name: M.user.name, username: M.user.username, avatarUrl: M.user.avatarUrl };
+    var after = before.map(function (a) {
+      return { name: a.name, users: a.name === name ? a.users.filter(function (u) { return !mine(u); }) : a.users };
+    });
+    var g = after.filter(function (a) { return a.name === name; })[0];
+    if (on) { if (!g) after.push(g = { name: name, users: [] }); g.users.push(me); }
+    rec.n.awards = after.filter(function (a) { return a.users.length; });
+    redraw(rec);
+    send('POST', '/notes/' + rec.n.id + '/award', { name: name, on: on }).then(function (r) {
+      rec.n.awards = r.awards;
+      redraw(rec);
+    }, function (e) {
+      rec.n.awards = before;
+      redraw(rec);
+      toast(e.message);
+    });
+  }
+
+  function startEdit(el, rec) {
+    if (el.classList.contains('editing')) return;
+    el.classList.add('editing');
+    qa('.nb, .awards', el).forEach(function (x) { x.hidden = true; });
+    var c = composer({
+      label: 'Save changes',
+      value: rec.n.body,
+      submit: function (body) { return send('PUT', '/notes/' + rec.n.id, { body: body }); },
+      done: function (note) {
+        rec.n.body = note.body;
+        rec.edited = true;
+        el.classList.remove('editing');
+        redraw(rec);
+        indexThreads();
+      },
+      cancel: function () { fillNote(el, rec); }
+    });
+    el.appendChild(c);
+    var ta = c.querySelector('textarea');
+    ta.focus();
+    ta.setSelectionRange(ta.value.length, ta.value.length);
+  }
+
+  function deleteNote(rec) {
+    confirmBox('Delete comment?', 'Are you sure you want to delete this comment?', 'Delete comment').then(function (ok) {
+      if (!ok) return;
+      send('DELETE', '/notes/' + rec.n.id, {}).then(function () {
+        var d = rec.d;
+        d.notes = d.notes.filter(function (x) { return x.id !== rec.n.id; });
+        rec.els.forEach(function (el) { el.remove(); });
+        delete notesById[rec.n.id];
+        if (!d.notes.length) removeThread(d);
+        indexThreads();
+        toast('Comment deleted.');
+      }, function (e) { toast(e.message); });
+    });
+  }
+
+  /** A thread whose last comment was deleted goes away everywhere it shows. */
+  function removeThread(d) {
+    var rec = threadsById[d.id];
+    if (!rec) return;
+    rec.els.forEach(function (t) {
+      var row = t.previousElementSibling;
+      while (row && (row.classList.contains('thread') || row.classList.contains('composer'))) row = row.previousElementSibling;
+      var li = act && t.parentNode && t.parentNode.parentNode === act ? t.parentNode : null;
+      (li || t).remove();
+      if (row && row.classList.contains('dl')) {
+        var n = row.nextElementSibling;
+        if (!n || !n.classList.contains('thread')) row.classList.remove('has-c');
+      }
+    });
+    delete threadsById[d.id];
+    bump(-1);
+    if (act && !act.children.length) act.appendChild(h('li', 'nil', 'No comments or approvals yet.'));
+  }
+
+  function paintResolved(d) {
+    var rec = threadsById[d.id];
+    rec.els.forEach(function (t) {
+      t.classList.toggle('resolved', !!d.resolved);
+      t.title = d.resolved ? 'Resolved' : '';
+    });
+    rec.rsv.forEach(function (b) { b.textContent = d.resolved ? 'Reopen thread' : 'Resolve thread'; });
+  }
+
+  /** A new reply shows in every copy of its thread. */
+  function addNote(d, note, except) {
+    threadsById[d.id].els.forEach(function (t) {
+      if (t === except) return;
+      t.insertBefore(noteEl(note, d), t.querySelector(':scope > .tfoot, :scope > .composer'));
+    });
+  }
+
+  function threadEl(d) {
+    var rec = threadsById[d.id];
+    if (!rec) rec = threadsById[d.id] = { d: d, els: [], rsv: [] };
+    var t = h('div', 'thread');
+    t.dataset.id = d.id;
+    rec.els.push(t);
+    d.notes.forEach(function (n) { t.appendChild(noteEl(n, d)); });
+    if (!M.readOnly) { // view mode: read the thread, answer on the host
+      var foot = h('div', 'tfoot');
+      var rb = h('button', 'link', 'Reply…');
+      rb.type = 'button';
+      rb.addEventListener('click', function () {
+        var c = composer({
+          label: 'Reply',
+          submit: function (body) { return post('/discussions/' + encodeURIComponent(d.id) + '/notes', { body: body }); },
+          done: function (note) {
+            d.notes.push(note);
+            t.insertBefore(noteEl(note, d), c);
+            addNote(d, note, t);
+            c.replaceWith(foot);
+            indexThreads();
+          },
+          cancel: function () { c.replaceWith(foot); }
+        });
+        foot.replaceWith(c);
+        c.querySelector('textarea').focus();
+      });
+      foot.appendChild(rb);
+      if (d.resolvable) {
+        var rs = h('button', 'hbtn rsv');
+        rs.type = 'button';
+        rs.addEventListener('click', function () {
+          rs.disabled = true;
+          send('POST', '/discussions/' + encodeURIComponent(d.id) + '/resolve', { resolved: !d.resolved }).then(function (r) {
+            d.resolved = r.resolved;
+            paintResolved(d);
+            indexThreads();
+          }, function (e) { toast(e.message); }).then(function () { rs.disabled = false; });
+        });
+        rec.rsv.push(rs);
+        foot.appendChild(rs);
+      }
+      t.appendChild(foot);
+    }
+    paintResolved(d);
     return t;
   }
 
-  /** A comment box. opts: label, hint, submit(body) -> Promise, done(result), cancel(). */
+  /** A comment box. opts: label, hint, value, submit(body) -> Promise, done(result), cancel(). */
   function composer(opts) {
     var c = h('div', 'composer');
     var ta = h('textarea');
     ta.placeholder = 'Write a comment… (Markdown, Ctrl+Enter to send)';
     ta.setAttribute('aria-label', 'Comment');
     ta.dir = 'auto';
+    if (opts.value) ta.value = opts.value;
     c.appendChild(ta);
     if (opts.hint) c.appendChild(h('div', 'hint', opts.hint));
     var row = h('div', 'row');
@@ -155,8 +469,8 @@ export const MR_CLIENT_SCRIPT = `
   }
 
   var count = M.discussions.length;
-  function bump() {
-    count++;
+  function bump(by) {
+    count += by === undefined ? 1 : by;
     var el = byId('ccount');
     if (el) el.textContent = count;
     indexThreads();
@@ -169,7 +483,7 @@ export const MR_CLIENT_SCRIPT = `
   if (M.readOnly) how.textContent = 'This diffmap is view-only. To comment, open the review in ' + M.hostName + '.';
   else {
     how.appendChild(h('span', 'plus', '+'));
-    how.appendChild(document.createTextNode('To comment on a line, point at it in the code and click the blue + or its line number. To comment on a whole file, click Comment next to its name. Click Reply under a thread to answer it.'));
+    how.appendChild(document.createTextNode('To comment on a line, point at it in the code and click the blue + or its line number. To comment on a whole file, click Comment next to its name. Click Reply under a thread to answer it; the buttons at the right of a comment react to it, or edit or delete your own.'));
   }
   pane.appendChild(how);
   var onLines = h('div');
@@ -257,6 +571,7 @@ export const MR_CLIENT_SCRIPT = `
         c.replaceWith(threadEl(r.discussion));
         row.classList.add('has-c');
         bump();
+        ovAdd(r.discussion);
         if (r.fallback && !info.outside) toast(M.hostName + " can't attach a comment to this line, so it was posted as a general comment that quotes it.");
       },
       cancel: function () { c.remove(); }
@@ -281,6 +596,7 @@ export const MR_CLIENT_SCRIPT = `
       done: function (r) {
         c.replaceWith(threadEl(r.discussion));
         bump();
+        ovAdd(r.discussion);
         if (r.fallback) toast(M.hostName + " can't attach a comment to a file here, so it was posted as a general comment that names the file.");
       },
       cancel: function () { c.remove(); }
@@ -556,23 +872,23 @@ export const MR_CLIENT_SCRIPT = `
   /** One comment thread in the activity; one on code says where, and goes there. */
   function ovAdd(d) {
     if (!act) return;
-    var li = h('li'), t = h('div', 'thread' + (d.resolved ? ' resolved' : ''));
+    var empty = act.querySelector('li.nil');
+    if (empty) empty.remove();
+    var li = h('li'), t = threadEl(d);
     if (d.position) {
-      var row = rowFor(d.position), card = cardByPath[d.position.path];
       var where = h('span', 'where', 'on ');
       var b = h('button', '', G.lp(d.position.path) + (onFile(d.position) ? '' : ':' + (d.position.newLine !== null ? d.position.newLine : d.position.oldLine)));
       b.type = 'button';
       b.addEventListener('click', function () {
         setTab('ch');
-        var target = row || card;
+        var target = rowFor(d.position) || cardByPath[d.position.path];
         if (!target) return;
         G.setShut(target.closest('.fsec'), false);
         G.reveal(target);
       });
       where.appendChild(b);
-      t.appendChild(where);
+      t.insertBefore(where, t.firstChild);
     }
-    d.notes.forEach(function (n) { t.appendChild(noteEl(n)); });
     li.appendChild(t);
     act.appendChild(li);
   }
@@ -599,8 +915,6 @@ export const MR_CLIENT_SCRIPT = `
       submit: function (body) { return post('/discussions', { body: body }); },
       done: function (r) {
         genList.appendChild(threadEl(r.discussion)); bump();
-        var empty = act && act.querySelector('li.nil');
-        if (empty) empty.remove();
         ovAdd(r.discussion);
         c.replaceWith(ovBox());
       },

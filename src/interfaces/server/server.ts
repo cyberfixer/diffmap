@@ -64,6 +64,10 @@ export interface AppDeps {
 
 const COOKIE = "diffmap_session";
 const MR_API = /^\/api\/(.+?)\/-\/merge_requests\/(\d+)\/(discussions|approve|unapprove|viewed|status|labels|members|details|discussions\/([^/]+)\/notes)$/;
+/** One comment (PUT: edit, DELETE: delete, POST …/award: react), or one thread (POST …/resolve). */
+const NOTE_API = /^\/api\/(.+?)\/-\/merge_requests\/(\d+)\/(?:notes\/(\d+)(\/award)?|discussions\/([^/]+)\/resolve)$/;
+/** GitLab's emoji names, e.g. "thumbsup", "+1", "white_check_mark". */
+const EMOJI_NAME = /^[a-z0-9_+-]{1,64}$/;
 /** Approvals and pipelines of a page of merge requests, asked for by the list after it shows. */
 const MR_SUMMARY_API = /^\/api\/(.+?)\/-\/merge_requests\/summary$/;
 const MAX_BODY = 64 * 1024;
@@ -721,6 +725,56 @@ export function createApp(deps: AppDeps): Server {
       // Lines from files outside the diff can never carry a diff comment on the host.
       const general = body.outside === true;
       return json(res, 201, await deps.review.comment(host, projectPath, iid, { body: text, position, code, general }));
+    }
+
+    const noteApi = path.match(NOTE_API);
+    if (noteApi) {
+      if (!session) return json(res, 401, { error: "Not signed in." });
+      if (viewOnly) throw new HttpError(403, "View-only mode: comments and approvals are turned off.");
+      const projectPath = decodePath(noteApi[1]);
+      const iid = Number(noteApi[2]);
+      const client = deps.hostFor(tokenFor(session));
+      /** GitLab refusing (someone else's comment, a locked thread) says so, not "no such project". */
+      const refused = (what: string) => (err: unknown): never => {
+        if (err instanceof HostError && (err.status === 403 || err.status === 404)) {
+          throw new HttpError(403, `${host.name} didn't let you ${what}. It may have been deleted, or your account isn't allowed to.`);
+        }
+        throw err;
+      };
+      const body = await readJson(req); // JSON only, so other sites can't send these from a form
+      const who = `${projectPath}!${iid} by @${session.user.username}`;
+      if (noteApi[5]) {
+        if (method !== "POST") throw new HttpError(405, "Use POST.");
+        if (typeof body.resolved !== "boolean") throw new HttpError(400, "Expected { resolved }.");
+        if (!client.resolveDiscussion) throw new HttpError(501, "Not available.");
+        const d = await client.resolveDiscussion(projectPath, iid, decodeURIComponent(noteApi[5]), body.resolved).catch(refused("change this thread"));
+        log(`${body.resolved ? "resolve" : "reopen"}: ${who}`);
+        return json(res, 200, { resolved: d.resolved });
+      }
+      const noteId = Number(noteApi[3]);
+      if (noteApi[4]) {
+        if (method !== "POST") throw new HttpError(405, "Use POST.");
+        if (typeof body.name !== "string" || !EMOJI_NAME.test(body.name) || typeof body.on !== "boolean") {
+          throw new HttpError(400, "Expected { name, on }.");
+        }
+        if (!client.setAward) throw new HttpError(501, "Not available.");
+        return json(res, 200, { awards: await client.setAward(projectPath, iid, noteId, body.name, body.on).catch(refused("react to this comment")) });
+      }
+      if (method === "PUT") {
+        const text = typeof body.body === "string" ? body.body.trim() : "";
+        if (!text) throw new HttpError(400, "The comment is empty.");
+        if (!client.editNote) throw new HttpError(501, "Not available.");
+        const note = await client.editNote(projectPath, iid, noteId, text).catch(refused("edit this comment"));
+        log(`edit comment: ${who}`);
+        return json(res, 200, note);
+      }
+      if (method === "DELETE") {
+        if (!client.deleteNote) throw new HttpError(501, "Not available.");
+        await client.deleteNote(projectPath, iid, noteId).catch(refused("delete this comment"));
+        log(`delete comment: ${who}`);
+        return json(res, 200, { deleted: true });
+      }
+      throw new HttpError(405, "Use PUT or DELETE.");
     }
 
     const listOf = method === "GET" && !path.startsWith("/api/") ? host.parseProjectPath(path) : null;

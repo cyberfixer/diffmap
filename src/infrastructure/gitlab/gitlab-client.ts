@@ -1,5 +1,7 @@
+import { mapLimit } from "../../application/map-limit.js";
 import {
   HostError,
+  type Award,
   PositionRejectedError,
   type Approvals,
   type IndexLookup,
@@ -39,6 +41,25 @@ interface GlNote {
   position?: { new_path?: string; old_path?: string; new_line?: number | null; old_line?: number | null } | null;
 }
 interface GlDiscussion { id: string; notes: GlNote[] }
+interface GlAward { id: number; name: string; user: GlUser }
+/** A page of a merge request's comments with their reactions, from GitLab's GraphQL API. */
+interface GqlNotes {
+  project: {
+    mergeRequest: {
+      notes: {
+        pageInfo: { hasNextPage: boolean; endCursor: string | null };
+        nodes: { id: string; awardEmoji?: { nodes: { name: string; user: { name: string; username: string; avatarUrl?: string | null } | null }[] } | null }[];
+      };
+    } | null;
+  } | null;
+}
+
+const NOTES_AWARDS_QUERY = `query($path: ID!, $iid: String!, $after: String) {
+  project(fullPath: $path) { mergeRequest(iid: $iid) { notes(first: 100, after: $after) {
+    pageInfo { hasNextPage endCursor }
+    nodes { id awardEmoji { nodes { name user { name username avatarUrl } } } }
+  } } }
+}`;
 interface GlProject {
   path_with_namespace: string;
   name_with_namespace: string;
@@ -145,6 +166,7 @@ function toDiscussion(d: GlDiscussion): ReviewDiscussion | null {
   return {
     id: d.id,
     resolved: notes.some((n) => n.resolvable) && notes.filter((n) => n.resolvable).every((n) => n.resolved),
+    resolvable: notes.some((n) => n.resolvable),
     position: p
       ? { path: p.new_path ?? p.old_path ?? "", oldLine: p.old_line ?? null, newLine: p.new_line ?? null }
       : null,
@@ -158,6 +180,17 @@ const toNote = (n: GlNote): ReviewNote => ({
   body: n.body,
   createdAt: n.created_at,
 });
+
+/** Reactions grouped by emoji, in the order each emoji was first given. */
+export function groupAwards(list: { name: string; user: GlUser | null }[]): Award[] {
+  const by = new Map<string, Award>();
+  for (const a of list) {
+    let g = by.get(a.name);
+    if (!g) by.set(a.name, (g = { name: a.name, users: [] }));
+    if (a.user) g.users.push(person(a.user));
+  }
+  return [...by.values()];
+}
 
 /** GitLab REST v4 client acting as the signed-in user. */
 export class GitLabClient implements MergeRequestHostPort {
@@ -203,7 +236,29 @@ export class GitLabClient implements MergeRequestHostPort {
       const text = await res.text().catch(() => "");
       throw new HostError(`GitLab ${method} ${path} failed (${res.status}): ${text.slice(0, 300)}`, res.status);
     }
-    return { data: (await res.json()) as T, headers: res.headers };
+    const text = res.status === 204 ? "" : await res.text();
+    return { data: (text ? JSON.parse(text) : undefined) as T, headers: res.headers };
+  }
+
+  /** A query to GitLab's GraphQL API; fails when GitLab reports any error. */
+  private async graphql<T>(query: string, variables: Record<string, unknown>): Promise<T> {
+    const res = await this.fetchImpl(`${this.baseUrl.replace(/\/$/, "")}/api/graphql`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${await this.token()}`, Accept: "application/json", "Content-Type": "application/json" },
+      body: JSON.stringify({ query, variables }),
+    });
+    const j = (await res.json().catch(() => null)) as { data?: T; errors?: { message: string }[] } | null;
+    if (!res.ok || !j?.data || j.errors?.length) {
+      throw new HostError(`GitLab GraphQL failed (${res.status}): ${j?.errors?.[0]?.message ?? ""}`.slice(0, 300), res.status);
+    }
+    return j.data;
+  }
+
+  private me?: Promise<GlUser>;
+  /** The signed-in user, asked for once. */
+  private self(): Promise<GlUser> {
+    if (!this.me) this.me = this.call<GlUser>("GET", "/user").catch((e) => ((this.me = undefined), Promise.reject(e)));
+    return this.me;
   }
 
   /**
@@ -247,7 +302,7 @@ export class GitLabClient implements MergeRequestHostPort {
   }
 
   async currentUser(): Promise<Person> {
-    return person(await this.call<GlUser>("GET", "/user"));
+    return person(await this.self());
   }
 
   async listProjects(
@@ -390,7 +445,80 @@ export class GitLabClient implements MergeRequestHostPort {
       }
       if (batch.length < 100) break;
     }
+    const awards = await this.listAwards(projectPath, iid, out.flatMap((d) => d.notes.map((n) => n.id)));
+    for (const d of out) for (const n of d.notes) n.awards = awards.get(n.id) ?? [];
     return out;
+  }
+
+  /**
+   * Reactions on a merge request's comments: all at once from GraphQL, or, where
+   * GitLab can't answer that (older versions), one comment at a time. Reactions
+   * that can't be read are left out rather than failing the page.
+   */
+  private async listAwards(projectPath: string, iid: number, noteIds: number[]): Promise<Map<number, Award[]>> {
+    const out = new Map<number, Award[]>();
+    if (noteIds.length === 0) return out;
+    try {
+      let after: string | null = null;
+      for (let page = 0; page < 50; page++) {
+        const d: GqlNotes = await this.graphql<GqlNotes>(NOTES_AWARDS_QUERY, { path: projectPath, iid: String(iid), after });
+        const notes = d.project?.mergeRequest?.notes;
+        if (!notes) throw new HostError("No such merge request in GraphQL.", 404);
+        for (const n of notes.nodes) {
+          if (!n.awardEmoji) throw new HostError("GitLab has no reactions on comments in GraphQL.", 400);
+          const id = Number(/(\d+)$/.exec(n.id)?.[1]);
+          const users = n.awardEmoji.nodes.map((a) => ({
+            name: a.name,
+            user: a.user && { name: a.user.name, username: a.user.username, avatar_url: a.user.avatarUrl ?? null },
+          }));
+          if (id) out.set(id, groupAwards(users));
+        }
+        if (!notes.pageInfo.hasNextPage) return out;
+        after = notes.pageInfo.endCursor;
+      }
+      return out;
+    } catch {
+      out.clear();
+      await mapLimit(noteIds.slice(0, 300), 6, async (id) => {
+        const list = await this.noteAwards(projectPath, iid, id).catch(() => null);
+        if (list) out.set(id, groupAwards(list));
+      });
+      return out;
+    }
+  }
+
+  private noteAwards(projectPath: string, iid: number, noteId: number): Promise<GlAward[]> {
+    return this.call<GlAward[]>("GET", `${this.mrPath(projectPath, iid)}/notes/${noteId}/award_emoji?per_page=100`);
+  }
+
+  async setAward(projectPath: string, iid: number, noteId: number, name: string, on: boolean): Promise<Award[]> {
+    const [me, list] = await Promise.all([this.self(), this.noteAwards(projectPath, iid, noteId)]);
+    const mine = list.filter((a) => a.name === name && a.user.username === me.username);
+    let after = list;
+    if (on && mine.length === 0) {
+      const a = await this.call<GlAward>("POST", `${this.mrPath(projectPath, iid)}/notes/${noteId}/award_emoji`, { name });
+      after = [...list, a];
+    } else if (!on && mine.length > 0) {
+      for (const a of mine) await this.call("DELETE", `${this.mrPath(projectPath, iid)}/notes/${noteId}/award_emoji/${a.id}`);
+      after = list.filter((a) => !mine.includes(a));
+    }
+    return groupAwards(after);
+  }
+
+  async editNote(projectPath: string, iid: number, noteId: number, body: string): Promise<ReviewNote> {
+    return toNote(await this.call<GlNote>("PUT", `${this.mrPath(projectPath, iid)}/notes/${noteId}`, { body }));
+  }
+
+  async deleteNote(projectPath: string, iid: number, noteId: number): Promise<void> {
+    await this.call("DELETE", `${this.mrPath(projectPath, iid)}/notes/${noteId}`);
+  }
+
+  async resolveDiscussion(projectPath: string, iid: number, discussionId: string, resolved: boolean): Promise<ReviewDiscussion> {
+    const d = await this.call<GlDiscussion>(
+      "PUT",
+      `${this.mrPath(projectPath, iid)}/discussions/${encodeURIComponent(discussionId)}?resolved=${resolved}`,
+    );
+    return toDiscussion(d)!;
   }
 
   async createDiscussion(mr: MergeRequestInfo, comment: NewComment): Promise<ReviewDiscussion> {

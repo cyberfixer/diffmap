@@ -233,6 +233,11 @@ In full mode you can also:
   as a file comment (GitLab 16.4 or newer; an older GitLab gets a
   general comment that names the file).
 - **Reply:** existing comments show under their lines; click **Reply**.
+- **React, edit, delete:** each comment has GitLab's actions at its right: the
+  smiley adds a reaction (click a reaction under a comment to add yours or take
+  it back), the pencil edits your own comment, and **⋮** has **Copy link** and
+  **Delete comment**. **Resolve thread** sits beside the reply box. The same
+  thread in the Overview and in the code changes together.
 - **Approve:** works like GitLab's button; **Revoke approval** takes it back. The
   top bar shows how many have approved, against how many the rules ask for
   ("1 of 2 approvals").
