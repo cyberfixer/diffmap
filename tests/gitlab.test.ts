@@ -465,6 +465,24 @@ describe("GitLabClient lists", () => {
     expect((await c.listMergeRequests("team/api", { order: "title_desc", perPage: 50, page: 2, filters: { author: "sara", draft: "yes" } })).items).toEqual([]);
   });
 
+  it("counts each state's merge requests with the filters, and finds branches", async () => {
+    const list = "/api/v4/projects/team%2Fapi/merge_requests";
+    const f = fakeFetch({
+      [`GET ${list}?state=opened&per_page=1&author_username=sara&not%5Blabels%5D=wip`]: () => [200, [], { "x-total": "12" }],
+      [`GET ${list}?state=merged&per_page=1&author_username=sara&not%5Blabels%5D=wip`]: () => [200, [], { "x-total": "340" }],
+      [`GET ${list}?state=closed&per_page=1&author_username=sara&not%5Blabels%5D=wip`]: () => [200, [], { "x-total": "0" }],
+      // Over 10,000, GitLab doesn't say.
+      [`GET ${list}?state=all&per_page=1&author_username=sara&not%5Blabels%5D=wip`]: () => [200, [], {}],
+      "GET /api/v4/projects/team%2Fapi/repository/branches?per_page=20&search=fea": () => [200, [{ name: "feature/a" }, { name: "feature/b" }]],
+    });
+    const gl = new GitLabClient("https://gitlab.test", async () => "t", f.impl);
+    expect(await gl.countMergeRequests("team/api", { author: "sara", notLabels: ["wip"] })).toEqual({ opened: 12, merged: 340, closed: 0, all: null });
+    expect(await gl.searchBranches("team/api", "fea")).toEqual(["feature/a", "feature/b"]);
+    expect(mergeRequestFilterQuery({ notAssignee: "bot", notReviewer: "omar", notMilestone: "v1", notMyReaction: "eyes" })).toEqual([
+      ["not[assignee_username]", "bot"], ["not[reviewer_username]", "omar"], ["not[milestone]", "v1"], ["not[my_reaction_emoji]", "eyes"],
+    ]);
+  });
+
   it("keeps people's profile pictures: authors, assignees and reviewers", async () => {
     const f = fakeFetch({
       "GET /api/v4/projects/team%2Fapi/merge_requests?state=opened&order_by=updated_at&sort=desc&per_page=20&with_labels_details=true&page=1": () => [200, [{

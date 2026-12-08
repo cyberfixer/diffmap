@@ -194,27 +194,34 @@ requests** (Open, Merged, Closed or All), each with its labels in GitLab's colou
 its pipeline's status and how many have approved, and click one to open it as a map.
 
 **Sort by** next to each list picks the order: projects and groups by name or last
-activity, merge requests by last or least recently updated, newest or oldest, or
-title (A to Z or Z to A). The last pick is remembered in your browser. Long lists
+activity, merge requests by created date, updated date or title, either way round. The last pick is remembered in your browser. Long lists
 come in pages (50 entries in a folder, 20 merge requests, or 50 or 100 if you pick).
 
-**Filtering merge requests.** Above a project's merge requests is everything
-GitLab's own list can filter by:
+**Filtering merge requests** works like GitLab's filtered search bar. Click the
+bar to list what to filter by: Assignee, Author, Created after / before, Draft,
+Label, Milestone, My reaction, Reviewer, Search within, Source branch, Target
+branch, Updated after / before. Pick one, then `=` (is) or `!=` (is not), then a
+value: the project's members (you first, and more as you type), its labels in
+their colours, its milestones, branches as you type, reactions, or a day. Where it
+makes sense, *None* and *Any* are offered too. Each filter becomes a token in the
+bar; anything else you type is searched for in titles and descriptions.
 
-- **Search** the titles and descriptions (or only one of them).
-- **Quick filters:** *Assigned to me*, *Review requests for me*, *Created by me*,
-  *Hide drafts*. Click one again to turn it off.
-- **More filters:** author, not by, assignee, reviewer (a username, `me`, or for
-  assignee and reviewer `none` / `any`; the box suggests the project's members),
-  labels (all of the ones picked, or *No label* / *Any label*), without labels,
-  milestone (one, none or any), drafts (show, hide or only), source and target
-  branch, your own reaction (👍, 👎…, any or none), created and updated between two
-  days, and how many to list per page.
+- The keyboard works throughout: ↑ ↓ and Enter pick, Esc goes back, Backspace in
+  an empty bar takes the last token back to change it, and typing a filter's name
+  with `:` (`author:`, `label:`) picks it. `/` jumps to the bar.
+- Click a token to change it; × removes it and searches again. × at the right of
+  the bar clears everything.
+- The clock at the left lists your **recent searches** in this project (kept in
+  your browser).
+- The tabs say how many merge requests each state has with these filters. Next to
+  the bar, sort by created date, updated date or title, and the button beside it
+  turns the order round. **Show** at the bottom picks 20, 50 or 100 a page.
 
-The filters in use show as chips under the box; × on a chip takes that filter
-away, and *Clear all* takes them all. They are part of the page's address, so a
-filtered list can be bookmarked or shared (`me` means whoever opens it), and the
-Open / Merged / Closed / All tabs, the order and the pages keep them. The folders open quickly: diffmap reads your projects without their
+The address uses GitLab's own names (`author_username`, `label_name[]`,
+`not[label_name][]`, `milestone_title`, `reviewer_id=None`…), so a filtered list
+can be bookmarked or shared, and **Open in GitLab** opens the same list there with
+the same filters. The folders open quickly: diffmap reads your projects without their
+The folders open quickly: diffmap reads your projects without their
 sizes and fills the sizes in after the page shows.
 
 Every page has a **back button** at the top left to the level above: from a map to

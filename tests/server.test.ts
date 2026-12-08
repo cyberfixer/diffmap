@@ -143,6 +143,11 @@ beforeAll(async () => {
       state: "opened", status: "conflict", hasConflicts: true, canMerge: true, draft: false, squash: false,
       removeSourceBranch: true, headSha: mr.diffRefs.headSha, targetBranch: "main",
     }),
+    countMergeRequests: async (_p, filters) => {
+      asked.notes.push({ counts: filters });
+      return { opened: 3, merged: 1, closed: 0, all: 4 };
+    },
+    searchBranches: async (_p, q) => ["main", "feature/creds"].filter((b) => b.includes(q)),
     cancelAutoMerge: async (_p, iid) => {
       asked.notes.push({ cancelAutoMerge: iid });
       return { state: "opened", status: "ci_still_running", hasConflicts: false, canMerge: true, draft: false, squash: false, removeSourceBranch: true, headSha: "a".repeat(40), targetBranch: "main", autoMerge: false };
@@ -686,7 +691,7 @@ describe("diffmap service", () => {
     const mrs = await get("/team/api/-/merge_requests?sort=created", cookie);
     expect(mrs.headers.get("set-cookie")).toContain("diffmap_sort_mrs=created");
     expect(asked.mergeRequests.at(-1)).toEqual({ state: "opened", order: "created", page: 1 });
-    expect(await mrs.text()).toContain('<option value="created" selected>Newest</option>');
+    expect(await mrs.text()).toContain('<option value="created" selected>Created date</option>');
     await get("/team/api/-/merge_requests", `${cookie}; diffmap_sort_mrs=title`);
     expect(asked.mergeRequests.at(-1)).toEqual({ state: "opened", order: "title", page: 1 });
   });
@@ -704,7 +709,7 @@ describe("diffmap service", () => {
     expect(html).toContain('<span class="pill">Draft</span>');
     expect(html).toContain('<span class="mono">feature/creds</span> → <span class="mono">main</span>');
     expect(html).toContain("2 comments");
-    expect(html).toContain('<a href="/team/api/-/merge_requests?sort=updated" aria-current="page">Open</a>');
+    expect(html).toContain('<a href="/team/api/-/merge_requests?sort=updated" aria-current="page">Open<span class="cnt" data-count="opened"></span></a>');
     expect(asked.mergeRequests.at(-1)).toEqual({ state: "opened", order: "updated", page: 1 });
     // Labels in their colours, a scoped one split in two.
     expect(html).toContain('<span class="gl-label scoped" style="--lb:#dc143c"><span class="k" style="background:#dc143c;color:#FFFFFF">priority</span><span class="v">high</span></span>');
@@ -721,7 +726,7 @@ describe("diffmap service", () => {
 
     const merged = await (await get("/team/api/-/merge_requests?state=merged&page=3", cookie)).text();
     expect(asked.mergeRequests.at(-1)).toEqual({ state: "merged", order: "updated", page: 3 });
-    expect(merged).toContain('aria-current="page">Merged</a>');
+    expect(merged).toContain('aria-current="page">Merged<span class="cnt" data-count="merged"></span></a>');
     // Unknown states fall back to open ones; other spellings of the path go to the real one.
     await get("/team/api/-/merge_requests?state=nope", cookie);
     expect(asked.mergeRequests.at(-1)).toEqual({ state: "opened", order: "updated", page: 1 });
@@ -729,10 +734,11 @@ describe("diffmap service", () => {
     expect((await get("/team/nope/-/merge_requests", cookie)).status).toBe(404);
   });
 
-  it("filters a project's merge requests by everything GitLab's list can", async () => {
+  it("filters a project's merge requests with GitLab's search bar and GitLab's own address", async () => {
     const cookie = await signIn();
-    const q = "state=all&sort=created_asc&q=login&in=title&author=me&reviewer=none&label=priority::high&label=bad,name&not_label=wip&milestone=v2.0&draft=no" +
-      "&source=feature/a&target=main&created_from=2026-11-01&created_to=nope&reaction=thumbsup&per_page=50&page=2";
+    const q = "state=all&sort=created_asc&search=login&in=title&author_username=me&reviewer_id=None&not[assignee_username]=bot" +
+      "&label_name[]=priority::high&label_name[]=bad,name&not[label_name][]=wip&milestone_title=v2.0&not[my_reaction_emoji]=eyes&draft=no" +
+      "&source_branch=feature/a&target_branch=main&created_after=2026-11-01&created_before=nope&my_reaction_emoji=thumbsup&per_page=50&page=2";
     const r = await get(`/team/api/-/merge_requests?${q}`, cookie);
     const html = await r.text();
     expect(r.status).toBe(200);
@@ -740,22 +746,34 @@ describe("diffmap service", () => {
     expect(asked.mergeRequests.at(-1)).toEqual({
       state: "all", order: "created_asc", page: 2, perPage: 50,
       filters: {
-        search: "login", searchIn: "title", author: "ali", reviewer: "none", labels: ["priority::high"], notLabels: ["wip"], milestone: "v2.0",
-        draft: "no", sourceBranch: "feature/a", targetBranch: "main", createdAfter: "2026-11-01", myReaction: "thumbsup",
+        search: "login", searchIn: "title", author: "ali", reviewer: "none", notAssignee: "bot", labels: ["priority::high"], notLabels: ["wip"],
+        milestone: "v2.0", myReaction: "thumbsup", notMyReaction: "eyes", draft: "no", sourceBranch: "feature/a", targetBranch: "main", createdAfter: "2026-11-01",
       },
     });
-    // Each filter in use is a chip that takes it away, and the rest stay.
-    expect(html).toContain('<a class="chip" href="/team/api/-/merge_requests?state=all&amp;sort=created_asc&amp;q=login&amp;in=title&amp;reviewer=none&amp;milestone=v2.0');
-    expect(html).toContain("Author: you (ali)");
-    expect(html).toContain('<option value="created_asc" selected>Oldest</option>');
-    // Tabs and pages keep the filters.
-    expect(html).toContain('href="/team/api/-/merge_requests?sort=created_asc&amp;q=login&amp;in=title&amp;author=me');
-    expect(html).toMatch(/href="[^"]*author=me[^"]*per_page=50" aria-current="page">All</);
-    expect(html).toContain('aria-pressed="true">✓ Created by me</a>');
-    // The quick filters turn one on, or off again.
-    // (Review requests for me replaces reviewer=none.)
-    expect(html).toContain('&amp;in=title&amp;author=me&amp;milestone=v2.0&amp;');
-    expect(html).toContain('created_from=2026-11-01&amp;reviewer=me&amp;per_page=50" aria-pressed="false">Review requests for me</a>');
+    // Each filter is a token: name, operator, value, and × to take it away.
+    expect(html).toContain('<span class="tk-t">Author</span><span class="tk-o" title="is">=</span><span class="tk-v">');
+    expect(html).toContain('<span class="tk-t">Assignee</span><span class="tk-o" title="is not">!=</span><span class="tk-v"><span>@bot</span>');
+    expect(html).toContain('<span class="tk-t">Reviewer</span><span class="tk-o" title="is">=</span><span class="tk-v">None');
+    expect(html).toContain('<span class="tk-v"><span>%v2.0</span>');
+    expect(html).toContain('<input class="fsb-in" id="fsb-in" name="search" value="login"');
+    // Tabs and the sort keep the filters, and the direction button turns the order round.
+    expect(html).toMatch(/href="[^"]*search=login[^"]*author_username=me[^"]*per_page=50" aria-current="page">All</);
+    expect(html).toContain('<option value="created_asc" selected>Created date</option>');
+    expect(html).toMatch(/<a class="sdir" href="\/team\/api\/-\/merge_requests\?state=all&amp;sort=created&amp;search=login/);
+    // The same list in GitLab, with the same filters.
+    expect(html).toContain('href="https://gitlab.test/team/api/-/merge_requests?state=all&amp;search=login&amp;in=title&amp;author_username=ali&amp;not%5Bassignee_username%5D=bot&amp;reviewer_id=None');
+
+    // The names diffmap used before still work.
+    await get("/team/api/-/merge_requests?q=x&author=sara&label=ui&reaction=none", cookie);
+    expect((asked.mergeRequests.at(-1) as { filters: unknown }).filters).toEqual({ search: "x", author: "sara", labels: ["ui"], myReaction: "none" });
+
+    // What the bar asks for: counts for the tabs, people and branches to suggest.
+    const api = "/api/team/api/-/merge_requests";
+    expect(await (await get(`${api}/counts?author_username=me`, cookie)).json()).toEqual({ counts: { opened: 3, merged: 1, closed: 0, all: 4 } });
+    expect(asked.notes.at(-1)).toEqual({ counts: { author: "ali" } });
+    expect((await (await get(`${api}/users?q=om`, cookie)).json()).users.length).toBeGreaterThan(0);
+    expect(await (await get(`${api}/branches?q=fea`, cookie)).json()).toEqual({ branches: ["feature/creds"] });
+    expect((await get(`${api}/counts`)).status).toBe(401);
   });
 
   it("refuses projects bigger than 10 GB", async () => {

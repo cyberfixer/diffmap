@@ -79,13 +79,16 @@ export interface MergeRequestFilters {
   author?: string;
   notAuthor?: string;
   assignee?: string | AnyOrNone;
+  notAssignee?: string;
   reviewer?: string | AnyOrNone;
+  notReviewer?: string;
   /** Has all of these labels; or ["none"] / ["any"]. */
   labels?: string[];
   /** Has none of these labels. */
   notLabels?: string[];
   /** A milestone's title, or none / any. */
   milestone?: string;
+  notMilestone?: string;
   draft?: "yes" | "no";
   sourceBranch?: string;
   targetBranch?: string;
@@ -96,7 +99,11 @@ export interface MergeRequestFilters {
   updatedBefore?: string;
   /** An emoji's name the signed-in user reacted with ("thumbsup"), or none / any. */
   myReaction?: string;
+  notMyReaction?: string;
 }
+
+/** How many merge requests each state tab holds with the filters; null when GitLab doesn't say. */
+export type MergeRequestCounts = Record<MergeRequestState, number | null>;
 
 export interface MergeRequestInfo {
   projectPath: string; // e.g. "team/api"
@@ -340,6 +347,10 @@ export interface MergeRequestHostPort {
     projectPath: string,
     opts: { state?: MergeRequestState; search?: string; page?: number; perPage?: number; order?: MergeRequestOrder; filters?: MergeRequestFilters },
   ): Promise<Page<MergeRequestSummary>>;
+  /** How many merge requests each state has, with these filters. */
+  countMergeRequests?(projectPath: string, filters: MergeRequestFilters): Promise<MergeRequestCounts>;
+  /** Branch names of the project matching `query`. */
+  searchBranches?(projectPath: string, query: string): Promise<string[]>;
   /** The pipeline of a merge request's head commit, or null when there is none. */
   getPipeline?(projectPath: string, iid: number): Promise<Pipeline | null>;
   /** Labels a project's merge requests can have (its own and its groups'). */

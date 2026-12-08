@@ -9,6 +9,7 @@ import {
   type MergeRequestEdit,
   type MergeRequestHostPort,
   type MergeRequestInfo,
+  type MergeRequestCounts,
   type MergeRequestFilters,
   type MergeRequestOrder,
   type MergeRequestPeople,
@@ -176,6 +177,8 @@ export function mergeRequestFilterQuery(f: MergeRequestFilters): [string, string
   }
   if (f.author) q.push(["author_username", f.author]);
   if (f.notAuthor) q.push(["not[author_username]", f.notAuthor]);
+  if (f.notAssignee) q.push(["not[assignee_username]", f.notAssignee]);
+  if (f.notReviewer) q.push(["not[reviewer_username]", f.notReviewer]);
   // "None" and "Any" go by id; GitLab takes a username only for a real person.
   if (f.assignee) q.push(anyOrNone(f.assignee) ? ["assignee_id", anyOrNone(f.assignee)!] : ["assignee_username", f.assignee]);
   if (f.reviewer) q.push(anyOrNone(f.reviewer) ? ["reviewer_id", anyOrNone(f.reviewer)!] : ["reviewer_username", f.reviewer]);
@@ -185,6 +188,7 @@ export function mergeRequestFilterQuery(f: MergeRequestFilters): [string, string
   }
   if (f.notLabels?.length) q.push(["not[labels]", f.notLabels.join(",")]);
   if (f.milestone) q.push(["milestone", anyOrNone(f.milestone) ?? f.milestone]);
+  if (f.notMilestone) q.push(["not[milestone]", f.notMilestone]);
   if (f.draft) q.push(["wip", f.draft]);
   if (f.sourceBranch) q.push(["source_branch", f.sourceBranch]);
   if (f.targetBranch) q.push(["target_branch", f.targetBranch]);
@@ -194,6 +198,7 @@ export function mergeRequestFilterQuery(f: MergeRequestFilters): [string, string
   if (f.updatedAfter) q.push(["updated_after", `${f.updatedAfter}T00:00:00Z`]);
   if (f.updatedBefore) q.push(["updated_before", `${f.updatedBefore}T23:59:59Z`]);
   if (f.myReaction) q.push(["my_reaction_emoji", anyOrNone(f.myReaction) ?? f.myReaction]);
+  if (f.notMyReaction) q.push(["not[my_reaction_emoji]", f.notMyReaction]);
   return q;
 }
 
@@ -481,6 +486,27 @@ export class GitLabClient implements MergeRequestHostPort {
       opts.page ?? 1,
       toMergeRequestSummary,
     );
+  }
+
+  async countMergeRequests(projectPath: string, filters: MergeRequestFilters): Promise<MergeRequestCounts> {
+    const states: MergeRequestState[] = ["opened", "merged", "closed", "all"];
+    const counts = await Promise.all(
+      states.map(async (state) => {
+        const q = new URLSearchParams({ state, per_page: "1" });
+        for (const [k, v] of mergeRequestFilterQuery(filters)) q.set(k, v);
+        const { headers } = await this.request<unknown[]>("GET", `/projects/${encodeURIComponent(projectPath)}/merge_requests?${q}`);
+        // GitLab leaves the total out when counting would be slow (over 10,000).
+        const total = headers.get("x-total");
+        return total === null || total === "" || Number.isNaN(Number(total)) ? null : Number(total);
+      }),
+    );
+    return Object.fromEntries(states.map((s, i) => [s, counts[i]])) as MergeRequestCounts;
+  }
+
+  async searchBranches(projectPath: string, query: string): Promise<string[]> {
+    const q = new URLSearchParams({ per_page: "20", ...(query ? { search: query } : {}) });
+    const list = await this.call<{ name: string }[]>("GET", `/projects/${encodeURIComponent(projectPath)}/repository/branches?${q}`);
+    return list.map((b) => b.name);
   }
 
   async getPipeline(projectPath: string, iid: number): Promise<Pipeline | null> {

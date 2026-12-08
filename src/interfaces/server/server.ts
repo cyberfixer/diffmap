@@ -75,6 +75,8 @@ const NOTE_API = /^\/api\/(.+?)\/-\/merge_requests\/(\d+)\/(?:notes\/(\d+)(\/awa
 const EMOJI_NAME = /^[a-z0-9_+-]{1,64}$/;
 /** Approvals and pipelines of a page of merge requests, asked for by the list after it shows. */
 const MR_SUMMARY_API = /^\/api\/(.+?)\/-\/merge_requests\/summary$/;
+/** What the list's search bar asks for: counts for the tabs, people and branches to suggest. */
+const MR_LIST_API = /^\/api\/(.+?)\/-\/merge_requests\/(counts|users|branches)$/;
 const MAX_BODY = 64 * 1024;
 
 class HttpError extends Error {
@@ -652,6 +654,25 @@ export function createApp(deps: AppDeps): Server {
       // Older links to the start page's form: the start page now takes links and searches alike.
       const q = url.searchParams.get("url") ?? "";
       return redirect(res, q ? `/?${new URLSearchParams({ q })}` : "/");
+    }
+
+    const listApi = method === "GET" ? path.match(MR_LIST_API) : null;
+    if (listApi) {
+      if (!session) return json(res, 401, { error: "Not signed in." });
+      const projectPath = decodePath(listApi[1]);
+      const client = deps.hostFor(tokenFor(session));
+      const q = (url.searchParams.get("q") ?? "").trim().slice(0, 100);
+      if (listApi[2] === "counts") {
+        if (!client.countMergeRequests) return json(res, 200, { counts: null });
+        const counts = await client.countMergeRequests(projectPath, withMe(readFilters(url.searchParams), session.user.username)).catch(() => null);
+        return json(res, 200, { counts });
+      }
+      if (listApi[2] === "users") {
+        if (!client.searchMembers) return json(res, 200, { users: [] });
+        return json(res, 200, { users: await client.searchMembers(projectPath, q) });
+      }
+      if (!client.searchBranches) return json(res, 200, { branches: [] });
+      return json(res, 200, { branches: await client.searchBranches(projectPath, q).catch((): string[] => []) });
     }
 
     const summary = method === "GET" ? path.match(MR_SUMMARY_API) : null;
