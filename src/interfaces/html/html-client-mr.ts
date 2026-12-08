@@ -98,7 +98,10 @@ export const MR_CLIENT_SCRIPT = `
   var ICON = {
     smile: svg('<circle cx="8" cy="8" r="6.25"></circle><path d="M5.5 9.5c.6.9 1.5 1.4 2.5 1.4s1.9-.5 2.5-1.4"></path><path class="dot" d="M6 6.4h.01M10 6.4h.01"></path>'),
     edit: svg('<path d="M10.5 2.5l3 3L6 13H3v-3z"></path><path d="M9 4l3 3"></path>'),
-    more: svg('<path class="dot" d="M8 3.5h.01M8 8h.01M8 12.5h.01"></path>')
+    more: svg('<path class="dot" d="M8 3.5h.01M8 8h.01M8 12.5h.01"></path>'),
+    resolve: svg('<circle cx="8" cy="8" r="6.25"></circle><path d="M5.4 8.2l1.8 1.8 3.5-3.7"></path>'),
+    redo: svg('<path d="M12.5 3.5v3h-3"></path><path d="M12.3 6.4A5 5 0 1 0 13 9.5"></path>'),
+    copy: svg('<rect x="5.5" y="5.5" width="8" height="8" rx="1.5"></rect><path d="M10.5 3.5v-.5a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h.5"></path>')
   };
   function iconBtn(cls, label, icon) {
     var b = h('button', 'nbtn ' + cls);
@@ -240,6 +243,13 @@ export const MR_CLIENT_SCRIPT = `
     hd.appendChild(who);
     if (!M.readOnly) {
       var acts = h('span', 'nact');
+      var d = rec.d;
+      if (d && d.resolvable && d.notes[0] && d.notes[0].id === n.id) { // like GitLab: on the thread's first comment
+        var rv = iconBtn('rsvic' + (d.resolved ? ' on' : ''), d.resolved ? 'Unresolve thread' : 'Resolve thread', ICON.resolve);
+        rv.setAttribute('aria-pressed', String(!!d.resolved));
+        rv.addEventListener('click', function () { toggleResolved(d, rv); });
+        acts.appendChild(rv);
+      }
       var react = iconBtn('eadd', 'Add reaction', ICON.smile);
       react.addEventListener('click', function () { openPicker(react, rec); });
       acts.appendChild(react);
@@ -342,6 +352,7 @@ export const MR_CLIENT_SCRIPT = `
         rec.els.forEach(function (el) { el.remove(); });
         delete notesById[rec.n.id];
         if (!d.notes.length) removeThread(d);
+        else paintResolved(d); // the new first comment carries the ✓
         indexThreads();
         toast('Comment deleted.');
       }, function (e) { toast(e.message); });
@@ -369,11 +380,24 @@ export const MR_CLIENT_SCRIPT = `
 
   function paintResolved(d) {
     var rec = threadsById[d.id];
+    if (!rec) return;
     rec.els.forEach(function (t) {
       t.classList.toggle('resolved', !!d.resolved);
       t.title = d.resolved ? 'Resolved' : '';
     });
     rec.rsv.forEach(function (b) { b.textContent = d.resolved ? 'Reopen thread' : 'Resolve thread'; });
+    var first = d.notes[0] && notesById[d.notes[0].id];
+    if (first) redraw(first); // its ✓ icon
+  }
+  /** Resolve or reopen a thread; btn is disabled meanwhile. */
+  function toggleResolved(d, btn) {
+    btn.disabled = true;
+    send('POST', '/discussions/' + encodeURIComponent(d.id) + '/resolve', { resolved: !d.resolved }).then(function (r) {
+      d.resolved = r.resolved;
+      paintResolved(d);
+      indexThreads();
+      toast(d.resolved ? 'Thread resolved.' : 'Thread reopened.');
+    }, function (e) { toast(e.message); }).then(function () { btn.disabled = false; });
   }
 
   /** A new reply shows in every copy of its thread. */
@@ -415,14 +439,7 @@ export const MR_CLIENT_SCRIPT = `
       if (d.resolvable) {
         var rs = h('button', 'hbtn rsv');
         rs.type = 'button';
-        rs.addEventListener('click', function () {
-          rs.disabled = true;
-          send('POST', '/discussions/' + encodeURIComponent(d.id) + '/resolve', { resolved: !d.resolved }).then(function (r) {
-            d.resolved = r.resolved;
-            paintResolved(d);
-            indexThreads();
-          }, function (e) { toast(e.message); }).then(function () { rs.disabled = false; });
-        });
+        rs.addEventListener('click', function () { toggleResolved(d, rs); });
         rec.rsv.push(rs);
         foot.appendChild(rs);
       }
@@ -626,6 +643,7 @@ export const MR_CLIENT_SCRIPT = `
     by.textContent = text;
     by.classList.toggle('ok', a.required ? a.left === 0 : a.approvedBy.length > 0);
     by.title = a.approvedBy.map(function (u) { return u.name; }).join(', ');
+    renderApprovals();
     if (side && !side.hidden) render();
   }
   if (ab) ab.addEventListener('click', function () {
@@ -1042,7 +1060,7 @@ export const MR_CLIENT_SCRIPT = `
   function renderMerge(ms) {
     if (!mbox) return;
     mbox.textContent = '';
-    mbox.className = 'ovcard mbox';
+    mbox.className = 'msec mbox';
     if (!ms) { mbox.appendChild(mrow('wait', "Can't tell whether it can be merged", 'Look in ' + M.hostName + '.')); return; }
     showConflictPill(ms.hasConflicts || ms.status === 'conflict');
     if (ms.state !== 'opened') { // nothing left to approve or ask for
@@ -1158,6 +1176,50 @@ export const MR_CLIENT_SCRIPT = `
       m.appendChild(p);
     } else if (!on && p) p.remove();
   }
+
+  // ── pipeline and approvals, in the merge widget, like GitLab ──
+  var PIPE_WORD = {
+    success: ['passed', 'ok'], failed: ['failed', 'bad'], running: ['running', 'wait'], pending: ['pending', 'wait'],
+    created: ['created', 'wait'], preparing: ['preparing', 'wait'], waiting_for_resource: ['waiting for a runner', 'wait'],
+    scheduled: ['scheduled', 'wait'], canceled: ['canceled', 'neutral'], skipped: ['skipped', 'neutral'],
+    manual: ['waiting for a manual action', 'neutral']
+  };
+  function renderPipeline() {
+    var box = byId('ovpipe');
+    if (!box) return;
+    box.textContent = '';
+    var p = M.pipeline;
+    if (!p) { box.appendChild(mrow('neutral', 'No pipeline ran for this commit')); return; }
+    var w = PIPE_WORD[p.status] || [p.status.replace(/_/g, ' '), 'neutral'];
+    var r = mrow(w[1], 'Pipeline #' + p.id + ' ' + w[0]);
+    if (p.webUrl) {
+      var a = h('a', 'mlink', 'View pipeline');
+      a.href = p.webUrl; a.target = '_blank'; a.rel = 'noopener';
+      r.querySelector('.mtx').appendChild(a);
+    }
+    box.appendChild(r);
+  }
+  function renderApprovals() {
+    var box = byId('ovappr');
+    if (!box) return;
+    box.textContent = '';
+    var a = M.approvals, n = a.approvedBy.length;
+    var done = a.required ? a.left === 0 : n > 0;
+    var title = a.required
+      ? (a.left ? 'Requires ' + a.left + ' more approval' + (a.left === 1 ? '' : 's') + ' (' + n + ' of ' + a.required + ')' : 'Approved')
+      : (n ? 'Approved' : 'Approval is optional');
+    var r = mrow(done ? 'ok' : 'neutral', title);
+    if (n) {
+      var by = h('div', 'msub mby');
+      by.appendChild(document.createTextNode('Approved by '));
+      a.approvedBy.forEach(function (u) { if (window.diffmapBadges) by.appendChild(window.diffmapBadges.avatar(u, 'sm')); });
+      by.appendChild(document.createTextNode(' ' + a.approvedBy.map(function (u) { return u.name; }).join(', ')));
+      r.querySelector('.mtx').appendChild(by);
+    }
+    box.appendChild(r);
+  }
+  renderPipeline();
+  renderApprovals();
 
   function loadState() {
     return get('/state').then(function (j) {
@@ -1343,6 +1405,7 @@ export const MR_CLIENT_SCRIPT = `
 
   function saved(r) {
     M.labels = r.labels; M.assignees = r.assignees; M.reviewers = r.reviewers;
+    if (r.milestone !== undefined) M.milestone = r.milestone;
     refreshMeta();
   }
   var labelsOnce = null;
@@ -1363,35 +1426,112 @@ export const MR_CLIENT_SCRIPT = `
     };
   }
 
+  /** "None - assign yourself", like GitLab. */
+  function noneSelf(field, label) {
+    return function (body) {
+      var d = h('div', 'nil');
+      d.appendChild(document.createTextNode('None'));
+      if (!M.readOnly) {
+        d.appendChild(document.createTextNode(' - '));
+        var b = h('button', 'lnk', 'assign yourself');
+        b.type = 'button';
+        b.addEventListener('click', function () {
+          b.disabled = true;
+          post('/details', { assignSelf: field }).then(function (r) { saved(r); render(); toast('You are now ' + label + '.'); },
+            function (e) { toast(e.message); b.disabled = false; });
+        });
+        d.appendChild(b);
+      }
+      body.appendChild(d);
+    };
+  }
+  var REVIEW_ICON = {
+    approved: ['ok', svg('<circle cx="8" cy="8" r="6.25"></circle><path d="M5.4 8.2l1.8 1.8 3.5-3.7"></path>')],
+    requested_changes: ['bad', svg('<circle cx="8" cy="8" r="6.25"></circle><path d="M8 4.8v3.9M8 11h.01"></path>')],
+    reviewed: ['', svg('<path d="M3 3.5h10v7H7.5L5 13v-2.5H3z"></path>')],
+    review_started: ['', svg('<path d="M1.8 8s2.3-4 6.2-4 6.2 4 6.2 4-2.3 4-6.2 4-6.2-4-6.2-4z"></path><circle cx="8" cy="8" r="1.8"></circle>')]
+  };
+  function reviewerRow(u) {
+    var r = person(u), state = M.reviewerStates[u.username], ic = REVIEW_ICON[state];
+    var end = h('span', 'rend');
+    if (ic) {
+      var s = h('span', 'rsi ' + ic[0]);
+      s.innerHTML = ic[1];
+      s.title = REVIEW_STATE[state][0];
+      s.setAttribute('role', 'img');
+      s.setAttribute('aria-label', REVIEW_STATE[state][0]);
+      end.appendChild(s);
+    }
+    // Ask again once they have reviewed (not yourself), like GitLab's ↻.
+    if (!M.readOnly && state && state !== 'unreviewed' && !mine(u)) {
+      var b = iconBtn('rrq', 'Re-request review from ' + u.name, ICON.redo);
+      b.addEventListener('click', function () {
+        b.disabled = true;
+        post('/rereview', { userId: u.id }).then(function (j) {
+          if (j.reviewers) setReviewers(j.reviewers);
+          toast('Asked ' + u.name + ' to review again.');
+        }, function (e) { toast(e.message); b.disabled = false; });
+      });
+      end.appendChild(b);
+    }
+    r.appendChild(end);
+    return r;
+  }
+  function milestonePicker(body) {
+    var box = h('div', 'pick'), ul = h('ul'), row = h('div', 'row'), chosen = M.milestone ? M.milestone.id : null;
+    ul.appendChild(h('li')).appendChild(h('div', 'msg', 'Loading…'));
+    function item(id, text, sub) {
+      var li = h('li'), lab = h('label'), rb = h('input');
+      rb.type = 'radio'; rb.name = 'milestone'; rb.checked = chosen === id;
+      rb.addEventListener('change', function () { chosen = id; });
+      lab.appendChild(rb);
+      var t = h('span', '', text);
+      if (sub) t.appendChild(h('span', 'un', ' ' + sub));
+      lab.appendChild(t);
+      li.appendChild(lab);
+      ul.appendChild(li);
+    }
+    get('/milestones').then(function (j) {
+      ul.textContent = '';
+      item(null, 'No milestone');
+      j.milestones.forEach(function (m) { item(m.id, m.title, m.dueDate ? 'due ' + m.dueDate : ''); });
+    }, function (e) { ul.textContent = ''; ul.appendChild(h('li')).appendChild(h('div', 'msg', e.message)); });
+    var cancel = h('button', '', 'Cancel'), save = h('button', 'primary', 'Apply');
+    cancel.type = save.type = 'button';
+    cancel.addEventListener('click', function () { editing = null; render(); });
+    save.addEventListener('click', function () {
+      save.disabled = cancel.disabled = true;
+      post('/details', { milestoneId: chosen }).then(function (r) { saved(r); editing = null; render(); toast('Saved in ' + M.hostName + '.'); },
+        function (e) { toast(e.message); save.disabled = cancel.disabled = false; });
+    });
+    row.appendChild(cancel); row.appendChild(save);
+    box.appendChild(ul); box.appendChild(row);
+    body.appendChild(box);
+  }
+  function copyRow(label, shown, copied) {
+    var r = h('div', 'cprow');
+    r.appendChild(h('span', 'cl', label));
+    r.appendChild(h('span', 'cv', shown));
+    var b = iconBtn('', 'Copy ' + label.toLowerCase(), ICON.copy);
+    b.addEventListener('click', function () {
+      var p = navigator.clipboard ? navigator.clipboard.writeText(copied) : Promise.reject(new Error());
+      p.then(function () { toast('Copied ' + copied); }, function () { window.prompt('Copy:', copied); });
+    });
+    r.appendChild(b);
+    return r;
+  }
+  function plural(n, one) { return n === 1 ? one : n + ' ' + one + 's'; }
+
   function render() {
     side.innerHTML = '';
-
-    section('Pipeline', null, function (body) {
-      if (!M.pipeline) return body.appendChild(none('No pipeline for this commit.'));
-      var r = h('div', 'u');
-      r.appendChild(B.pipeline(M.pipeline));
-      r.appendChild(h('span', 'un', '#' + M.pipeline.id));
-      body.appendChild(r);
+    section(plural(M.assignees.length || 1, 'Assignee'), userPicker('assignees', 'assigneeIds'), function (body) {
+      if (!M.assignees.length) return noneSelf('assignees', 'an assignee')(body);
+      users(function () { return M.assignees; }, 'None')(body);
     });
-    section('Approvals', null, function (body) {
-      var a = M.approvals;
-      body.appendChild(h('div', a.approvedBy.length ? '' : 'nil', approvalsText(a) || 'No approvals yet.'));
-      if (a.required && a.left) body.lastChild.textContent += ' · ' + a.left + ' more needed';
-      if (a.approvedBy.length) {
-        var w = h('div', 'ppl'); w.style.marginTop = '8px';
-        a.approvedBy.forEach(function (u) { w.appendChild(person(u)); });
-        body.appendChild(w);
-      }
-    });
-    section('Assignees', userPicker('assignees', 'assigneeIds'), users(function () { return M.assignees; }, 'None'));
-    section('Reviewers', userPicker('reviewers', 'reviewerIds'), function (body) {
-      if (!M.reviewers.length) return body.appendChild(none('None'));
+    section(plural(M.reviewers.length || 1, 'Reviewer'), userPicker('reviewers', 'reviewerIds'), function (body) {
+      if (!M.reviewers.length) return noneSelf('reviewers', 'a reviewer')(body);
       var w = h('div', 'ppl');
-      M.reviewers.forEach(function (u) {
-        var r = person(u), st = REVIEW_STATE[M.reviewerStates[u.username]];
-        if (st) r.appendChild(h('span', 'rst ' + st[1], st[0]));
-        w.appendChild(r);
-      });
+      M.reviewers.forEach(function (u) { w.appendChild(reviewerRow(u)); });
       body.appendChild(w);
     });
     section('Labels', function (body) {
@@ -1416,11 +1556,38 @@ export const MR_CLIENT_SCRIPT = `
       M.labels.forEach(function (x) { l.appendChild(B.label(x)); });
       body.appendChild(l);
     });
-    section('Participants · ' + M.participants.length, null, function (body) {
+    section('Milestone', milestonePicker, function (body) {
+      var m = M.milestone;
+      if (!m) return body.appendChild(none('None'));
+      var a = h(m.webUrl ? 'a' : 'span', 'mst', m.title);
+      if (m.webUrl) { a.href = m.webUrl; a.target = '_blank'; a.rel = 'noopener'; }
+      body.appendChild(a);
+      if (m.dueDate) body.appendChild(h('div', 'un', 'Due ' + m.dueDate));
+    });
+    section(plural(M.participants.length, 'Participant'), null, function (body) {
       if (!M.participants.length) return body.appendChild(none('None'));
       var w = h('div', 'avs');
       M.participants.forEach(function (u) { var e = av(u); e.removeAttribute('aria-hidden'); e.setAttribute('role', 'img'); e.setAttribute('aria-label', u.name); w.appendChild(e); });
       body.appendChild(w);
+    });
+    section('Notifications', null, function (body) {
+      var l = h('label', 'sw'), cb = h('input');
+      cb.type = 'checkbox'; cb.checked = !!M.subscribed; cb.setAttribute('role', 'switch');
+      cb.disabled = !!M.readOnly;
+      l.appendChild(h('span', '', 'Notify me about this merge request'));
+      l.appendChild(cb);
+      cb.addEventListener('change', function () {
+        cb.disabled = true;
+        post('/subscribe', { on: cb.checked }).then(function (r) {
+          M.subscribed = r.subscribed; cb.checked = r.subscribed;
+          toast(r.subscribed ? 'Notifications turned on.' : 'Notifications turned off.');
+        }, function (e) { cb.checked = !!M.subscribed; toast(e.message); }).then(function () { cb.disabled = false; });
+      });
+      body.appendChild(l);
+    });
+    section('Reference', null, function (body) {
+      body.appendChild(copyRow('Reference', M.refPrefix + M.iid, M.projectPath + M.refPrefix + M.iid));
+      body.appendChild(copyRow('Source branch', M.sourceBranch, M.sourceBranch));
     });
   }
 

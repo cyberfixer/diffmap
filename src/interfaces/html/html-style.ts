@@ -143,8 +143,13 @@ export const STYLE = `
   .ovv .bar { flex:1; width:auto; }
   .ovsum .hbtn { width:100%; min-height:36px; }
   /* The merge box, under the description: can it be merged, conflicts, the Merge button. */
-  .mbox { padding:14px 16px; display:flex; flex-direction:column; gap:10px; border-left:4px solid var(--line-strong); }
-  .mbox.ok { border-left-color:var(--pipe-ok); } .mbox.bad { border-left-color:var(--del-fg); } .mbox.merged { border-left-color:#7b58cf; }
+  /* One card, like GitLab's merge widget: pipeline, approvals, then merging, split by lines. */
+  .msec { padding:14px 16px; display:flex; flex-direction:column; gap:10px; }
+  .msec + .msec { border-top:1px solid var(--line); }
+  .msec:empty { display:none; }
+  .mlink { margin-left:8px; color:var(--accent); font-size:13px; font-weight:400; text-decoration:none; }
+  .mlink:hover { text-decoration:underline; }
+  .mby { display:flex; flex-wrap:wrap; align-items:center; gap:4px; }
   .mrow { display:flex; align-items:flex-start; gap:10px; }
   .mtx b { color:var(--fg); font-weight:600; } .msub { color:var(--muted); font-size:13px; margin-top:2px; }
   .mic { flex:none; width:22px; height:22px; border-radius:50%; display:inline-flex; align-items:center; justify-content:center; color:#fff;
@@ -153,6 +158,7 @@ export const STYLE = `
   .mic.bad { background:var(--del-fg); } .mic.bad::after { content:"!"; }
   .mic.warn { background:#c17d10; } .mic.warn::after { content:"!"; }
   .mic.merged { background:#7b58cf; } .mic.merged::after { content:"✓"; }
+  .mic.neutral { background:none; border:2px solid var(--line-strong); width:18px; height:18px; margin:2px; }
   .mic.wait { background:none; border:2px solid var(--line-strong); border-top-color:var(--accent); animation:mspin 1s linear infinite; width:18px; height:18px; margin:2px; }
   @keyframes mspin { to { transform:rotate(360deg); } }
   @media (prefers-reduced-motion: reduce) { .mic.wait { animation:none; } }
@@ -456,6 +462,10 @@ export const STYLE = `
   .nbtn:hover, .nbtn[aria-expanded=true] { background:var(--hover); color:var(--fg); }
   .nbtn svg { fill:none; stroke:currentColor; stroke-width:1.4; stroke-linecap:round; stroke-linejoin:round; }
   .nbtn svg .dot { stroke-width:2.4; }
+  /* Resolve thread (✓): green once resolved, like GitLab. */
+  .nbtn.rsvic.on { color:var(--pipe-ok); }
+  .nbtn.rsvic.on svg circle { fill:var(--pipe-ok); stroke:var(--pipe-ok); }
+  .nbtn.rsvic.on svg path { stroke:#fff; stroke-width:1.8; }
   .note :focus-visible, .tfoot :focus-visible, .epick :focus-visible, .nmenu :focus-visible, .cdlg :focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
   /* Reactions under a comment: one pill per emoji; yours are blue. */
   .awards { display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin-top:8px; }
@@ -533,6 +543,30 @@ export const STYLE = `
                       font:inherit; cursor:pointer; }
   .pick .row button.primary { background:var(--confirm); color:#fff; border-color:var(--confirm-edge); font-weight:600; }
   .pick .row button:disabled { opacity:.5; cursor:default; }
+  /* Reviewer row: state icon and "re-request review" at the end, like GitLab. */
+  .mrside .rend { margin-left:auto; flex:none; display:inline-flex; align-items:center; gap:2px; }
+  .mrside .rsi { display:inline-flex; color:var(--muted); }
+  .mrside .rsi.ok { color:var(--pipe-ok); } .mrside .rsi.bad { color:var(--del-fg); }
+  .mrside .rsi svg { width:16px; height:16px; fill:none; stroke:currentColor; stroke-width:1.4; stroke-linecap:round; stroke-linejoin:round; }
+  .mrside .nbtn svg { width:16px; height:16px; }
+  .mrside .lnk { border:0; background:none; padding:0; color:var(--accent); font:inherit; cursor:pointer; }
+  .mrside .lnk:hover { text-decoration:underline; }
+  .mrside .lnk:disabled { color:var(--muted); cursor:default; text-decoration:none; }
+  .mrside .mst { color:var(--fg); font-weight:600; text-decoration:none; }
+  .mrside a.mst:hover { color:var(--accent); text-decoration:underline; }
+  .mrside .un { color:var(--muted); font-size:13px; margin-top:2px; }
+  .mrside .sw { display:flex; align-items:center; justify-content:space-between; gap:12px; cursor:pointer; color:var(--fg); }
+  .mrside .sw input { appearance:none; -webkit-appearance:none; flex:none; position:relative; width:32px; height:18px; margin:0; border-radius:9px;
+                      background:var(--line-strong); cursor:pointer; transition:background .15s; }
+  .mrside .sw input::after { content:""; position:absolute; top:2px; left:2px; width:14px; height:14px; border-radius:50%; background:#fff; transition:left .15s; }
+  .mrside .sw input:checked { background:var(--confirm); }
+  .mrside .sw input:checked::after { left:16px; }
+  .mrside .sw input:disabled { opacity:.6; cursor:default; }
+  @media (prefers-reduced-motion: reduce) { .mrside .sw input, .mrside .sw input::after { transition:none; } }
+  .mrside .cprow { display:flex; align-items:center; gap:8px; min-height:28px; }
+  .mrside .cprow + .cprow { margin-top:4px; }
+  .mrside .cprow .cl { flex:none; color:var(--muted); font-size:13px; }
+  .mrside .cprow .cv { flex:1; min-width:0; text-align:right; font:12.5px var(--mono); color:var(--fg2); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .mrside :focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
   .toast { position:fixed; bottom:40px; left:50%; transform:translateX(-50%); max-width:90vw; padding:10px 16px; border-radius:4px;
            background:#1f1e24; color:#fff; font-size:14px; z-index:20; box-shadow:0 4px 12px rgba(0,0,0,.16); }

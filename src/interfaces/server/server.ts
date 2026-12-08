@@ -63,9 +63,9 @@ export interface AppDeps {
 }
 
 const COOKIE = "diffmap_session";
-const MR_API = /^\/api\/(.+?)\/-\/merge_requests\/(\d+)\/(discussions|approve|unapprove|viewed|status|labels|members|details|discussions\/([^/]+)\/notes)$/;
+const MR_API = /^\/api\/(.+?)\/-\/merge_requests\/(\d+)\/(discussions|approve|unapprove|viewed|status|labels|members|milestones|details|discussions\/([^/]+)\/notes)$/;
 /** Merging, requesting changes, and what the Overview shows about them (the stack, reviewers, conflicts). */
-const REVIEW_API = /^\/api\/(.+?)\/-\/merge_requests\/(\d+)\/(merge|request_changes|state|conflicts)$/;
+const REVIEW_API = /^\/api\/(.+?)\/-\/merge_requests\/(\d+)\/(merge|request_changes|state|conflicts|subscribe|rereview)$/;
 /** One comment (PUT: edit, DELETE: delete, POST …/award: react), or one thread (POST …/resolve). */
 const NOTE_API = /^\/api\/(.+?)\/-\/merge_requests\/(\d+)\/(?:notes\/(\d+)(\/award)?|discussions\/([^/]+)\/resolve)$/;
 /** GitLab's emoji names, e.g. "thumbsup", "+1", "white_check_mark". */
@@ -666,11 +666,15 @@ export function createApp(deps: AppDeps): Server {
     }
 
     const api = path.match(MR_API);
-    if (api && method === "GET" && (api[3] === "labels" || api[3] === "members")) {
+    if (api && method === "GET" && (api[3] === "labels" || api[3] === "members" || api[3] === "milestones")) {
       if (!session) return json(res, 401, { error: "Not signed in." });
       const projectPath = decodePath(api[1]);
       const client = deps.hostFor(tokenFor(session));
       if (api[3] === "labels") return json(res, 200, { labels: await projectLabels(session, projectPath) });
+      if (api[3] === "milestones") {
+        if (!client.listMilestones) throw new HttpError(501, "Not available.");
+        return json(res, 200, { milestones: await client.listMilestones(projectPath) });
+      }
       if (!client.searchMembers) throw new HttpError(501, "Not available.");
       const q = (url.searchParams.get("q") ?? "").trim().slice(0, 100);
       return json(res, 200, { users: await client.searchMembers(projectPath, q) });
@@ -708,7 +712,22 @@ export function createApp(deps: AppDeps): Server {
         }
         edit.assigneeIds = readIds(body.assigneeIds, "assigneeIds");
         edit.reviewerIds = readIds(body.reviewerIds, "reviewerIds");
+        if (body.milestoneId !== undefined) {
+          if (body.milestoneId !== null && !(Number.isInteger(body.milestoneId) && (body.milestoneId as number) > 0)) {
+            throw new HttpError(400, "milestoneId must be a milestone id, or null for none.");
+          }
+          edit.milestoneId = body.milestoneId as number | null;
+        }
         const mr = await host.getMergeRequest(projectPath, iid);
+        // "Assign yourself": add the signed-in user to the assignees or reviewers there are now.
+        if (body.assignSelf === "assignees" || body.assignSelf === "reviewers") {
+          if (!host.currentUserRef) throw new HttpError(501, "Not available.");
+          const me = await host.currentUserRef();
+          const now = (body.assignSelf === "assignees" ? mr.assignees : mr.reviewers) ?? [];
+          const ids = [...new Set([...now.map((u) => u.id), me.id])];
+          if (body.assignSelf === "assignees") edit.assigneeIds = ids;
+          else edit.reviewerIds = ids;
+        }
         const people = await host.updateMergeRequest(mr, edit);
         log(`details: ${mr.projectPath}!${iid} by @${session.user.username}`);
         return json(res, 200, { ...people, labels: await withColors(session, mr.projectPath, people.labels) });
@@ -756,6 +775,19 @@ export function createApp(deps: AppDeps): Server {
       const body = await readJson(req);
       const mr = await client.getMergeRequest(projectPath, iid);
       const who = `${mr.projectPath}!${iid} by @${session.user.username}`;
+      if (what === "subscribe") {
+        if (!client.setSubscribed) throw new HttpError(501, "Not available.");
+        if (typeof body.on !== "boolean") throw new HttpError(400, "Expected { on }.");
+        return json(res, 200, { subscribed: await client.setSubscribed(mr.projectPath, iid, body.on) });
+      }
+      if (what === "rereview") {
+        if (!client.rereview) throw new HttpError(501, "Not available.");
+        if (!(Number.isInteger(body.userId) && (body.userId as number) > 0)) throw new HttpError(400, "Expected { userId }.");
+        await client.rereview(mr.projectPath, iid, body.userId as number);
+        log(`re-request review: ${who}`);
+        const reviewers = client.reviewerStates ? await client.reviewerStates(mr.projectPath, iid).catch(() => null) : null;
+        return json(res, 200, { reviewers });
+      }
       if (what === "merge") {
         if (!client.merge) throw new HttpError(501, "Not available.");
         if (typeof body.sha !== "string" || !/^[0-9a-f]{7,64}$/.test(body.sha)) throw new HttpError(400, "Expected the head commit (sha).");

@@ -23,6 +23,7 @@ import {
   type ReviewDiscussion,
   type ReviewNote,
   type MergeOptions,
+  type Milestone,
   type MergeState,
   type ReviewerState,
   type StackEntry,
@@ -108,6 +109,8 @@ interface GlMergeRequestFull {
   assignees?: GlUser[];
   reviewers?: GlUser[];
   head_pipeline?: GlPipeline | null;
+  milestone?: GlMilestone | null;
+  subscribed?: boolean;
   // Whether it can be merged, and how.
   sha?: string;
   draft?: boolean;
@@ -125,6 +128,7 @@ interface GlMergeRequestFull {
   user?: { can_merge?: boolean };
 }
 interface GlReviewer { user: GlUser; state?: string }
+interface GlMilestone { id: number; title: string; due_date?: string | null; web_url?: string }
 
 const person = (u: GlUser): Person => ({ name: u.name, username: u.username, ...(u.avatar_url ? { avatarUrl: u.avatar_url } : {}) });
 const userRef = (u: GlUser): UserRef => ({ id: u.id ?? 0, name: u.name, username: u.username, avatarUrl: u.avatar_url ?? null });
@@ -142,6 +146,9 @@ function readableText(hex: string): string {
   const lum = (0.299 * (n >> 16) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255)) / 255;
   return lum > 0.5 ? "#333238" : "#FFFFFF";
 }
+
+const toMilestone = (m: GlMilestone | null | undefined): Milestone | null =>
+  m ? { id: m.id, title: m.title, dueDate: m.due_date ?? null, webUrl: m.web_url ?? "" } : null;
 
 const toPipeline = (p: GlPipeline | null | undefined): Pipeline | null =>
   p ? { id: p.id, status: p.status, webUrl: p.web_url } : null;
@@ -470,8 +477,47 @@ export class GitLabClient implements MergeRequestHostPort {
     if (edit.labels) body.labels = edit.labels.join(",");
     if (edit.assigneeIds) body.assignee_ids = edit.assigneeIds;
     if (edit.reviewerIds) body.reviewer_ids = edit.reviewerIds;
+    if (edit.milestoneId !== undefined) body.milestone_id = edit.milestoneId ?? 0; // 0 takes it off
     const m = await this.call<GlMergeRequestFull>("PUT", this.mrPath(mr.projectPath, mr.iid), body);
-    return { labels: m.labels ?? [], assignees: (m.assignees ?? []).map(userRef), reviewers: (m.reviewers ?? []).map(userRef) };
+    return {
+      labels: m.labels ?? [],
+      assignees: (m.assignees ?? []).map(userRef),
+      reviewers: (m.reviewers ?? []).map(userRef),
+      milestone: toMilestone(m.milestone),
+    };
+  }
+
+  async currentUserRef(): Promise<UserRef> {
+    return userRef(await this.self());
+  }
+
+  async listMilestones(projectPath: string): Promise<Milestone[]> {
+    // include_ancestors is GitLab 16.7's name for include_parent_milestones; each ignores the other.
+    const q = "state=active&per_page=100&include_ancestors=true&include_parent_milestones=true";
+    return (await this.call<GlMilestone[]>("GET", `/projects/${encodeURIComponent(projectPath)}/milestones?${q}`)).map((m) => toMilestone(m)!);
+  }
+
+  async setSubscribed(projectPath: string, iid: number, on: boolean): Promise<boolean> {
+    try {
+      const m = await this.call<GlMergeRequestFull>("POST", `${this.mrPath(projectPath, iid)}/${on ? "subscribe" : "unsubscribe"}`);
+      return m.subscribed ?? on;
+    } catch (err) {
+      if (err instanceof HostError && err.status === 304) return on; // already so
+      throw err;
+    }
+  }
+
+  async rereview(projectPath: string, iid: number, userId: number): Promise<void> {
+    const r = await this.graphql<{ mergeRequestReviewerRereview: { errors: string[] } | null }>(
+      `mutation($projectPath: ID!, $iid: String!, $userId: UserID!) {
+        mergeRequestReviewerRereview(input: { projectPath: $projectPath, iid: $iid, userId: $userId }) { errors }
+      }`,
+      { projectPath, iid: String(iid), userId: `gid://gitlab/User/${userId}` },
+    ).catch((err: unknown) => {
+      throw new HostError(String(err instanceof Error ? err.message : err), 502, "GitLab couldn't ask for a new review. Try it in GitLab.");
+    });
+    const errors = r.mergeRequestReviewerRereview?.errors ?? [];
+    if (errors.length) throw new HostError(`GitLab refused the re-request: ${errors.join("; ")}`, 422, errors.join("; "));
   }
 
   async getMergeRequest(projectPath: string, iid: number): Promise<MergeRequestInfo> {
@@ -499,6 +545,8 @@ export class GitLabClient implements MergeRequestHostPort {
       assignees: (mr.assignees ?? []).map(userRef),
       reviewers: (mr.reviewers ?? []).map(userRef),
       pipeline: toPipeline(mr.head_pipeline),
+      milestone: toMilestone(mr.milestone),
+      subscribed: Boolean(mr.subscribed),
       description: mr.description ?? "",
       ...(mr.created_at ? { createdAt: mr.created_at } : {}),
     };
