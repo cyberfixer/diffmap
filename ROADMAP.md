@@ -214,7 +214,7 @@
 - Docker image; sign in with GitLab (self-hosted or gitlab.com); open an MR by swapping the host or pasting the link.
 - Comments synced with GitLab (line comments; quoted general comments for files outside the MR), replies, reactions, editing and deleting comments, resolving threads, Request changes, Merge (and auto-merge) with conflicts listed, stacked merge requests, Approve / Revoke.
 - Progress screen while the code downloads and is analysed; analysis in worker threads; results cached per MR version.
-- "Viewed" saved per GitLab user and MR. Sign-ins in memory on purpose (a restart signs everyone out).
+- "Viewed" saved per GitLab user and MR. Sign-ins kept across restarts and updates when `SESSION_SECRET` is set (encrypted on disk); in memory only without it.
 
 ### 13. Angular templates — DONE
 - Element and attribute selectors link templates to components and directives; `| pipe` to the pipe's `transform()`; `(click)="save()"` to the component's methods. A changed `*.component.html` counts as a change.
