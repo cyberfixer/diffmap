@@ -602,6 +602,8 @@ export function renderHtml(
   const data = {
     key: `diffmap:viewed:${result.base}..${result.head}`,
     syms,
+    // Reviewers can report wrong or missing usages (service only: it keeps them).
+    report: !!mrPage,
     mr: mrPage
       ? {
           apiBase: mrPage.apiBase,
@@ -611,6 +613,7 @@ export function renderHtml(
           discussions: mrPage.discussions,
           viewed: mrPage.viewed,
           readOnly: !!mrPage.readOnly,
+          indexState: mrPage.indexState ?? "none",
           hostName: mrPage.hostName ?? "GitLab",
           labels: mrPage.labels ?? [],
           assignees: mrPage.mr.assignees ?? [],

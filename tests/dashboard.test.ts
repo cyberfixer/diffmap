@@ -8,6 +8,7 @@ import type { MergeRequestHostPort, MergeRequestInfo } from "../src/application/
 import type { AnalysisResult } from "../src/domain/analysis-result.js";
 import { FileViewedStore } from "../src/infrastructure/storage/file-viewed-store.js";
 import { LogFile } from "../src/infrastructure/storage/log-file.js";
+import { FileReportStore } from "../src/infrastructure/storage/report-store.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -26,7 +27,7 @@ const mrOf = (projectPath: string, iid: number, title: string): MergeRequestInfo
 const EMPTY: AnalysisResult = { base: "b", head: "h", symbols: [], nodes: [], edges: [], files: [], exactness: { exact: 0, total: 0 } };
 
 /** A service whose analyses end at once: review 1 works, review 2 fails. */
-async function start(adminUsers: string, logStore?: LogFile) {
+async function start(adminUsers: string, logStore?: LogFile, reports?: FileReportStore) {
   const host = {
     currentUser: async () => ({ name: "Ali R", username: "Ali" }),
     getMergeRequest: async (_p: string, iid: number) => mrOf("team/api", iid, iid === 2 ? "<img src=x onerror=alert(1)>" : "Trim emails"),
@@ -51,6 +52,7 @@ async function start(adminUsers: string, logStore?: LogFile) {
     storage: async () => ({ projects: [{ name: "team_api", bytes: 5 * 1024 * 1024, lastUsed: Date.now() }], totalBytes: 5 * 1024 * 1024, maxBytes: 15 * 1024 ** 3 }),
     log: () => {},
     logStore,
+    ...(reports ? { reports, version: "9.9.9" } : {}),
   });
   servers.push(server);
   await new Promise<void>((r) => server.listen(0, r));
@@ -69,7 +71,9 @@ async function start(adminUsers: string, logStore?: LogFile) {
     }
     throw new Error("the analysis never ended");
   };
-  return { get, cookie, open };
+  const post = (path: string, body: unknown, ck = cookie) =>
+    fetch(base + path, { method: "POST", headers: { "content-type": "application/json", ...(ck ? { cookie: ck } : {}) }, body: JSON.stringify(body) });
+  return { get, cookie, open, post };
 }
 
 describe("dashboard", () => {
@@ -89,6 +93,39 @@ describe("dashboard", () => {
     expect(JSON.stringify(await data.json())).not.toContain("team/api");
     // ...and gets no link to it.
     expect(await (await app.get("/", app.cookie)).text()).not.toContain("/dashboard");
+  });
+
+  it("keeps reviewers' reports of wrong or missing usages, as shapes, for the admins to copy", async () => {
+    const reports = new FileReportStore(join(dataDir, "link-reports.json"));
+    const app = await start("ali", undefined, reports);
+    const missing = {
+      kind: "missing", calls: "name",
+      target: { ext: ".js", kind: "function", status: "modified", params: { total: 2, optional: 0, rest: false }, usages: 1 },
+      site: { ext: ".js", place: "same-folder", form: "bare", shape: "call", args: 1, imported: "named-relative-direct", inDiff: true },
+      code: "save(2)",
+    };
+    expect((await app.post("/api/reports", missing, "")).status).toBe(401); // signed in only
+    expect((await app.post("/api/reports", { kind: "wrong" })).status).toBe(400);
+    expect((await app.post("/api/reports", missing)).status).toBe(200);
+    expect(await (await app.post("/api/reports", missing)).json()).toEqual({ ok: true, count: 2 });
+
+    const d = await (await app.get("/api/dashboard", app.cookie)).json();
+    expect(d.reports.cases).toHaveLength(1);
+    expect(d.reports.cases[0]).toMatchObject({ kind: "missing", count: 2 });
+    expect(d.reports.cases[0].summary).toContain("Missing usage");
+    expect(d.reports.text).toContain("diffmap 9.9.9: 2 linking reports from reviewers, 1 distinct case.");
+    expect(d.reports.text).toContain("JavaScript (.js)");
+    expect(JSON.stringify(d.reports)).not.toContain("save(2)");
+    const page = await (await app.get("/dashboard", app.cookie)).text();
+    expect(page).toContain("Copy for Claude");
+
+    expect((await app.post("/api/reports/clear", {})).status).toBe(200);
+    expect((await (await app.get("/api/dashboard", app.cookie)).json()).reports.cases).toEqual([]);
+  });
+
+  it("lets only admins clear the reports", async () => {
+    const app = await start("someone-else", undefined, new FileReportStore(join(dataDir, "link-reports-2.json")));
+    expect((await app.post("/api/reports/clear", {})).status).toBe(403);
   });
 
   it("keeps the log across a restart", async () => {
