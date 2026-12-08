@@ -9,6 +9,7 @@ import {
   type MergeRequestEdit,
   type MergeRequestHostPort,
   type MergeRequestInfo,
+  type MergeRequestFilters,
   type MergeRequestOrder,
   type MergeRequestPeople,
   type MergeRequestState,
@@ -156,9 +157,45 @@ const toPipeline = (p: GlPipeline | null | undefined): Pipeline | null =>
 const PROJECT_ORDER: Record<ProjectOrder | "id", [string, string]> = { activity: ["last_activity_at", "desc"], name: ["name", "asc"], id: ["id", "asc"] };
 const MR_ORDER: Record<MergeRequestOrder, [string, string]> = {
   updated: ["updated_at", "desc"],
+  updated_asc: ["updated_at", "asc"],
   created: ["created_at", "desc"],
+  created_asc: ["created_at", "asc"],
   title: ["title", "asc"],
+  title_desc: ["title", "desc"],
 };
+
+/** GitLab's spelling of "none" and "any" in filters. */
+const anyOrNone = (v: string): string | null => (v === "none" ? "None" : v === "any" ? "Any" : null);
+
+/** The query parameters GitLab's list of merge requests takes for these filters. */
+export function mergeRequestFilterQuery(f: MergeRequestFilters): [string, string][] {
+  const q: [string, string][] = [];
+  if (f.search) {
+    q.push(["search", f.search]);
+    if (f.searchIn) q.push(["in", f.searchIn]);
+  }
+  if (f.author) q.push(["author_username", f.author]);
+  if (f.notAuthor) q.push(["not[author_username]", f.notAuthor]);
+  // "None" and "Any" go by id; GitLab takes a username only for a real person.
+  if (f.assignee) q.push(anyOrNone(f.assignee) ? ["assignee_id", anyOrNone(f.assignee)!] : ["assignee_username", f.assignee]);
+  if (f.reviewer) q.push(anyOrNone(f.reviewer) ? ["reviewer_id", anyOrNone(f.reviewer)!] : ["reviewer_username", f.reviewer]);
+  if (f.labels?.length) {
+    const special = f.labels.length === 1 ? anyOrNone(f.labels[0]) : null;
+    q.push(["labels", special ?? f.labels.join(",")]);
+  }
+  if (f.notLabels?.length) q.push(["not[labels]", f.notLabels.join(",")]);
+  if (f.milestone) q.push(["milestone", anyOrNone(f.milestone) ?? f.milestone]);
+  if (f.draft) q.push(["wip", f.draft]);
+  if (f.sourceBranch) q.push(["source_branch", f.sourceBranch]);
+  if (f.targetBranch) q.push(["target_branch", f.targetBranch]);
+  // Days are whole days, in UTC.
+  if (f.createdAfter) q.push(["created_after", `${f.createdAfter}T00:00:00Z`]);
+  if (f.createdBefore) q.push(["created_before", `${f.createdBefore}T23:59:59Z`]);
+  if (f.updatedAfter) q.push(["updated_after", `${f.updatedAfter}T00:00:00Z`]);
+  if (f.updatedBefore) q.push(["updated_before", `${f.updatedBefore}T23:59:59Z`]);
+  if (f.myReaction) q.push(["my_reaction_emoji", anyOrNone(f.myReaction) ?? f.myReaction]);
+  return q;
+}
 
 
 const repositoryBytes = (p: GlProject): number | null =>
@@ -424,7 +461,7 @@ export class GitLabClient implements MergeRequestHostPort {
 
   async listMergeRequests(
     projectPath: string,
-    opts: { state?: MergeRequestState; search?: string; page?: number; perPage?: number; order?: MergeRequestOrder } = {},
+    opts: { state?: MergeRequestState; search?: string; page?: number; perPage?: number; order?: MergeRequestOrder; filters?: MergeRequestFilters } = {},
   ): Promise<Page<MergeRequestSummary>> {
     const [orderBy, sort] = MR_ORDER[opts.order ?? "updated"];
     const q = new URLSearchParams({
@@ -435,6 +472,7 @@ export class GitLabClient implements MergeRequestHostPort {
       with_labels_details: "true",
     });
     if (opts.search) q.set("search", opts.search);
+    for (const [k, v] of mergeRequestFilterQuery(opts.filters ?? {})) q.set(k, v);
     return this.page<GlMergeRequest, MergeRequestSummary>(
       `/projects/${encodeURIComponent(projectPath)}/merge_requests?${q}`,
       opts.page ?? 1,

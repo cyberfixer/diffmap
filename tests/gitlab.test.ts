@@ -2,7 +2,7 @@ import { describe, it, expect, afterEach } from "vitest";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { GitLabClient, toLabel } from "../src/infrastructure/gitlab/gitlab-client.js";
+import { GitLabClient, mergeRequestFilterQuery, toLabel } from "../src/infrastructure/gitlab/gitlab-client.js";
 import { GitLabOAuth, pkcePair } from "../src/infrastructure/gitlab/gitlab-oauth.js";
 import { GitRepoCache, parseGitProgress, parseMergeTree, receivedBytes } from "../src/infrastructure/git/git-repo-cache.js";
 import { ReviewMergeRequestUseCase, quoteLine } from "../src/application/use-cases/review-merge-request.js";
@@ -424,6 +424,28 @@ describe("GitLabClient lists", () => {
     ]);
   });
 
+  it("narrows the list of merge requests with GitLab's own filters", async () => {
+    expect(mergeRequestFilterQuery({
+      search: "login", searchIn: "title", author: "sara", notAuthor: "bot", assignee: "none", reviewer: "omar",
+      labels: ["bug", "ui"], notLabels: ["wontfix"], milestone: "any", draft: "no", sourceBranch: "feature/a", targetBranch: "main",
+      createdAfter: "2026-11-01", createdBefore: "2026-11-30", updatedAfter: "2026-12-01", updatedBefore: "2026-12-02", myReaction: "thumbsup",
+    })).toEqual([
+      ["search", "login"], ["in", "title"], ["author_username", "sara"], ["not[author_username]", "bot"], ["assignee_id", "None"],
+      ["reviewer_username", "omar"], ["labels", "bug,ui"], ["not[labels]", "wontfix"], ["milestone", "Any"], ["wip", "no"],
+      ["source_branch", "feature/a"], ["target_branch", "main"],
+      ["created_after", "2026-11-01T00:00:00Z"], ["created_before", "2026-11-30T23:59:59Z"],
+      ["updated_after", "2026-12-01T00:00:00Z"], ["updated_before", "2026-12-02T23:59:59Z"], ["my_reaction_emoji", "thumbsup"],
+    ]);
+    expect(mergeRequestFilterQuery({ labels: ["none"], reviewer: "any", milestone: "none", myReaction: "none" })).toEqual([
+      ["reviewer_id", "Any"], ["labels", "None"], ["milestone", "None"], ["my_reaction_emoji", "None"],
+    ]);
+    const f = fakeFetch({
+      "GET /api/v4/projects/team%2Fapi/merge_requests?state=opened&order_by=title&sort=desc&per_page=50&with_labels_details=true&author_username=sara&wip=yes&page=2": () => [200, []],
+    });
+    const c = new GitLabClient("https://gitlab.test", async () => "tok", f.impl);
+    expect((await c.listMergeRequests("team/api", { order: "title_desc", perPage: 50, page: 2, filters: { author: "sara", draft: "yes" } })).items).toEqual([]);
+  });
+
   it("keeps people's profile pictures: authors, assignees and reviewers", async () => {
     const f = fakeFetch({
       "GET /api/v4/projects/team%2Fapi/merge_requests?state=opened&order_by=updated_at&sort=desc&per_page=20&with_labels_details=true&page=1": () => [200, [{
@@ -693,6 +715,64 @@ describe("GitRepoCache", () => {
     remote.write("a.ts", "export const a = 3;\n");
     remote.commit("main changes a");
     expect(await cache.conflicts(mr, "tok")).toEqual(["a.ts"]);
+  });
+
+  it("shows a file's changes since it was viewed, leaving out the target branch's after a rebase", async () => {
+    remote = createFixtureRepo();
+    const lines = (n: number, change: Record<number, string> = {}) =>
+      Array.from({ length: n }, (_, i) => change[i + 1] ?? `line ${i + 1}`).join("\n") + "\n";
+    remote.write("a.ts", lines(40));
+    remote.commit("base");
+    const base1 = remote.git("rev-parse", "HEAD");
+    remote.git("checkout", "-q", "-b", "feature");
+    remote.write("a.ts", lines(40, { 5: "first change" }));
+    remote.commit("first");
+    const viewedAt = remote.git("rev-parse", "HEAD");
+    // More work on the branch after the reviewer ticked Viewed.
+    remote.write("a.ts", lines(40, { 5: "first change", 30: "second change" }));
+    remote.commit("second");
+    const head2 = remote.git("rev-parse", "HEAD");
+    remote.git("update-ref", "refs/merge-requests/5/head", head2);
+
+    cacheDir = mkdtempSync(join(tmpdir(), "diffmap-cache-"));
+    const mrAt = (baseSha: string, headSha: string): MergeRequestInfo => ({
+      projectPath: "team/api", iid: 5, title: "t", webUrl: "", state: "opened",
+      author: { name: "a", username: "a" }, sourceBranch: "feature", targetBranch: "main",
+      diffRefs: { baseSha, headSha, startSha: baseSha }, cloneUrl: remote!.dir,
+      fetchRef: "refs/merge-requests/5/head", gitUser: "oauth2",
+    });
+    const cache = new GitRepoCache(cacheDir);
+    let mr = mrAt(base1, head2);
+    await cache.prepare(mr, "tok");
+    // The commit viewed was never downloaded: it is asked for by id.
+    let since = await cache.changesSince(mr, "tok", { head: viewedAt, base: base1 }, "a.ts");
+    const changed = (s: typeof since) => s!.view!.lines.filter((l) => l.type !== "ctx").map((l) => `${l.type} ${l.text}`);
+    expect(changed(since)).toEqual(["del line 30", "add second change"]);
+    expect(since!.rebased).toBeUndefined();
+
+    // main changes the same file elsewhere, and the branch is rebased onto it.
+    remote.git("checkout", "-q", "main");
+    remote.write("a.ts", lines(40, { 20: "from main" }));
+    remote.commit("main work");
+    const base2 = remote.git("rev-parse", "HEAD");
+    remote.git("checkout", "-q", "feature");
+    remote.git("rebase", "-q", "main");
+    const head3 = remote.git("rev-parse", "HEAD");
+    remote.git("update-ref", "refs/merge-requests/5/head", head3);
+    mr = mrAt(base2, head3);
+    await cache.prepare(mr, "tok");
+    since = await cache.changesSince(mr, "tok", { head: viewedAt, base: base1 }, "a.ts");
+    expect(changed(since)).toEqual(["del line 30", "add second change"]);
+    expect(since!.rebased).toBe(true);
+
+    // Without the old base, main's change shows too.
+    since = await cache.changesSince(mr, "tok", { head: viewedAt }, "a.ts");
+    expect(changed(since)).toEqual(["del line 20", "add from main", "del line 30", "add second change"]);
+
+    // A file that is the same as when it was viewed.
+    expect((await cache.changesSince(mr, "tok", { head: head3, base: base2 }, "a.ts"))!.view).toBeNull();
+    // A commit that doesn't exist anywhere.
+    expect(await cache.changesSince(mr, "tok", { head: "0".repeat(40) }, "a.ts")).toBeNull();
   });
 
   it("reads git merge-tree's answer", () => {

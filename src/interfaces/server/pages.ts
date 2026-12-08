@@ -1,5 +1,8 @@
 import {
   formatBytes,
+  type Label,
+  type MergeRequestFilters,
+  type Milestone,
   type MergeRequestOrder,
   type MergeRequestState,
   type MergeRequestSummary,
@@ -14,6 +17,7 @@ import type { FolderSummary, FolderView } from "../../application/project-tree.j
 import { THEME_BOOT, THEME_BUTTON } from "../html/theme.js";
 import { BADGE_SCRIPT, BADGE_STYLE, avatarHtml, avatarTint, initials, labelPill } from "../html/badges.js";
 import type { HostProfile } from "./host-profile.js";
+import { PER_PAGE, filterParams } from "./mr-filters.js";
 
 const esc = (s: string): string =>
   s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -201,6 +205,54 @@ const LIST_STYLE = `
   .people .sep { color:var(--muted); }
   .people .avstack .av { box-shadow:0 0 0 2px var(--panel); }
   a.row:hover .avstack .av { box-shadow:0 0 0 2px var(--side); }
+  .mrf { flex-direction:column; flex-wrap:nowrap; align-items:stretch; gap:10px; }
+  .mrf .search { flex:none; }
+  .mrf .search select, .mrf .grid select { min-height:32px; padding:0 8px; border:1px solid var(--input); border-radius:4px; background:var(--panel); color:var(--text); font:14px 'Inter', system-ui, sans-serif; }
+  .mrf .search select { flex:none; width:auto; }
+  .quick { display:flex; flex-wrap:wrap; gap:8px; }
+  .qf { display:inline-flex; align-items:center; min-height:28px; padding:0 12px; border:1px solid var(--line-strong); border-radius:999px; background:var(--panel);
+        color:var(--text); font-size:13px; font-weight:500; }
+  .qf:hover { background:var(--hover); text-decoration:none; }
+  .qf.on { border-color:var(--confirm-edge); background:var(--accent-bg); color:var(--accent); }
+  .more > summary { display:inline-flex; align-items:center; gap:6px; min-height:28px; cursor:pointer; color:var(--text); font-size:14px; font-weight:600; list-style:none; }
+  .more > summary::-webkit-details-marker { display:none; }
+  .more > summary::after { content:""; width:6px; height:6px; margin-left:2px; border-right:1.6px solid currentColor; border-bottom:1.6px solid currentColor; transform:rotate(45deg) translateY(-2px); }
+  .more[open] > summary::after { transform:rotate(-135deg) translateY(-1px); }
+  .more > summary em { font-style:normal; min-width:20px; padding:0 6px; border-radius:999px; background:var(--confirm); color:#fff; font-size:12px; line-height:18px; text-align:center; }
+  .more .grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(230px, 1fr)); gap:12px 16px; padding:12px 0 4px; }
+  .fld { display:flex; flex-direction:column; gap:4px; min-width:0; }
+  .fld label, .flab { margin:0; font-size:13px; font-weight:600; color:var(--fg); }
+  .fld input { min-height:32px; }
+  .fld .range { display:flex; align-items:center; gap:6px; }
+  .fld .range span { color:var(--muted); font-size:13px; }
+  .fld .range input { min-width:0; flex:1; padding:0 6px; }
+  .dd { position:relative; }
+  .dd > summary { display:flex; align-items:center; justify-content:space-between; min-height:32px; padding:0 10px; border:1px solid var(--input); border-radius:4px;
+                  background:var(--panel); color:var(--text); font-size:14px; cursor:pointer; list-style:none; }
+  .dd > summary::-webkit-details-marker { display:none; }
+  .dd > summary::after { content:""; width:6px; height:6px; border-right:1.6px solid var(--muted); border-bottom:1.6px solid var(--muted); transform:rotate(45deg) translateY(-2px); }
+  .dd > summary:focus-visible, .more > summary:focus-visible, .qf:focus-visible, .chip:focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
+  .ddp { position:absolute; z-index:5; top:calc(100% + 4px); left:0; right:0; min-width:240px; padding:6px; background:var(--panel); border:1px solid var(--line-strong);
+         border-radius:6px; box-shadow:0 8px 24px rgba(0,0,0,.16); }
+  .ddq { margin-bottom:6px; min-height:30px !important; }
+  .ddl { max-height:260px; overflow:auto; display:flex; flex-direction:column; }
+  .ddl .lbl { display:flex; align-items:center; gap:8px; min-height:32px; padding:0 6px; margin:0; border-radius:4px; font-weight:400; cursor:pointer; }
+  .ddl .lbl:hover { background:var(--hover); }
+  .ddl .lbl input { width:16px; height:16px; min-height:0; margin:0; flex:none; accent-color:var(--confirm); }
+  .ddl .lbl i { color:var(--muted); }
+  .ddl .none { margin:6px; font-size:13px; }
+  .mrf .acts { display:flex; align-items:center; gap:12px; padding-top:8px; }
+  .mrf .acts .btn { margin-top:0; min-height:32px; }
+  .btn2 { display:inline-flex; align-items:center; min-height:32px; padding:0 12px; border:1px solid var(--line-strong); border-radius:4px; color:var(--text); font-weight:500; }
+  .btn2:hover { background:var(--hover); text-decoration:none; }
+  .chips { display:flex; flex-wrap:wrap; align-items:center; gap:6px 8px; padding-top:10px; border-top:1px solid var(--line); }
+  .chip { display:inline-flex; align-items:center; gap:6px; min-height:28px; padding:0 8px 0 10px; border:1px solid var(--line-strong); border-radius:4px;
+          background:var(--panel); color:var(--text); font-size:13px; }
+  .chip:hover { border-color:var(--err); text-decoration:none; }
+  .chip:hover svg { color:var(--err); }
+  .chip svg { color:var(--muted); }
+  .chip .gl-label { vertical-align:0; }
+  .chips .clear { font-size:13px; margin-left:4px; }
   .tabs { display:flex; }
   .sort { display:flex; align-items:center; gap:8px; margin:0; font-size:14px; color:var(--muted); }
   .sort label { margin:0; font-size:14px; font-weight:400; color:var(--muted); }
@@ -316,11 +368,18 @@ const LIST_WIDTH = 1200;
 export const FOLDER_PAGE_SIZE = 50;
 
 const PROJECT_ORDERS: [ProjectOrder, string][] = [["name", "Name"], ["activity", "Last activity"]];
-const MR_ORDERS: [MergeRequestOrder, string][] = [["updated", "Last updated"], ["created", "Newest"], ["title", "Title"]];
+const MR_ORDERS: [MergeRequestOrder, string][] = [
+  ["updated", "Last updated"],
+  ["updated_asc", "Least recently updated"],
+  ["created", "Newest"],
+  ["created_asc", "Oldest"],
+  ["title", "Title, A to Z"],
+  ["title_desc", "Title, Z to A"],
+];
 
 /** A "Sort by" menu that reloads the page in the order picked (and a button without scripts). */
-function sortMenu<T extends string>(id: string, options: [T, string][], current: T, keep: Record<string, string>): string {
-  const hidden = Object.entries(keep)
+function sortMenu<T extends string>(id: string, options: [T, string][], current: T, keep: Record<string, string> | [string, string][]): string {
+  const hidden = (Array.isArray(keep) ? keep : Object.entries(keep))
     .filter(([, v]) => v)
     .map(([k, v]) => `<input type="hidden" name="${esc(k)}" value="${esc(v)}">`)
     .join("");
@@ -455,6 +514,13 @@ export interface MergeRequestsView {
   mergeRequests: Page<MergeRequestSummary>;
   maxRepoBytes: number | null;
   admin?: boolean;
+  /** The filters the list is narrowed by ("me" kept as "me"). */
+  filters?: MergeRequestFilters;
+  perPage?: number;
+  /** What the filters offer to pick from. */
+  choices?: { labels: Label[]; milestones: Milestone[]; members: UserRef[] };
+  /** GitLab refused the filters (an older GitLab may not know one). */
+  refused?: boolean;
 }
 
 const STATES: [MergeRequestState, string][] = [["opened", "Open"], ["merged", "Merged"], ["closed", "Closed"], ["all", "All"]];
@@ -473,6 +539,179 @@ function people(m: MergeRequestSummary): string {
   const a = stack("Assignees", m.assignees);
   const r = stack("Reviewers", m.reviewers);
   return a || r ? `<span class="people">${a}${a && r ? `<span class="sep" aria-hidden="true">·</span>` : ""}${r}</span>` : "";
+}
+
+const FILTER_ICON = `<svg aria-hidden="true" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3.5h12M4.5 8h7M7 12.5h2"></path></svg>`;
+const X_ICON = `<svg aria-hidden="true" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"></path></svg>`;
+
+/** Reactions offered in the "My reaction" filter (GitLab's names). */
+const REACTIONS: [string, string][] = [["thumbsup", "👍 Thumbs up"], ["thumbsdown", "👎 Thumbs down"], ["tada", "🎉 Tada"], ["eyes", "👀 Eyes"], ["rocket", "🚀 Rocket"], ["heart", "❤️ Heart"]];
+
+/**
+ * The filters of a project's list of merge requests: a search box, quick filters
+ * for "mine", every filter GitLab's list has under "More filters", and the
+ * filters in use as chips that each take one away. One GET form, so it works
+ * without scripts; a little script leaves empty fields out of the address.
+ */
+function mrFilters(
+  v: MergeRequestsView,
+  f: MergeRequestFilters,
+  perPage: number,
+  params: [string, string][],
+  href: (o: { params?: [string, string][]; perPage?: number }) => string,
+): string {
+  const { host } = v;
+  const me = v.user.username;
+  const choices = v.choices ?? { labels: [], milestones: [], members: [] };
+
+  // People to suggest: the project's members, and everyone on this page of the list.
+  const people = new Map<string, string>();
+  const addPerson = (u: { username: string; name: string }) => {
+    if (!people.has(u.username)) people.set(u.username, u.name);
+  };
+  choices.members.forEach(addPerson);
+  for (const m of v.mergeRequests.items) [m.author, ...(m.assignees ?? []), ...(m.reviewers ?? [])].forEach(addPerson);
+  const personName = (u: string) => (u === "me" ? `you (${me})` : u === "none" ? "nobody" : u === "any" ? "anybody" : people.has(u) ? `${people.get(u)} (${u})` : u);
+  const peopleOpts = [...people].sort((a, b) => a[1].localeCompare(b[1])).map(([u, n]) => `<option value="${esc(u)}">${esc(n)}</option>`).join("");
+  const branches = [...new Set(v.mergeRequests.items.flatMap((m) => [m.sourceBranch, m.targetBranch]))].sort();
+  const labelByName = new Map(choices.labels.map((l) => [l.name, l]));
+  const labelHtml = (name: string) =>
+    labelPill(labelByName.get(name) ?? { name, color: "#737278", textColor: "#FFFFFF", description: "" });
+  const milestoneName = (m: string) => (m === "none" ? "no milestone" : m === "any" ? "any milestone" : m);
+  const reactionName = (r: string) => (r === "none" ? "no reaction" : r === "any" ? "any reaction" : REACTIONS.find(([k]) => k === r)?.[1] ?? `:${r}:`);
+
+  // ── the filters in use, as chips ──
+  const without = (name: string, value: string) => params.filter(([k, x]) => !(k === name && x === value) && !(name === "q" && k === "in"));
+  const chipText = (k: string, x: string): string => {
+    switch (k) {
+      case "q": return `Search: “${esc(x)}”${f.searchIn ? ` in ${f.searchIn}` : ""}`;
+      case "author": return `Author: ${esc(personName(x))}`;
+      case "not_author": return `Not by: ${esc(personName(x))}`;
+      case "assignee": return `Assignee: ${esc(personName(x))}`;
+      case "reviewer": return `Reviewer: ${esc(personName(x))}`;
+      case "label": return x === "none" ? "No label" : x === "any" ? "Any label" : `Label: ${labelHtml(x)}`;
+      case "not_label": return `Without: ${labelHtml(x)}`;
+      case "milestone": return `Milestone: ${esc(milestoneName(x))}`;
+      case "draft": return x === "yes" ? "Drafts only" : "No drafts";
+      case "source": return `From: <span class="mono">${esc(x)}</span>`;
+      case "target": return `Into: <span class="mono">${esc(x)}</span>`;
+      case "reaction": return `My reaction: ${esc(reactionName(x))}`;
+      case "created_from": return `Created from ${esc(x)}`;
+      case "created_to": return `Created until ${esc(x)}`;
+      case "updated_from": return `Updated from ${esc(x)}`;
+      case "updated_to": return `Updated until ${esc(x)}`;
+      default: return "";
+    }
+  };
+  const chips = params
+    .filter(([k]) => k !== "in")
+    .map(([k, x]) => `<a class="chip" href="${esc(href({ params: without(k, x) }))}" title="Remove this filter"><span>${chipText(k, x)}</span>${X_ICON}<span class="sr">Remove</span></a>`)
+    .join("");
+
+  // ── quick filters: each one a link that turns it on, or off when it is on ──
+  const quick = ([
+    ["assignee", "me", "Assigned to me"],
+    ["reviewer", "me", "Review requests for me"],
+    ["author", "me", "Created by me"],
+    ["draft", "no", "Hide drafts"],
+  ] as const)
+    .map(([k, x, text]) => {
+      const on = params.some(([pk, px]) => pk === k && px === x);
+      const next = on ? without(k, x) : [...params.filter(([pk]) => pk !== k), [k, x] as [string, string]];
+      return `<a class="qf${on ? " on" : ""}" href="${esc(href({ params: next }))}" aria-pressed="${on}">${on ? "✓ " : ""}${text}</a>`;
+    })
+    .join("");
+
+  // ── More filters ──
+  const opt = (value: string, text: string, current: string | undefined) =>
+    `<option value="${esc(value)}"${value === (current ?? "") ? " selected" : ""}>${esc(text)}</option>`;
+  const text = (name: string, label: string, value: string | undefined, extra = "") =>
+    `<div class="fld"><label for="f-${name}">${label}</label><input id="f-${name}" name="${name}" value="${esc(value ?? "")}" autocomplete="off" spellcheck="false"${extra}></div>`;
+  const select = (name: string, label: string, options: string) =>
+    `<div class="fld"><label for="f-${name}">${label}</label><select id="f-${name}" name="${name}">${options}</select></div>`;
+  const labelBox = (name: string, title: string, picked: string[], special: boolean) => {
+    const names = [...new Set([...picked.filter((l) => l !== "none" && l !== "any"), ...choices.labels.map((l) => l.name)])];
+    const box = (value: string, inner: string) =>
+      `<label class="lbl"><input type="checkbox" name="${name}" value="${esc(value)}"${picked.includes(value) ? " checked" : ""}>${inner}</label>`;
+    const rows = [
+      ...(special ? [box("none", "<i>No label</i>"), box("any", "<i>Any label</i>")] : []),
+      ...names.map((n) => box(n, labelHtml(n))),
+    ].join("");
+    const summary = picked.length ? `${picked.length} picked` : "Any";
+    return `<div class="fld"><span class="flab">${title}</span><details class="dd"><summary>${summary}</summary><div class="ddp">${
+      names.length > 8 ? `<input class="ddq" type="search" placeholder="Find a label" aria-label="Find a label">` : ""
+    }<div class="ddl">${rows || `<p class="none">This project has no labels.</p>`}</div></div></details></div>`;
+  };
+  const milestones = [...new Set([...(f.milestone && f.milestone !== "none" && f.milestone !== "any" ? [f.milestone] : []), ...choices.milestones.map((m) => m.title)])];
+  const reactions = [...REACTIONS, ...(f.myReaction && !REACTIONS.some(([k]) => k === f.myReaction) && f.myReaction !== "none" && f.myReaction !== "any" ? [[f.myReaction, `:${f.myReaction}:`] as [string, string]] : [])];
+  const more = params.filter(([k]) => k !== "q" && k !== "in").length + (perPage !== PER_PAGE[0] ? 1 : 0);
+  const panel = `<details class="more"${more ? " open" : ""}><summary>${FILTER_ICON}More filters${more ? ` <em>${more}</em>` : ""}</summary>
+<div class="grid">
+  ${text("author", "Author", f.author, ` list="dl-people" placeholder="Username, or me"`)}
+  ${text("not_author", "Not by", f.notAuthor, ` list="dl-people" placeholder="Username, or me"`)}
+  ${text("assignee", "Assignee", f.assignee, ` list="dl-people2" placeholder="Username, me, none or any"`)}
+  ${text("reviewer", "Reviewer", f.reviewer, ` list="dl-people2" placeholder="Username, me, none or any"`)}
+  ${labelBox("label", "Labels (all of them)", f.labels ?? [], true)}
+  ${labelBox("not_label", "Without labels", f.notLabels ?? [], false)}
+  ${select("milestone", "Milestone", opt("", "Any or none", f.milestone) + opt("none", "No milestone", f.milestone) + opt("any", "Has a milestone", f.milestone) + milestones.map((m) => opt(m, m, f.milestone)).join(""))}
+  ${select("draft", "Drafts", opt("", "Show drafts", f.draft) + opt("no", "Hide drafts", f.draft) + opt("yes", "Only drafts", f.draft))}
+  ${text("source", "Source branch", f.sourceBranch, ` list="dl-branches" placeholder="feature/…"`)}
+  ${text("target", "Target branch", f.targetBranch, ` list="dl-branches" placeholder="main"`)}
+  ${select("reaction", "My reaction", opt("", "Any or none", f.myReaction) + opt("any", "I reacted", f.myReaction) + opt("none", "I didn't react", f.myReaction) + reactions.map(([k, t]) => opt(k, t, f.myReaction)).join(""))}
+  ${select("per_page", "Per page", PER_PAGE.map((n) => opt(String(n), String(n), String(perPage))).join(""))}
+  <div class="fld"><span class="flab">Created</span><div class="range"><input type="date" name="created_from" value="${esc(f.createdAfter ?? "")}" aria-label="Created on or after"><span>to</span><input type="date" name="created_to" value="${esc(f.createdBefore ?? "")}" aria-label="Created on or before"></div></div>
+  <div class="fld"><span class="flab">Updated</span><div class="range"><input type="date" name="updated_from" value="${esc(f.updatedAfter ?? "")}" aria-label="Updated on or after"><span>to</span><input type="date" name="updated_to" value="${esc(f.updatedBefore ?? "")}" aria-label="Updated on or before"></div></div>
+</div>
+<div class="acts"><button class="btn" type="submit">Apply filters</button>${params.length || perPage !== PER_PAGE[0] ? `<a class="btn2" href="${esc(href({ params: [], perPage: PER_PAGE[0] }))}">Clear all</a>` : ""}</div>
+</details>`;
+
+  const keep = [
+    ...(v.state === "opened" ? [] : [["state", v.state]]),
+    ["sort", v.order],
+  ].map(([k, x]) => `<input type="hidden" name="${k}" value="${esc(x)}">`).join("");
+  return `<form method="get" class="filters mrf" id="mrf" role="search" aria-label="Filter ${host.reviewName}s">${keep}
+<div class="search"><label for="f-q" class="sr">Search ${host.reviewName}s</label><input id="f-q" name="q" type="search" value="${esc(f.search ?? "")}" placeholder="Search titles and descriptions" autocomplete="off" spellcheck="false"><select name="in" aria-label="Search in">${opt("", "Title and description", f.searchIn)}${opt("title", "Title only", f.searchIn)}${opt("description", "Description only", f.searchIn)}</select><button class="btn" type="submit">Search</button></div>
+<div class="quick" aria-label="Quick filters">${quick}</div>
+${panel}
+${chips ? `<div class="chips" aria-label="Filters in use">${chips}<a class="clear" href="${esc(href({ params: [] }))}">Clear all</a></div>` : ""}
+<datalist id="dl-people"><option value="me">You (${esc(me)})</option>${peopleOpts}</datalist>
+<datalist id="dl-people2"><option value="me">You (${esc(me)})</option><option value="none">Nobody</option><option value="any">Anybody</option>${peopleOpts}</datalist>
+<datalist id="dl-branches">${branches.map((b) => `<option value="${esc(b)}"></option>`).join("")}</datalist>
+</form>
+<script>
+(function () {
+  var form = document.getElementById('mrf');
+  // Leave empty fields out of the address.
+  form.addEventListener('submit', function () {
+    [].forEach.call(form.elements, function (e) { if (e.name && !e.value && e.type !== 'checkbox') e.disabled = true; });
+    if (form.elements.per_page && form.elements.per_page.value === '${PER_PAGE[0]}') form.elements.per_page.disabled = true;
+  });
+  // Find a label in a long list.
+  [].forEach.call(form.querySelectorAll('.ddq'), function (q) {
+    q.addEventListener('input', function () {
+      var t = q.value.trim().toLowerCase();
+      [].forEach.call(q.parentNode.querySelectorAll('.lbl'), function (l) { l.hidden = t !== '' && l.textContent.toLowerCase().indexOf(t) < 0; });
+    });
+    q.addEventListener('keydown', function (e) { if (e.key === 'Enter') e.preventDefault(); });
+  });
+  // A label list says how many are picked; one dropdown open at a time, closed on Escape or a click outside.
+  [].forEach.call(form.querySelectorAll('.dd'), function (d) {
+    d.addEventListener('change', function () {
+      var n = d.querySelectorAll('input[type=checkbox]:checked').length;
+      d.querySelector('summary').textContent = n ? n + ' picked' : 'Any';
+    });
+    d.addEventListener('toggle', function () {
+      if (d.open) [].forEach.call(form.querySelectorAll('.dd[open]'), function (o) { if (o !== d) o.open = false; });
+    });
+  });
+  document.addEventListener('click', function (e) {
+    [].forEach.call(form.querySelectorAll('.dd[open]'), function (d) { if (!d.contains(e.target)) d.open = false; });
+  });
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Escape') [].forEach.call(form.querySelectorAll('.dd[open]'), function (d) { d.open = false; d.querySelector('summary').focus(); });
+  });
+})();
+</script>`;
 }
 
 /** A project's merge requests, each opening as a map, with labels, approvals and pipeline like GitLab's list. */
@@ -542,17 +781,36 @@ export function mergeRequestsPage(v: MergeRequestsView): string {
     );
   }
   const label = STATES.find(([s]) => s === v.state)?.[1].toLowerCase() ?? "";
-  const list = v.mergeRequests.items.length
-    ? `<ul class="list mrs">${items.join("")}</ul>`
-    : `<p class="empty">No ${v.state === "all" ? "" : `${label} `}${host.reviewName}s.</p>`;
-  const query = (extra: Record<string, string>) => {
-    const q = new URLSearchParams({ ...(v.state !== "opened" ? { state: v.state } : {}), sort: v.order, ...extra }).toString();
+  const filters = v.filters ?? {};
+  const perPage = v.perPage ?? PER_PAGE[0];
+  const fparams = filterParams(filters);
+  const filtered = fparams.length > 0;
+  /** The address of this list with other state, order, filters or page. */
+  const href = (o: { state?: MergeRequestState; order?: MergeRequestOrder; params?: [string, string][]; page?: number; perPage?: number } = {}) => {
+    const state = o.state ?? v.state;
+    const pp = o.perPage ?? perPage;
+    const q = new URLSearchParams([
+      ...(state !== "opened" ? [["state", state]] : []),
+      ["sort", o.order ?? v.order],
+      ...(o.params ?? fparams),
+      ...(pp !== PER_PAGE[0] ? [["per_page", String(pp)]] : []),
+      ...(o.page && o.page > 1 ? [["page", String(o.page)]] : []),
+    ]).toString();
     return q ? `${base}?${q}` : base;
   };
+  const clearAll = href({ params: [] });
+  const list = v.mergeRequests.items.length
+    ? `<ul class="list mrs">${items.join("")}</ul>`
+    : v.refused
+      ? `<p class="empty">${host.name} refused these filters; an older ${host.name} may not know one of them. <a href="${esc(clearAll)}">Clear the filters</a></p>`
+      : filtered
+        ? `<p class="empty">No ${v.state === "all" ? "" : `${label} `}${host.reviewName}s match these filters. <a href="${esc(clearAll)}">Clear the filters</a></p>`
+        : `<p class="empty">No ${v.state === "all" ? "" : `${label} `}${host.reviewName}s.</p>`;
+  const query = (extra: Record<string, string>) => href({ page: Number(extra.page) });
   const tabs = STATES.map(
-    ([s, name]) =>
-      `<a href="${esc(`${base}?${new URLSearchParams({ ...(s !== "opened" ? { state: s } : {}), sort: v.order })}`)}"${s === v.state ? ` aria-current="page"` : ""}>${name}</a>`,
+    ([s, name]) => `<a href="${esc(href({ state: s }))}"${s === v.state ? ` aria-current="page"` : ""}>${name}</a>`,
   ).join("");
+  const filterBox = mrFilters(v, filters, perPage, fparams, href);
   return shell(
     `${project.name} · diffmap`,
     `${crumbs(host, projectParents(project), project.name.split(" / ").pop()!)}
@@ -562,7 +820,12 @@ ${
     ? `<p class="notice">This project's code is ${formatBytes(project.repositoryBytes!)}, and diffmap opens projects up to ${formatBytes(v.maxRepoBytes!)}, so its ${host.reviewName}s can't be shown as a map. They open in ${host.name}.</p>`
     : ""
 }
-<div class="tabbar"><nav class="tabs" aria-label="${host.reviewName}s by state">${tabs}</nav>${sortMenu("sort", MR_ORDERS, v.order, { state: v.state === "opened" ? "" : v.state })}</div>
+${filterBox}
+<div class="tabbar"><nav class="tabs" aria-label="${host.reviewName}s by state">${tabs}</nav>${sortMenu("sort", MR_ORDERS, v.order, [
+    ...(v.state === "opened" ? [] : [["state", v.state] as [string, string]]),
+    ...fparams,
+    ...(perPage !== PER_PAGE[0] ? [["per_page", String(perPage)] as [string, string]] : []),
+  ])}</div>
 ${list}
 ${pager(v.mergeRequests, (page) => query({ page: String(page) }))}
 <script>${BADGE_SCRIPT}</script>

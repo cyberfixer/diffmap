@@ -10,18 +10,21 @@ import {
   type MergeRequestEdit,
   type MergeRequestOrder,
   type MergeRequestState,
+  type Milestone,
   type Pipeline,
   type ProjectOrder,
   type ProjectSummary,
   type MergeRequestHostPort,
   type ReviewProgressPort,
+  type UserRef,
 } from "../../application/ports/merge-request.port.js";
 import type { ReviewMergeRequestUseCase } from "../../application/use-cases/review-merge-request.js";
 import { folderView } from "../../application/project-tree.js";
 import { mapLimit } from "../../application/map-limit.js";
 import type { SyntaxHighlighterPort } from "../../application/ports/syntax-highlighter.port.js";
 import { pkcePair, type OAuthTokens } from "../../infrastructure/gitlab/gitlab-oauth.js";
-import { renderHtml } from "../html/render-html.js";
+import { changesSinceHtml, renderHtml } from "../html/render-html.js";
+import { PER_PAGE, hasFilters, readFilters, readPerPage, withMe } from "./mr-filters.js";
 import type { ServerConfig } from "./config.js";
 import { errorPage, loadingPage, mergeRequestsPage, projectsPage, signInPage } from "./pages.js";
 import { dashboardPage, type DashboardData } from "./dashboard-page.js";
@@ -63,7 +66,7 @@ export interface AppDeps {
 }
 
 const COOKIE = "diffmap_session";
-const MR_API = /^\/api\/(.+?)\/-\/merge_requests\/(\d+)\/(discussions|approve|unapprove|viewed|status|labels|members|milestones|details|discussions\/([^/]+)\/notes)$/;
+const MR_API = /^\/api\/(.+?)\/-\/merge_requests\/(\d+)\/(discussions|approve|unapprove|viewed|since|status|labels|members|milestones|details|discussions\/([^/]+)\/notes)$/;
 /** Merging, requesting changes, and what the Overview shows about them (the stack, reviewers, conflicts). */
 const REVIEW_API = /^\/api\/(.+?)\/-\/merge_requests\/(\d+)\/(merge|request_changes|state|conflicts|subscribe|rereview)$/;
 /** One comment (PUT: edit, DELETE: delete, POST …/award: react), or one thread (POST …/resolve). */
@@ -125,6 +128,9 @@ const pageOf = (v: string | null): number => {
   return Number.isInteger(n) && n >= 1 && n <= 10_000 ? n : 1;
 };
 
+/** A full commit id. */
+const SHA = /^[0-9a-f]{40,64}$/;
+
 const STATES: MergeRequestState[] = ["opened", "merged", "closed", "all"];
 
 /** The folder pages are built from all of a person's projects, read 100 at a time up to this many pages. */
@@ -166,7 +172,7 @@ export function avatarFetchUrl(src: string, gitlabUrl: string): string | null {
 }
 
 const PROJECT_ORDERS: ProjectOrder[] = ["name", "activity"];
-const MR_ORDERS: MergeRequestOrder[] = ["updated", "created", "title"];
+const MR_ORDERS: MergeRequestOrder[] = ["updated", "updated_asc", "created", "created_asc", "title", "title_desc"];
 const SORT_COOKIES = { projects: "diffmap_sort_projects", mrs: "diffmap_sort_mrs" } as const;
 
 /** A list of ids from a JSON body, or undefined when the field is left out. */
@@ -679,6 +685,24 @@ export function createApp(deps: AppDeps): Server {
       const q = (url.searchParams.get("q") ?? "").trim().slice(0, 100);
       return json(res, 200, { users: await client.searchMembers(projectPath, q) });
     }
+    if (api && method === "GET" && api[3] === "since") {
+      if (!session) return json(res, 401, { error: "Not signed in." });
+      const file = url.searchParams.get("path") ?? "";
+      const head = url.searchParams.get("head") ?? "";
+      const base = url.searchParams.get("base") ?? "";
+      if (!file || file.length > 4096 || !SHA.test(head) || (base && !SHA.test(base))) throw new HttpError(400, "Expected path, head and maybe base.");
+      const token = tokenFor(session);
+      const since = await deps.review.changesSince(deps.hostFor(token), await token(), decodePath(api[1]), Number(api[2]), { head, ...(base ? { base } : {}) }, file);
+      if (!since) return json(res, 200, { unavailable: true });
+      const lines = since.view?.lines ?? [];
+      return json(res, 200, {
+        html: since.view ? changesSinceHtml(since.view, deps.highlighters ?? []) : "",
+        add: lines.filter((l) => l.type === "add").length,
+        del: lines.filter((l) => l.type === "del").length,
+        ...(since.binary ? { binary: true } : {}),
+        ...(since.rebased !== undefined ? { rebased: since.rebased } : {}),
+      });
+    }
     if (api && method === "GET" && api[3] === "status") {
       if (!session) return json(res, 401, { error: "Not signed in." });
       const token = tokenFor(session);
@@ -691,13 +715,15 @@ export function createApp(deps: AppDeps): Server {
       const host = deps.hostFor(tokenFor(session));
       const body = await readJson(req);
       if (api[3] === "viewed") {
-        const { id, rev, viewed: on } = body;
+        const { id, rev, viewed: on, head, base } = body;
         // A mark needs the version of the change that was viewed; removing one does not.
-        if (typeof id !== "string" || !id || typeof on !== "boolean" || (on && (typeof rev !== "string" || !rev))) {
+        if (typeof id !== "string" || !id || typeof on !== "boolean" || (on && (typeof rev !== "string" || !rev || rev.includes("@")))) {
           throw new HttpError(400, "Expected { id, rev, viewed }.");
         }
+        // The commits the page showed, so it can later show what changed since.
+        const at = typeof head === "string" && SHA.test(head) ? `@${head}${typeof base === "string" && SHA.test(base) ? `@${base}` : ""}` : "";
         const mr = await host.getMergeRequest(projectPath, iid); // checks access, gives the canonical path
-        const viewed = await deps.viewed.setViewed(session.user.username, mr.projectPath, iid, id, on ? (rev as string) : null);
+        const viewed = await deps.viewed.setViewed(session.user.username, mr.projectPath, iid, id, on ? `${rev}${at}` : null);
         return json(res, 200, { viewed });
       }
       if (viewOnly) throw new HttpError(403, "View-only mode: comments and approvals are turned off.");
@@ -873,16 +899,37 @@ export function createApp(deps: AppDeps): Server {
       const state = STATES.find((s) => s === url.searchParams.get("state")) ?? "opened";
       const { order, cookie: sortCookie } = sortOf(req, url, "mrs", MR_ORDERS);
       const client = deps.hostFor(tokenFor(session));
-      const [project, mergeRequests] = await Promise.all([
+      const filters = readFilters(url.searchParams);
+      const perPage = readPerPage(url.searchParams);
+      const ask = {
+        state,
+        order,
+        page: pageOf(url.searchParams.get("page")),
+        ...(perPage !== PER_PAGE[0] ? { perPage } : {}),
+        ...(hasFilters(filters) ? { filters: withMe(filters, session.user.username) } : {}),
+      };
+      // What the filters offer to pick from; a list that fails just offers less.
+      const [project, mergeRequests, labels, milestones, members] = await Promise.all([
         client.getProject(listOf),
-        client.listMergeRequests(listOf, { state, order, page: pageOf(url.searchParams.get("page")) }),
+        client.listMergeRequests(listOf, ask).catch((err: unknown) => {
+          // A filter GitLab refuses (an old GitLab, say) shouldn't lose the page.
+          if (hasFilters(filters) && err instanceof HostError && err.status === 400) return { items: [], page: 1, hasMore: false, refused: true };
+          throw err;
+        }),
+        projectLabels(session, listOf),
+        client.listMilestones ? client.listMilestones(listOf).catch((): Milestone[] => []) : [],
+        client.searchMembers ? client.searchMembers(listOf, "").catch((): UserRef[] => []) : [],
       ]);
       // GitLab also finds a project by an old path or other letter case; show the real one.
       if (project.path !== listOf) return redirect(res, host.projectPathFor(project.path) + url.search);
       return send(
         res,
         200,
-        mergeRequestsPage({ user: session.user, host, project, state, order, mergeRequests, maxRepoBytes: deps.review.sizeLimit, admin: isAdmin(session) }),
+        mergeRequestsPage({
+          user: session.user, host, project, state, order, mergeRequests, maxRepoBytes: deps.review.sizeLimit, admin: isAdmin(session),
+          filters, perPage, choices: { labels, milestones, members },
+          ...("refused" in mergeRequests ? { refused: true } : {}),
+        }),
         undefined,
         sortCookie ? { "Set-Cookie": sortCookie } : {},
       );

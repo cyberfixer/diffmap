@@ -309,6 +309,20 @@ export const STYLE = `
   .fsec.stale .vf { border-color:var(--mod-fg); }
   .fsec.stale .vf::before { content:"Changed since you viewed it"; color:var(--mod-fg); margin-right:4px; }
   .sf-file.stale .vw { color:var(--mod-fg); }
+  /* A file that changed after it was viewed: only what changed since, under a yellow bar. */
+  .since-bar { display:flex; align-items:center; flex-wrap:wrap; gap:6px 10px; padding:6px 12px; font-size:13px; line-height:20px;
+               color:var(--fg); background:color-mix(in srgb, var(--mod-fg) 14%, var(--panel)); border-bottom:1px solid color-mix(in srgb, var(--mod-fg) 45%, var(--panel)); }
+  .since-bar svg { flex:none; width:16px; height:16px; fill:none; stroke:var(--mod-fg); stroke-width:1.6; stroke-linecap:round; }
+  .since-bar .st { flex:1; min-width:0; }
+  .since-bar code { font:12px var(--mono); }
+  .since-bar .add { color:var(--add-fg); } .since-bar .del { color:var(--del-fg); }
+  .since-bar .since-toggle { flex:none; }
+  .since { padding:4px 0 8px; }
+  .fsec.since-on > .code, .fsec.since-on > .bigbar, .fsec.since-on .expand { display:none; }
+  .fsec:not(.since-on) > .since { display:none; }
+  .fsec.shut .since-bar, .fsec.shut .since { display:none; }
+  .since .dl:not(.del) .ln { cursor:pointer; }
+  .sgap { display:flex; align-items:center; min-height:28px; padding:0 12px 0 108px; background:var(--gap-bg); color:var(--faint); font:13px/20px var(--mono); }
   .fsec.shut .code, .fsec.shut .bigbar, .fsec.shut .expand { display:none; }
   .fsec.big .code, .fsec.big .expand { display:none; }
   .fsec:not(.big) .bigbar { display:none; }

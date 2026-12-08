@@ -720,6 +720,35 @@ describe("diffmap service", () => {
     expect((await get("/team/nope/-/merge_requests", cookie)).status).toBe(404);
   });
 
+  it("filters a project's merge requests by everything GitLab's list can", async () => {
+    const cookie = await signIn();
+    const q = "state=all&sort=created_asc&q=login&in=title&author=me&reviewer=none&label=priority::high&label=bad,name&not_label=wip&milestone=v2.0&draft=no" +
+      "&source=feature/a&target=main&created_from=2026-11-01&created_to=nope&reaction=thumbsup&per_page=50&page=2";
+    const r = await get(`/team/api/-/merge_requests?${q}`, cookie);
+    const html = await r.text();
+    expect(r.status).toBe(200);
+    // "me" is the signed-in person; anything malformed is left out.
+    expect(asked.mergeRequests.at(-1)).toEqual({
+      state: "all", order: "created_asc", page: 2, perPage: 50,
+      filters: {
+        search: "login", searchIn: "title", author: "ali", reviewer: "none", labels: ["priority::high"], notLabels: ["wip"], milestone: "v2.0",
+        draft: "no", sourceBranch: "feature/a", targetBranch: "main", createdAfter: "2026-11-01", myReaction: "thumbsup",
+      },
+    });
+    // Each filter in use is a chip that takes it away, and the rest stay.
+    expect(html).toContain('<a class="chip" href="/team/api/-/merge_requests?state=all&amp;sort=created_asc&amp;q=login&amp;in=title&amp;reviewer=none&amp;milestone=v2.0');
+    expect(html).toContain("Author: you (ali)");
+    expect(html).toContain('<option value="created_asc" selected>Oldest</option>');
+    // Tabs and pages keep the filters.
+    expect(html).toContain('href="/team/api/-/merge_requests?sort=created_asc&amp;q=login&amp;in=title&amp;author=me');
+    expect(html).toMatch(/href="[^"]*author=me[^"]*per_page=50" aria-current="page">All</);
+    expect(html).toContain('aria-pressed="true">✓ Created by me</a>');
+    // The quick filters turn one on, or off again.
+    // (Review requests for me replaces reviewer=none.)
+    expect(html).toContain('&amp;in=title&amp;author=me&amp;milestone=v2.0&amp;');
+    expect(html).toContain('created_from=2026-11-01&amp;reviewer=me&amp;per_page=50" aria-pressed="false">Review requests for me</a>');
+  });
+
   it("refuses projects bigger than 10 GB", async () => {
     const cookie = await signIn();
     // Their list says so, and sends the merge requests to GitLab instead.
@@ -751,6 +780,24 @@ describe("diffmap service", () => {
     expect((await postJson(api, cookie, { id: "file:src/auth.ts", viewed: true })).status).toBe(400);
     const off = await postJson(api, cookie, { id: "file:src/auth.ts", viewed: false });
     expect(await off.json()).toEqual({ viewed: {} });
+  });
+
+  it("keeps the commits a file was viewed at, to show what changed since", async () => {
+    const cookie = await signIn();
+    const api = "/api/team/api/-/merge_requests/42/viewed";
+    const head = "a".repeat(40), base = "b".repeat(40);
+    const r = await postJson(api, cookie, { id: "file:src/auth.ts", rev: "abc", head, base, viewed: true });
+    expect(await r.json()).toEqual({ viewed: { "file:src/auth.ts": `abc@${head}@${base}` } });
+    // Anything that isn't a commit id is left out.
+    const odd = await postJson(api, cookie, { id: "file:src/auth.ts", rev: "abc", head: "../x", viewed: true });
+    expect(await odd.json()).toEqual({ viewed: { "file:src/auth.ts": "abc" } });
+    expect((await postJson(api, cookie, { id: "file:src/auth.ts", rev: "a@b", viewed: true })).status).toBe(400);
+
+    const since = "/api/team/api/-/merge_requests/42/since";
+    expect((await get(`${since}?path=src/auth.ts&head=nope`, cookie)).status).toBe(400);
+    // This code cache can't tell, so the page shows the whole change.
+    expect(await (await get(`${since}?path=src/auth.ts&head=${head}&base=${base}`, cookie)).json()).toEqual({ unavailable: true });
+    expect((await get(`${since}?path=src/auth.ts&head=${head}`)).status).toBe(401);
   });
 
   it("signs out", async () => {

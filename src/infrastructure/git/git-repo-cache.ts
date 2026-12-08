@@ -2,7 +2,16 @@ import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { lstat, readdir, rm, stat } from "node:fs/promises";
 import { join } from "node:path";
-import { RepoTooBigError, type MergeRequestInfo, type Progress, type RepoCachePort } from "../../application/ports/merge-request.port.js";
+import {
+  RepoTooBigError,
+  type ChangesSince,
+  type MergeRequestInfo,
+  type Progress,
+  type RepoCachePort,
+  type ViewedAt,
+} from "../../application/ports/merge-request.port.js";
+import { buildFileView } from "../../application/file-view.js";
+import { parseDiffText } from "../parsers/diff/parse-diff.adapter.js";
 
 export interface RepoCacheLimits {
   /** Total size of all project copies; above it the least recently used projects are removed. */
@@ -86,6 +95,55 @@ export class GitRepoCache implements RepoCachePort {
       maxBuffer: 16 * 1024 * 1024,
     });
     return parseMergeTree(r.status, r.stdout ?? "");
+  }
+
+  /**
+   * One file's changes from the head a reviewer viewed (`since.head`) to the head now.
+   * After a rebase, the old head is first replayed onto the new base in memory
+   * (`git merge-tree --merge-base`, git 2.40 and newer), so the target branch's own
+   * changes are left out; when that conflicts, they are shown too. Commits that are
+   * no longer here are asked for by id. Null when they can't be had.
+   */
+  async changesSince(mr: MergeRequestInfo, token: string, since: ViewedAt, path: string): Promise<ChangesSince | null> {
+    const gitDir = this.dirOf(mr);
+    const head = mr.diffRefs.headSha;
+    if (!existsSync(join(gitDir, "HEAD")) || !hasCommit(gitDir, head)) return null;
+    const rebase = since.base && since.base !== mr.diffRefs.baseSha ? since.base : null;
+    const want = [since.head, ...(rebase ? [rebase, mr.diffRefs.baseSha] : [])];
+    const missing = () => want.filter((s) => !hasCommit(gitDir, s));
+    if (missing().length) {
+      const auth = ["-c", `http.extraHeader=Authorization: Basic ${Buffer.from(`${mr.gitUser}:${token}`).toString("base64")}`];
+      await this.locked(gitDir, () => git([...auth, "fetch", "-q", "--no-tags", mr.cloneUrl, ...missing()], gitDir)).catch(() => {});
+    }
+    if (!hasCommit(gitDir, since.head)) return null;
+
+    let from = since.head;
+    let rebased: boolean | undefined;
+    if (rebase) {
+      rebased = false;
+      if (hasCommit(gitDir, rebase) && hasCommit(gitDir, mr.diffRefs.baseSha)) {
+        const r = spawnSync("git", ["merge-tree", "--write-tree", "--no-messages", `--merge-base=${rebase}`, mr.diffRefs.baseSha, since.head], {
+          cwd: gitDir,
+          encoding: "utf8",
+          timeout: 60_000,
+          maxBuffer: 16 * 1024 * 1024,
+        });
+        const tree = (r.stdout ?? "").split("\n")[0].trim();
+        if (r.status === 0 && /^[0-9a-f]{40,64}$/.test(tree)) {
+          from = tree;
+          rebased = true;
+        }
+      }
+    }
+    const diff = await gitOut(["--literal-pathspecs", "diff", "--no-color", "--no-ext-diff", "--no-renames", from, head, "--", path], gitDir);
+    const fc = parseDiffText(diff).find((c) => c.path === path);
+    const extra = rebased === undefined ? {} : { rebased };
+    if (!fc) return { view: null, ...extra };
+    if (!fc.lines.length) return { view: null, binary: true, ...extra };
+    const show = (rev: string, file: string | null) =>
+      file === null ? Promise.resolve(null) : gitOut(["cat-file", "blob", `${rev}:${file}`], gitDir).catch(() => null);
+    const [before, after] = await Promise.all([show(from, fc.basePath), show(head, fc.headPath)]);
+    return { view: buildFileView(fc, before, after), ...extra };
   }
 
   async prepare(mr: MergeRequestInfo, token: string, onProgress: (p: Progress) => void = () => {}): Promise<string> {

@@ -194,9 +194,27 @@ requests** (Open, Merged, Closed or All), each with its labels in GitLab's colou
 its pipeline's status and how many have approved, and click one to open it as a map.
 
 **Sort by** next to each list picks the order: projects and groups by name or last
-activity, merge requests by last updated, newest or title. The last pick is
-remembered in your browser. Long lists come in pages (50 entries in a folder, 20
-merge requests). The folders open quickly: diffmap reads your projects without their
+activity, merge requests by last or least recently updated, newest or oldest, or
+title (A to Z or Z to A). The last pick is remembered in your browser. Long lists
+come in pages (50 entries in a folder, 20 merge requests, or 50 or 100 if you pick).
+
+**Filtering merge requests.** Above a project's merge requests is everything
+GitLab's own list can filter by:
+
+- **Search** the titles and descriptions (or only one of them).
+- **Quick filters:** *Assigned to me*, *Review requests for me*, *Created by me*,
+  *Hide drafts*. Click one again to turn it off.
+- **More filters:** author, not by, assignee, reviewer (a username, `me`, or for
+  assignee and reviewer `none` / `any`; the box suggests the project's members),
+  labels (all of the ones picked, or *No label* / *Any label*), without labels,
+  milestone (one, none or any), drafts (show, hide or only), source and target
+  branch, your own reaction (👍, 👎…, any or none), created and updated between two
+  days, and how many to list per page.
+
+The filters in use show as chips under the box; × on a chip takes that filter
+away, and *Clear all* takes them all. They are part of the page's address, so a
+filtered list can be bookmarked or shared (`me` means whoever opens it), and the
+Open / Merged / Closed / All tabs, the order and the pages keep them. The folders open quickly: diffmap reads your projects without their
 sizes and fills the sizes in after the page shows.
 
 Every page has a **back button** at the top left to the level above: from a map to
@@ -304,9 +322,15 @@ their initials.
 
 In both modes, the **Viewed** tick on each file tracks your progress. It is
 saved on the server for your user, so it stays after closing the browser. If a
-later push changes a file you already viewed, its tick is cleared and the file
-says "Changed since you viewed it" (an amber dot in the tree). A rebase that
-leaves the file's change as it was keeps the tick.
+later push changes a file you already viewed, its tick is cleared, the file gets
+an amber dot in the tree, and its card shows **only what changed since you
+viewed it**, under an amber bar that says so (with the commit you viewed). The
+button on the bar shows the whole change again, and back. If the branch was
+rebased meanwhile, the changes that came from the target branch are left out
+(the bar says when they couldn't be). Clicking a line number there goes to that
+line in the whole change, to comment on it. Tick **Viewed** again when you are
+done, and the file collapses as before. A rebase that leaves the file's change
+as it was keeps the tick.
 
 Good to know:
 

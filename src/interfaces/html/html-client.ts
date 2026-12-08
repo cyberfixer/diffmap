@@ -116,6 +116,8 @@ export const CLIENT_SCRIPT = `
     if (!el || !ed.contains(el)) return;
     var sec = el.closest('.fsec');
     if (sec && sec !== el) {
+      // Going to a line of the whole change: leave "only what changed since you viewed it".
+      if (sec.classList.contains('since-on') && !el.closest('.since')) showSince(sec, false);
       sec.classList.remove('big'); setShut(sec, false);
       if (hiddenRow(el)) { el.classList.add('shown'); regap(sec); }
     }
@@ -707,20 +709,100 @@ export const CLIENT_SCRIPT = `
     try { return JSON.parse(localStorage.getItem(D.key) || '[]').reduce(function (o, id) { o[id] = true; return o; }, {}); }
     catch (err) { return {}; }
   }
-  function isViewed(sec) { var v = viewed[fileId(sec)]; return v === true || v === sec.dataset.rev; }
+  // A mark on the service reads "version@head@base": the version of the change that was
+  // viewed, and the commits the page was at then. Older marks are the version alone.
+  function markOf(sec) {
+    var v = viewed[fileId(sec)];
+    if (v === true) return { rev: true, head: '', base: '' };
+    if (typeof v !== 'string') return null;
+    var p = v.split('@');
+    return { rev: p[0], head: p[1] || '', base: p[2] || '' };
+  }
+  function isViewed(sec) { var m = markOf(sec); return !!m && (m.rev === true || m.rev === sec.dataset.rev); }
   // Marked as viewed before, but the file has changed since.
-  function isStale(sec) { var v = viewed[fileId(sec)]; return typeof v === 'string' && v !== '' && v !== sec.dataset.rev; }
+  function isStale(sec) { var m = markOf(sec); return !!m && typeof m.rev === 'string' && m.rev !== '' && m.rev !== sec.dataset.rev; }
+  function markNow(sec) { return sec.dataset.rev + '@' + D.mr.headSha + (D.mr.baseSha ? '@' + D.mr.baseSha : ''); }
   function saveViewed(sec, on) {
     if (D.mr) {
       return fetch(D.mr.apiBase + '/viewed', {
         method: 'POST', credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id: fileId(sec), rev: sec.dataset.rev, viewed: on })
+        body: JSON.stringify({ id: fileId(sec), rev: sec.dataset.rev, head: D.mr.headSha, base: D.mr.baseSha || '', viewed: on })
       }).then(function (r) { if (!r.ok) throw new Error('save failed'); });
     }
     try { localStorage.setItem(D.key, JSON.stringify(Object.keys(viewed))); } catch (err) { /* private mode */ }
     return Promise.resolve();
   }
+
+  // ── what changed since a file was viewed ──
+  // A file that changed after it was marked as viewed shows only what changed since
+  // then, under a bar that says so; a button there shows the whole change again.
+  function sinceBar(sec, html) {
+    var bar = sec.querySelector('.since-bar');
+    if (!bar) {
+      bar = h('div', 'since-bar');
+      bar.setAttribute('role', 'note');
+      sec.querySelector('.fh').insertAdjacentElement('afterend', bar);
+    }
+    bar.innerHTML = '<svg aria-hidden="true" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"></circle><path d="M8 4.5V8l2.2 1.6"></path></svg><span class="st">' + html + '</span>';
+    return bar;
+  }
+  function showSince(sec, on) {
+    sec.classList.toggle('since-on', on);
+    var b = sec.querySelector('.since-toggle'), info = sec._since;
+    if (!b || !info) return;
+    b.textContent = on ? 'Show the whole change' : 'Only what changed since you viewed it';
+    b.setAttribute('aria-pressed', String(!on));
+    sec.querySelector('.since-bar .st').innerHTML = on ? info.on : info.off;
+  }
+  function esc(t) { return String(t).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
+  function sinceFor(sec) {
+    var m = markOf(sec);
+    if (!D.mr || !m || !m.head || m.head === D.mr.headSha || sec._sinceFor === m.head) return;
+    sec._sinceFor = m.head;
+    var when = 'since you viewed it at <code>' + esc(m.head.slice(0, 8)) + '</code>';
+    sinceBar(sec, 'Changed ' + when + ' · loading what changed…');
+    var q = 'path=' + encodeURIComponent(sec.dataset.path) + '&head=' + m.head + (m.base ? '&base=' + m.base : '');
+    fetch(D.mr.apiBase + '/since?' + q, { credentials: 'same-origin' })
+      .then(function (r) { if (!r.ok) throw new Error(); return r.json(); })
+      .then(function (j) {
+        if (sec._sinceFor !== m.head) return; // marked again meanwhile
+        if (j.unavailable) { sinceBar(sec, 'Changed ' + when + '. That version is no longer available, so the whole change is shown.'); return; }
+        if (j.binary) { sinceBar(sec, 'Changed ' + when + ' (not as text, so there are no lines to show).'); return; }
+        if (!j.html) { sinceBar(sec, 'Its code is the same as when you viewed it; its diff changed because the target branch moved. Tick Viewed again if it still looks right.'); return; }
+        var counts = ' <span class="add">+' + j.add + '</span> <span class="del">−' + j.del + '</span>';
+        var note = j.rebased === false ? ' · the branch was rebased, so this also shows changes that came from the target branch' : j.rebased ? ' · the branch was rebased; changes from the target branch are left out' : '';
+        sec._since = {
+          on: 'Showing only what changed ' + when + counts + note,
+          off: 'Showing the whole change. It changed ' + when + counts
+        };
+        var box = sec.querySelector('.since');
+        if (!box) { box = h('div', 'since'); sec.querySelector('.since-bar').insertAdjacentElement('afterend', box); }
+        box.innerHTML = j.html;
+        var bar = sec.querySelector('.since-bar'), b = btn('cbtn since-toggle', '');
+        bar.appendChild(b);
+        showSince(sec, true);
+      })
+      .catch(function () {
+        if (sec._sinceFor === m.head) sinceBar(sec, 'Changed ' + when + '. Could not load what changed, so the whole change is shown.');
+      });
+  }
+  function dropSince(sec) {
+    if (!sec._sinceFor) return;
+    sec._sinceFor = null; sec._since = null;
+    sec.classList.remove('since-on');
+    qa('.since-bar, .since', sec).forEach(function (e) { e.remove(); });
+  }
+  ed.addEventListener('click', function (e) {
+    var b = e.target.closest('.since-toggle');
+    if (b) { showSince(b.closest('.fsec'), !b.closest('.fsec').classList.contains('since-on')); return; }
+    // A line number there goes to the same line in the whole change, where it can be commented on.
+    var g = e.target.closest('.since .dl .lo, .since .dl .ln, .since .dl .sg');
+    if (!g) return;
+    var row = g.closest('.dl'), sec = row.closest('.fsec'), n = row.querySelector('.ln').textContent;
+    var to = n && byId('L' + sec.id.slice(1) + '-' + n);
+    if (to) reveal(to);
+  });
   var fileBtn = {};
   qa('.sf-file').forEach(function (b) { fileBtn[b.dataset.card] = b; });
   function updateViewed() {
@@ -731,6 +813,7 @@ export const CLIENT_SCRIPT = `
       sec.classList.toggle('seen', on);
       sec.classList.toggle('stale', stale);
       sec.querySelector('.fv').checked = on;
+      if (stale) sinceFor(sec); else dropSince(sec);
       var b = fileBtn[sec.id];
       if (b) {
         b.classList.toggle('seen', on);
@@ -743,7 +826,7 @@ export const CLIENT_SCRIPT = `
     byId('vbar').style.width = (files.length ? Math.round(n / files.length * 100) : 0) + '%';
   }
   function setViewed(sec, on) {
-    if (on) viewed[fileId(sec)] = D.mr ? sec.dataset.rev : true; else delete viewed[fileId(sec)];
+    if (on) viewed[fileId(sec)] = D.mr ? markNow(sec) : true; else delete viewed[fileId(sec)];
     setShut(sec, on);
     updateViewed();
   }

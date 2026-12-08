@@ -60,7 +60,7 @@ export const MR_CLIENT_SCRIPT = `
   function rowFor(p) {
     var card = cardByPath[p.path];
     if (!card || onFile(p)) return null;
-    var rows = qa('.dl', card);
+    var rows = qa('.code > .dl', card); // not the rows of "what changed since you viewed it"
     for (var i = 0; i < rows.length; i++) {
       var r = rows[i], o = r.querySelector('.lo').textContent, n = r.querySelector('.ln').textContent;
       if (p.newLine !== null ? n === String(p.newLine) : (o === String(p.oldLine) && r.classList.contains('del'))) return r;
@@ -571,6 +571,7 @@ export const MR_CLIENT_SCRIPT = `
     if (!g) return;
     var row = g.closest('.dl');
     if (!row || !row.closest('.fsec, .caller')) return; // not the read-only copies in the usages panel
+    if (row.closest('.since')) return; // what changed since a file was viewed: its lines go to the whole change
     e.stopPropagation();
     qa('.composer.new').forEach(function (c) { c.remove(); });
     var info = lineInfo(row);
