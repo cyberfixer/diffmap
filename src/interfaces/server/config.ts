@@ -23,12 +23,6 @@ export interface ServerConfig {
   adminUsers: string[]; // GitLab usernames who may open /dashboard
   indexJob: string; // CI job with the exact index
   indexArtifact: string; // the index file inside it
-  /**
-   * Key for the saved sign-ins (SESSION_SECRET): with it, sign-ins are kept,
-   * encrypted, in DATA_DIR and outlive restarts and updates; without it, a
-   * restart signs everyone out.
-   */
-  sessionSecret: string | null;
 }
 
 /**
@@ -49,10 +43,6 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env): ServerConfi
   if (!!id !== !!secret) {
     throw new Error("Set both GITLAB_CLIENT_ID and GITLAB_CLIENT_SECRET (full mode), or neither (view-only mode).");
   }
-  const sessionSecret = (env.SESSION_SECRET ?? "").trim() || null;
-  if (sessionSecret && sessionSecret.length < 32) {
-    throw new Error("SESSION_SECRET must be at least 32 characters; make one with: openssl rand -base64 32");
-  }
   return {
     hostUrl,
     host: gitlabProfile(hostUrl),
@@ -70,7 +60,6 @@ export function configFromEnv(env: NodeJS.ProcessEnv = process.env): ServerConfi
     adminUsers: (env.ADMIN_USERS ?? "").split(",").map((u) => u.trim().replace(/^@/, "").toLowerCase()).filter(Boolean),
     indexJob: env.INDEX_JOB ?? "diffmap-index",
     indexArtifact: env.INDEX_ARTIFACT ?? "index.scip",
-    sessionSecret,
   };
 }
 

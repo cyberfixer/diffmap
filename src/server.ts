@@ -10,8 +10,7 @@ import { WorkerAnalyzer } from "./infrastructure/worker/worker-analyzer.js";
 import { configFromEnv } from "./interfaces/server/config.js";
 import { formatBytes } from "./application/ports/merge-request.port.js";
 import { createApp } from "./interfaces/server/server.js";
-import { SessionStore, type StoredSessions } from "./interfaces/server/sessions.js";
-import { EncryptedJsonFile } from "./infrastructure/storage/encrypted-json-file.js";
+import { SessionStore } from "./interfaces/server/sessions.js";
 import { readFileSync } from "node:fs";
 
 /** diffmap's version, from its package.json (one folder up from dist/). */
@@ -32,26 +31,14 @@ try {
   process.exit(1);
 }
 
-const logFile = new LogFile(`${config.dataDir}/logs/diffmap.log`);
-const note = (text: string) => {
-  console.log(text);
-  logFile.append({ at: Date.now(), text });
-};
-
-// With SESSION_SECRET, sign-ins are saved (encrypted) and outlive restarts and updates;
-// without it they are kept in memory only, and a restart signs everyone out.
-const sessions = config.sessionSecret
-  ? new SessionStore(
-      new EncryptedJsonFile<StoredSessions>(`${config.dataDir}/sessions.enc`, config.sessionSecret, "sessions v1", () =>
-        note("sessions: the saved sign-ins could not be opened (another SESSION_SECRET?); everyone signs in again"),
-      ),
-      (err) => note(`sessions: could not save the sign-ins: ${err instanceof Error ? err.message : String(err)}`),
-    )
-  : new SessionStore();
+// Sign-ins are kept in memory: a restart signs everyone out.
+const sessions = new SessionStore();
 const analyzer = new WorkerAnalyzer(config.analysisWorkers, config.analysisMemoryMb);
 setInterval(() => sessions.sweep(), 3600_000).unref();
 
 const repos = new GitRepoCache(config.cacheDir, { maxBytes: config.cacheMaxBytes, maxRepoBytes: config.maxRepoBytes });
+
+const logFile = new LogFile(`${config.dataDir}/logs/diffmap.log`);
 
 const app = createApp({
   config,
@@ -85,11 +72,6 @@ app.listen(config.port, () => {
   const mode = config.mode === "full" ? "full (GitLab sign-in, comments, approvals)" : "view-only (personal access tokens)";
   const limit = Number.isFinite(config.maxRepoBytes) ? `projects up to ${formatBytes(config.maxRepoBytes)}` : "no project size limit";
   console.log(`diffmap service on port ${config.port}, ${mode}, GitLab ${config.hostUrl}, ${limit}, public at ${config.publicUrl}`);
-  console.log(
-    config.sessionSecret
-      ? `sign-ins: kept across restarts (${sessions.size} restored)`
-      : "sign-ins: in memory only; a restart signs everyone out (set SESSION_SECRET to keep them)",
-  );
 });
 
 // On "docker stop" (SIGTERM, passed on by tini) or Ctrl+C: note it, write out the last log lines, then stop.
@@ -97,7 +79,6 @@ for (const signal of ["SIGTERM", "SIGINT"] as const) {
   process.once(signal, () => {
     console.log(`diffmap stopping (${signal})`);
     logFile.append({ at: Date.now(), text: `diffmap stopping (${signal})` });
-    sessions.flush(); // the latest "last seen" times
     app.close();
     void logFile.close().finally(() => process.exit(0));
     setTimeout(() => process.exit(0), 2000).unref();

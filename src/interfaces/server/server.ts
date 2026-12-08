@@ -411,7 +411,9 @@ export function createApp(deps: AppDeps): Server {
     if (deps.oauth && s.tokens.refreshToken && s.tokens.expiresAt - Date.now() < 60_000) {
       let p = refreshing.get(s);
       if (!p) {
-        p = deps.oauth.refresh(s.tokens.refreshToken).then((t) => sessions.setTokens(s, t));
+        p = deps.oauth.refresh(s.tokens.refreshToken).then((t) => {
+          s.tokens = t;
+        });
         refreshing.set(s, p);
         p.finally(() => refreshing.delete(s)).catch(() => {});
       }
@@ -515,7 +517,7 @@ export function createApp(deps: AppDeps): Server {
       const scopes = await client.tokenScopes?.();
       const missing = scopes ? missingScopes(scopes) : [];
       if (missing.length) return retry(`This token is missing the scope${missing.length > 1 ? "s" : ""} ${missing.join(" and ")}.`);
-      // Kept like OAuth sign-ins (in memory, or encrypted with SESSION_SECRET); never refreshed (it is the user's own token).
+      // Kept in memory only, like OAuth tokens; never refreshed (it is the user's own token).
       const s = sessions.create(user, { accessToken: token, refreshToken: null, expiresAt: Number.MAX_SAFE_INTEGER });
       counters.signIns++;
       log(`sign-in (view mode): @${user.username}`);

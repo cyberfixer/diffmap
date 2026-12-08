@@ -173,7 +173,6 @@ docker run -d --name diffmap -p 8080:8080 -v diffmap-data:/data --env-file .env 
 | `GITLAB_CLIENT_ID`, `GITLAB_CLIENT_SECRET` | From step 1; leave both empty for view-only mode |
 | `PUBLIC_URL` | Address people use to open this diffmap (must match the callback URL) |
 | `PORT` | Port inside the container (default `8080`) |
-| `SESSION_SECRET` | Keeps people signed in across restarts and updates (at least 32 characters, e.g. `openssl rand -base64 32`). Sign-ins are saved encrypted with it in `$DATA_DIR/sessions.enc`. Keep it the same between updates; changing it signs everyone out once. Empty: sign-ins live in memory only and a restart signs everyone out |
 | `DATA_DIR` | Where diffmap keeps its files (default `/data`; keep it on a volume) |
 | `CACHE_DIR` | Where project code is kept (default `$DATA_DIR/repos`) |
 | `CACHE_MAX_GB` | Disk limit for project code (default `15`, `0` = no limit). Above it, projects not opened for the longest time are removed; they download again when next opened |
@@ -303,11 +302,8 @@ Good to know:
   are fetched, and each review version is analysed once, then cached.
 - Analysis runs in background threads: a big review doesn't slow down anyone else.
   Any number of people can view maps at the same time.
-- Sign-ins: with `SESSION_SECRET` set, they are saved in `$DATA_DIR/sessions.enc`,
-  encrypted (AES-256-GCM) with a key made from it, and readable only by the
-  service, so restarting or updating diffmap signs nobody out. The key itself is
-  never written to disk: the file alone gives nobody a GitLab token. Without
-  `SESSION_SECRET`, sign-ins live in memory only and a restart signs everyone out.
+- Sign-ins are kept in memory on purpose: restarting a container signs everyone
+  out, and tokens are never written to disk.
 - In real use, run it behind HTTPS (a reverse proxy) and set `PUBLIC_URL` to the
   `https://` address.
 
