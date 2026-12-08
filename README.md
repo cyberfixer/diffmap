@@ -256,7 +256,9 @@ In full mode you can also:
   code against the target branch as it is now) and a link to resolve them in GitLab.
 - **Stacked merge requests:** when merge requests target each other's branches,
   the Overview shows the whole stack (bottom to top, links to each) and the title
-  says "Stack 2/4"; the list of merge requests tags each one with the one it's on.
+  says "Stack 2/4". The list of merge requests shows each stack together as a tree:
+  the one at the bottom first, each one built on it indented under it with a line,
+  and an "On !N" tag saying which one it's on.
 - **Approve:** works like GitLab's button; **Revoke approval** takes it back. The
   top bar shows how many have approved, against how many the rules ask for
   ("1 of 2 approvals").
