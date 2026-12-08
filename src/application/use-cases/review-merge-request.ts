@@ -304,6 +304,16 @@ export class ReviewMergeRequestUseCase {
     const mr = await host.getMergeRequest(projectPath, iid);
     return approve ? host.approve(mr) : host.unapprove(mr);
   }
+
+  /**
+   * The files that conflict with the target branch, worked out from diffmap's own
+   * copy of the code; null when that can't be done. Only for code already downloaded.
+   */
+  async conflicts(host: MergeRequestHostPort, token: string, projectPath: string, iid: number): Promise<string[] | null> {
+    if (!this.repos.conflicts) return null;
+    const mr = await host.getMergeRequest(projectPath, iid);
+    return this.repos.conflicts(mr, token);
+  }
 }
 
 /** A general comment that points at a file and line (or just the file, for a comment on the whole file). */

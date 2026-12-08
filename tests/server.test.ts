@@ -35,7 +35,7 @@ let approved = false;
 const logs: string[] = [];
 const avatarFetches: string[] = [];
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]);
-const asked: { projects: unknown[]; mergeRequests: unknown[]; updates: unknown[] } = { projects: [], mergeRequests: [], updates: [] };
+const asked: { projects: unknown[]; mergeRequests: unknown[]; updates: unknown[]; notes: unknown[] } = { projects: [], mergeRequests: [], updates: [], notes: [] };
 const LABELS = [
   { name: "bug", color: "#d9534f", textColor: "#FFFFFF", description: "Something is broken" },
   { name: "priority::high", color: "#dc143c", textColor: "#FFFFFF", description: "" },
@@ -104,6 +104,11 @@ beforeAll(async () => {
           webUrl: `https://gitlab.test/${path}/-/merge_requests/42`, comments: 2, labels: [LABELS[1]],
           assignees: [{ id: 5, name: "Sara K", username: "sara", avatarUrl: null }],
           reviewers: [{ id: 7, name: "Omar H", username: "omar", avatarUrl: "https://secure.gravatar.com/avatar/abc?s=80&d=identicon" }],
+        }, {
+          // Stacked on !42: it targets !42's branch.
+          iid: 43, title: "Rate-limit logins", state: "opened", draft: false, author: { name: "Sara K", username: "sara" },
+          sourceBranch: "feature/rate-limit", targetBranch: "feature/creds", updatedAt: new Date().toISOString(),
+          webUrl: `https://gitlab.test/${path}/-/merge_requests/43`, comments: 0, labels: [],
         }],
         page: 1,
         hasMore: false,
@@ -111,8 +116,11 @@ beforeAll(async () => {
     },
     listDiscussions: async () => [
       {
-        id: "d1", resolved: false, position: { path: "src/auth.ts", oldLine: null, newLine: 2 },
-        notes: [{ id: 1, author: { name: "Sara K", username: "sara" }, body: "Why trim here?", createdAt: "2026-11-01T10:00:00Z" }],
+        id: "d1", resolved: false, resolvable: true, position: { path: "src/auth.ts", oldLine: null, newLine: 2 },
+        notes: [{
+          id: 1, author: { name: "Sara K", username: "sara" }, body: "Why trim here?", createdAt: "2026-11-01T10:00:00Z",
+          awards: [{ name: "thumbsup", users: [{ name: "Ali R", username: "ali" }] }],
+        }],
       },
     ],
     createDiscussion: async (_mr, c) => {
@@ -121,6 +129,37 @@ beforeAll(async () => {
       return { id: "d" + posted.length, resolved: false, position: c.position ?? null, notes: [{ id: 9, author: { name: "Ali R", username: "ali" }, body: c.body, createdAt: "t" }] };
     },
     reply: async (_p, _i, _d, body) => ({ id: 10, author: { name: "Ali R", username: "ali" }, body, createdAt: "t" }),
+    editNote: async (_p, _i, id, body) => {
+      if (id === 1) throw new HostError("403 Forbidden", 403); // someone else's comment
+      asked.notes.push({ edit: id, body });
+      return { id, author: { name: "Ali R", username: "ali" }, body, createdAt: "t" };
+    },
+    deleteNote: async (_p, _i, id) => void asked.notes.push({ delete: id }),
+    setAward: async (_p, _i, id, name, on) => {
+      asked.notes.push({ award: id, name, on });
+      return on ? [{ name, users: [{ name: "Ali R", username: "ali" }] }] : [];
+    },
+    getMergeState: async () => ({
+      state: "opened", status: "conflict", hasConflicts: true, canMerge: true, draft: false, squash: false,
+      removeSourceBranch: true, headSha: mr.diffRefs.headSha, targetBranch: "main",
+    }),
+    merge: async (_p, _i, o) => {
+      asked.notes.push({ merge: o });
+      return { state: "merged", status: "not_open", hasConflicts: false, canMerge: true, draft: false, squash: o.squash, removeSourceBranch: o.removeSourceBranch, headSha: o.sha, targetBranch: "main", mergedBy: { name: "Ali R", username: "ali" } };
+    },
+    reviewerStates: async () => [{ user: { id: 7, name: "Omar H", username: "omar", avatarUrl: null }, state: "requested_changes" }],
+    listStack: async (m) => [
+      { iid: m.iid, title: m.title, state: "opened", draft: false, sourceBranch: m.sourceBranch, targetBranch: m.targetBranch, webUrl: m.webUrl },
+      { iid: 43, title: "Rate-limit logins", state: "opened", draft: false, sourceBranch: "feature/rate-limit", targetBranch: m.sourceBranch, webUrl: "w" },
+    ],
+    requestChanges: async (_m, body) => {
+      asked.notes.push({ requestChanges: body });
+      return { applied: true };
+    },
+    resolveDiscussion: async (_p, _i, id, resolved) => {
+      asked.notes.push({ resolve: id, resolved });
+      return { id, resolved, resolvable: true, position: null, notes: [] };
+    },
     getApprovals: async () => ({
       userHasApproved: approved, userCanApprove: true, approvedBy: approved ? [{ name: "Ali R", username: "ali" }] : [], required: 2, left: approved ? 1 : 2,
     }),
@@ -314,6 +353,94 @@ describe("diffmap service", () => {
 
     const c = await postJson(`${api}/discussions/d1/notes`, cookie, { body: "Because of pasted emails" });
     expect((await c.json()).body).toBe("Because of pasted emails");
+  });
+
+  it("edits, deletes and reacts to comments, and resolves threads", async () => {
+    const cookie = await signIn();
+    const api = "/api/team/api/-/merge_requests/42";
+    const call = (method: string, path: string, body: unknown) =>
+      fetch(base + api + path, { method, headers: { cookie, "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    asked.notes.length = 0;
+
+    const e = await call("PUT", "/notes/9", { body: "  Fixed typo  " });
+    expect(e.status).toBe(200);
+    expect((await e.json()).body).toBe("Fixed typo");
+    expect((await call("PUT", "/notes/9", { body: " " })).status).toBe(400);
+    // GitLab refusing says so, rather than "no such merge request".
+    const refused = await call("PUT", "/notes/1", { body: "mine now" });
+    expect(refused.status).toBe(403);
+    expect((await refused.json()).error).toContain("didn't let you edit this comment");
+
+    expect((await call("DELETE", "/notes/9", {})).status).toBe(200);
+
+    const a = await call("POST", "/notes/1/award", { name: "tada", on: true });
+    expect((await a.json()).awards).toEqual([{ name: "tada", users: [{ name: "Ali R", username: "ali" }] }]);
+    expect((await call("POST", "/notes/1/award", { name: "<script>", on: true })).status).toBe(400);
+    expect((await call("POST", "/notes/1/award", { name: "tada" })).status).toBe(400);
+    expect((await call("PUT", "/notes/1/award", { name: "tada", on: true })).status).toBe(405);
+
+    const r = await call("POST", "/discussions/d1/resolve", { resolved: true });
+    expect(await r.json()).toEqual({ resolved: true });
+
+    expect(asked.notes).toEqual([
+      { edit: 9, body: "Fixed typo" },
+      { delete: 9 },
+      { award: 1, name: "tada", on: true },
+      { resolve: "d1", resolved: true },
+    ]);
+    // Only with a session, and only JSON (so another site can't send them from a form).
+    expect((await fetch(base + api + "/notes/9", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: "{}" })).status).toBe(401);
+    expect((await fetch(base + api + "/notes/9", { method: "DELETE", headers: { cookie } })).status).toBe(415);
+  });
+
+  it("tells the Overview about the stack, reviewers and merging, and merges", async () => {
+    const cookie = await signIn();
+    const api = "/api/team/api/-/merge_requests/42";
+    const st = await (await get(`${api}/state`, cookie)).json();
+    expect(st.merge).toMatchObject({ status: "conflict", hasConflicts: true, canMerge: true });
+    expect(st.stack.map((s: { iid: number }) => s.iid)).toEqual([42, 43]);
+    expect(st.reviewers[0].state).toBe("requested_changes");
+    // diffmap's copy of the code can't tell here (this fake has none): no file list, no error.
+    expect(await (await get(`${api}/conflicts`, cookie)).json()).toEqual({ files: null });
+
+    asked.notes.length = 0;
+    const m = await postJson(`${api}/merge`, cookie, { sha: "a".repeat(40), squash: true, removeSourceBranch: false, whenPipelineSucceeds: "yes" });
+    expect((await m.json()).merge.state).toBe("merged");
+    expect(asked.notes).toEqual([{ merge: { sha: "a".repeat(40), squash: true, removeSourceBranch: false, whenPipelineSucceeds: false } }]);
+    expect((await postJson(`${api}/merge`, cookie, { sha: "not a sha" })).status).toBe(400);
+    expect((await get(`${api}/merge`, cookie)).status).toBe(405);
+    expect((await get(`${api}/state`)).status).toBe(401);
+  });
+
+  it("requests changes with a comment, and shows the button", async () => {
+    const cookie = await signIn();
+    const api = "/api/team/api/-/merge_requests/42";
+    asked.notes.length = 0;
+    expect((await postJson(`${api}/request_changes`, cookie, { body: "  " })).status).toBe(400);
+    const r = await (await postJson(`${api}/request_changes`, cookie, { body: " Add a test " })).json();
+    expect(r.applied).toBe(true);
+    expect(r.approvals).toBeDefined();
+    expect(r.reviewers[0].state).toBe("requested_changes");
+    expect(asked.notes).toEqual([{ requestChanges: "Add a test" }]);
+    const { html } = await openMap(cookie);
+    expect(html).toContain('id="reqchg"');
+    expect(html).toContain('id="ovmerge"');
+    expect(html).toContain('id="ovstack"');
+  });
+
+  it("marks a merge request stacked on another in the list", async () => {
+    const cookie = await signIn();
+    const list = await (await get("/team/api/-/merge_requests", cookie)).text();
+    expect(list).toContain(`title="Stacked: this one targets !42's branch, feature/creds"`);
+    expect(list.match(/class="pill stk"/g)).toHaveLength(1); // !42 itself is on main
+  });
+
+  it("puts reactions and the signed-in user on the page, for the comment actions", async () => {
+    const cookie = await signIn();
+    const { html } = await openMap(cookie);
+    expect(html).toContain('"awards":[{"name":"thumbsup","users":[{"name":"Ali R","username":"ali"}]}]');
+    expect(html).toContain('"resolvable":true');
+    expect(html).toContain('"webUrl":"https://gitlab.test/team/api/-/merge_requests/42"');
   });
 
   it("shows the pipeline, labels and approvals on the map, and who takes part", async () => {

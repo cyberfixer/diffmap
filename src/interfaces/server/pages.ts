@@ -180,6 +180,7 @@ const LIST_STYLE = `
   .pill { display:inline-block; padding:0 8px; margin-left:8px; border-radius:999px; background:var(--hover);
           font-size:12px; font-weight:500; line-height:20px; color:var(--text); vertical-align:1px; white-space:nowrap; }
   .pill.big { background:var(--err-bg); color:var(--err-fg); margin-left:0; }
+  .pill.stk { display:inline-flex; align-items:center; gap:4px; background:var(--accent-bg); color:var(--accent); }
   .notice { padding:10px 12px; border-radius:4px; background:var(--err-bg); color:var(--err-fg); }
   .tabbar { display:flex; align-items:flex-end; justify-content:space-between; gap:8px 16px; flex-wrap:wrap; margin:20px 0 0; border-bottom:1px solid var(--line); }
   .tabbar .sort { margin-bottom:6px; }
@@ -447,6 +448,8 @@ export interface MergeRequestsView {
 
 const STATES: [MergeRequestState, string][] = [["opened", "Open"], ["merged", "Merged"], ["closed", "Closed"], ["all", "All"]];
 
+const STACK_ICON = `<svg aria-hidden="true" viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M8 2l6 3-6 3-6-3z"></path><path d="M2 8l6 3 6-3M2 11l6 3 6-3"></path></svg>`;
+
 /** Assignees and reviewers as small overlapping pictures, like GitLab's list. */
 function people(m: MergeRequestSummary): string {
   const stack = (label: string, list: UserRef[] = []) =>
@@ -467,8 +470,14 @@ export function mergeRequestsPage(v: MergeRequestsView): string {
   const base = host.projectPathFor(project.path);
   const tooBig = v.maxRepoBytes !== null && project.repositoryBytes !== null && project.repositoryBytes > v.maxRepoBytes;
   const stateLabel = (s: string) => (s === "merged" ? "Merged" : s === "closed" ? "Closed" : s === "locked" ? "Locked" : "");
+  // Stacked merge requests: one that targets another's branch sits on top of it.
+  const byBranch = new Map(v.mergeRequests.items.filter((m) => m.state === "opened").map((m) => [m.sourceBranch, m]));
   const row = (m: MergeRequestSummary): string => {
-    const pills = `${m.draft ? `<span class="pill">Draft</span>` : ""}${v.state === "all" && stateLabel(m.state) ? `<span class="pill">${stateLabel(m.state)}</span>` : ""}`;
+    const below = m.state === "opened" ? byBranch.get(m.targetBranch) : undefined;
+    const stacked = below && below.iid !== m.iid
+      ? `<span class="pill stk" title="Stacked: this one targets ${esc(host.refPrefix)}${below.iid}'s branch, ${esc(below.sourceBranch)}">${STACK_ICON}On ${esc(host.refPrefix)}${below.iid}</span>`
+      : "";
+    const pills = `${stacked}${m.draft ? `<span class="pill">Draft</span>` : ""}${v.state === "all" && stateLabel(m.state) ? `<span class="pill">${stateLabel(m.state)}</span>` : ""}`;
     const labels = m.labels?.length ? `<span class="labels">${m.labels.map(labelPill).join("")}</span>` : "";
     const comments = m.comments
       ? `<span class="cm" title="${m.comments} comment${m.comments === 1 ? "" : "s"}">${COMMENT_ICON}<span class="sr">${m.comments} comment${m.comments === 1 ? "" : "s"}</span><span aria-hidden="true">${m.comments}</span></span>`

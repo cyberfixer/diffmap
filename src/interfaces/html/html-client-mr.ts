@@ -2,7 +2,7 @@
  * Browser script added only when the page shows a merge/pull request from the service:
  * shows existing comment threads on their lines and files, lets the reviewer comment on
  * any line (click its line number) or on a file as a whole (Comment, by its name),
- * reply, and approve; the Details panel shows the pipeline, approvals, assignees,
+ * reply, react, edit or delete a comment, resolve a thread, and approve; the Details panel shows the pipeline, approvals, assignees,
  * reviewers, labels and participants, and edits labels, assignees and reviewers.
  * Talks to the diffmap server, which calls GitLab as the signed-in user.
  * Kept free of template-literal syntax so it can live in a TS string.
@@ -31,9 +31,10 @@ export const MR_CLIENT_SCRIPT = `
     setTimeout(function () { t.remove(); }, 5000);
   }
 
-  function post(path, body) {
+  function post(path, body) { return send('POST', path, body); }
+  function send(method, path, body) {
     return fetch(M.apiBase + path, {
-      method: 'POST',
+      method: method,
       credentials: 'same-origin',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(body)
@@ -85,47 +86,360 @@ export const MR_CLIENT_SCRIPT = `
   }
 
   // ── threads ──
-  function noteEl(n) {
-    var d = h('div', 'note');
-    var hd = h('div', 'nh');
-    if (window.diffmapBadges) hd.appendChild(window.diffmapBadges.avatar(n.author, 'sm'));
-    hd.appendChild(h('b', '', n.author.name));
-    hd.appendChild(document.createTextNode(' @' + n.author.username + ' · ' + when(n.createdAt)));
-    d.appendChild(hd);
+  // A thread can show twice (on its line and in the Overview), so each comment and
+  // thread keeps its elements, and a change (edit, reaction, resolve) redraws them all.
+  var notesById = {};   // note id -> { n: note, d: its thread, els: [elements] }
+  var threadsById = {}; // thread id -> { d: thread, els: [elements], rsv: [resolve buttons] }
+
+  function mine(u) { return !!(M.user && u && u.username === M.user.username); }
+  function svg(paths) {
+    return '<svg aria-hidden="true" viewBox="0 0 16 16" width="16" height="16">' + paths + '</svg>';
+  }
+  var ICON = {
+    smile: svg('<circle cx="8" cy="8" r="6.25"></circle><path d="M5.5 9.5c.6.9 1.5 1.4 2.5 1.4s1.9-.5 2.5-1.4"></path><path class="dot" d="M6 6.4h.01M10 6.4h.01"></path>'),
+    edit: svg('<path d="M10.5 2.5l3 3L6 13H3v-3z"></path><path d="M9 4l3 3"></path>'),
+    more: svg('<path class="dot" d="M8 3.5h.01M8 8h.01M8 12.5h.01"></path>')
+  };
+  function iconBtn(cls, label, icon) {
+    var b = h('button', 'nbtn ' + cls);
+    b.type = 'button';
+    b.title = label;
+    b.setAttribute('aria-label', label);
+    b.innerHTML = icon;
+    return b;
+  }
+
+  // GitLab's names for emoji, and the ones offered in the picker.
+  var EMOJI = {
+    thumbsup: '👍', '+1': '👍', thumbsdown: '👎', '-1': '👎', smile: '😄', laughing: '😆', joy: '😂', slight_smile: '🙂',
+    sweat_smile: '😅', tada: '🎉', heart: '❤️', rocket: '🚀', eyes: '👀', confused: '😕', thinking: '🤔', sob: '😭',
+    white_check_mark: '✅', x: '❌', '100': '💯', fire: '🔥', pray: '🙏', clap: '👏', raised_hands: '🙌', ok_hand: '👌',
+    muscle: '💪', sparkles: '✨', bulb: '💡', warning: '⚠️', question: '❓', bug: '🐛', star: '⭐', wave: '👋'
+  };
+  var PICK = ['thumbsup', 'thumbsdown', 'smile', 'laughing', 'joy', 'tada', 'heart', 'rocket', 'eyes', 'confused',
+    'thinking', 'sweat_smile', 'white_check_mark', 'x', '100', 'fire', 'pray', 'clap', 'raised_hands', 'ok_hand',
+    'muscle', 'sparkles', 'bulb', 'warning', 'question', 'bug', 'star', 'wave'];
+  function emoji(name) { return EMOJI[name] || ':' + name + ':'; }
+  /** "You, Sara K and 2 others" */
+  function names(users) {
+    var list = users.map(function (u) { return mine(u) ? 'You' : u.name; });
+    if (list.length <= 3) return list.length > 1 ? list.slice(0, -1).join(', ') + ' and ' + list[list.length - 1] : list[0] || '';
+    return list.slice(0, 2).join(', ') + ' and ' + (list.length - 2) + ' others';
+  }
+  function hasMine(rec, name) {
+    return (rec.n.awards || []).some(function (a) { return a.name === name && a.users.some(mine); });
+  }
+
+  // ── small pop-overs: the emoji picker and a comment's ⋮ menu ──
+  var pop = null;
+  function closePop() { if (pop) { pop.anchor.setAttribute('aria-expanded', 'false'); pop.el.remove(); pop = null; } }
+  function openPop(anchor, el) {
+    var again = pop && pop.anchor === anchor;
+    closePop();
+    if (again) return; // a second click on the same button closes it
+    document.body.appendChild(el);
+    var r = anchor.getBoundingClientRect(), w = el.offsetWidth, hgt = el.offsetHeight;
+    var left = Math.max(8, Math.min(r.right - w, window.innerWidth - w - 8));
+    var top = r.bottom + 4 + hgt > window.innerHeight - 8 ? Math.max(8, r.top - 4 - hgt) : r.bottom + 4;
+    el.style.left = left + 'px';
+    el.style.top = top + 'px';
+    pop = { el: el, anchor: anchor };
+    anchor.setAttribute('aria-expanded', 'true');
+    var first = el.querySelector('button');
+    if (first) first.focus();
+  }
+  document.addEventListener('mousedown', function (e) {
+    if (pop && !pop.el.contains(e.target) && !pop.anchor.contains(e.target)) closePop();
+  }, true);
+  document.addEventListener('keydown', function (e) {
+    if (pop && e.key === 'Escape') { e.stopPropagation(); var a = pop.anchor; closePop(); a.focus(); }
+  }, true);
+  window.addEventListener('scroll', function (e) { if (pop && !pop.el.contains(e.target)) closePop(); }, true);
+  window.addEventListener('resize', closePop);
+
+  function openPicker(anchor, rec) {
+    var p = h('div', 'epick');
+    p.setAttribute('role', 'dialog');
+    p.setAttribute('aria-label', 'Add reaction');
+    PICK.forEach(function (name) {
+      var on = hasMine(rec, name);
+      var b = h('button', on ? 'me' : '', EMOJI[name]);
+      b.type = 'button';
+      b.title = ':' + name + ':';
+      b.setAttribute('aria-label', name.replace(/_/g, ' '));
+      b.setAttribute('aria-pressed', String(on));
+      b.addEventListener('click', function () { closePop(); toggleAward(rec, name, !on); });
+      p.appendChild(b);
+    });
+    openPop(anchor, p);
+  }
+
+  function openMenu(anchor, rec, el) {
+    var m = h('div', 'nmenu');
+    m.setAttribute('role', 'menu');
+    function item(label, cls, fn) {
+      var b = h('button', cls, label);
+      b.type = 'button';
+      b.setAttribute('role', 'menuitem');
+      b.addEventListener('click', function () { closePop(); fn(); });
+      m.appendChild(b);
+    }
+    item('Copy link', '', function () {
+      var link = M.webUrl + '#note_' + rec.n.id;
+      var p = navigator.clipboard ? navigator.clipboard.writeText(link) : Promise.reject(new Error());
+      p.then(function () { toast('Link copied.'); }, function () { window.prompt('Copy the link to this comment:', link); });
+    });
+    if (mine(rec.n.author)) {
+      item('Edit comment', '', function () { startEdit(el, rec); });
+      item('Delete comment', 'danger', function () { deleteNote(rec); });
+    }
+    openPop(anchor, m);
+  }
+
+  // ── a confirmation, like GitLab's "Delete comment?" ──
+  function confirmBox(title, text, okLabel) {
+    return new Promise(function (resolve) {
+      var dlg = h('dialog', 'cdlg');
+      dlg.setAttribute('aria-label', title);
+      dlg.appendChild(h('h2', '', title));
+      dlg.appendChild(h('p', '', text));
+      var row = h('div', 'row');
+      var no = h('button', 'hbtn', 'Cancel'), ok = h('button', 'hbtn danger', okLabel);
+      no.type = ok.type = 'button';
+      no.addEventListener('click', function () { dlg.close('no'); });
+      ok.addEventListener('click', function () { dlg.close('ok'); });
+      row.appendChild(no); row.appendChild(ok);
+      dlg.appendChild(row);
+      dlg.addEventListener('keydown', function (e) { if (e.key === 'Escape') e.stopPropagation(); });
+      dlg.addEventListener('close', function () { resolve(dlg.returnValue === 'ok'); dlg.remove(); });
+      document.body.appendChild(dlg);
+      if (dlg.showModal) { dlg.showModal(); no.focus(); }
+      else { dlg.remove(); resolve(window.confirm(title + '\\n' + text)); }
+    });
+  }
+
+  // ── one comment: who and when, its actions, its text, its reactions ──
+  function noteEl(n, d) {
+    var rec = notesById[n.id];
+    if (!rec) rec = notesById[n.id] = { n: n, d: d, els: [] };
+    var el = h('div', 'note');
+    el.dataset.note = n.id;
+    rec.els.push(el);
+    fillNote(el, rec);
+    return el;
+  }
+  function fillNote(el, rec) {
+    var n = rec.n;
+    el.textContent = '';
+    el.classList.remove('editing');
+    var hd = h('div', 'nh'), who = h('span', 'who');
+    if (window.diffmapBadges) who.appendChild(window.diffmapBadges.avatar(n.author, 'sm'));
+    who.appendChild(h('b', '', n.author.name));
+    var meta = ['@' + n.author.username, when(n.createdAt), rec.edited ? 'edited' : ''].filter(Boolean);
+    who.appendChild(document.createTextNode(' ' + meta.join(' · ')));
+    hd.appendChild(who);
+    if (!M.readOnly) {
+      var acts = h('span', 'nact');
+      var react = iconBtn('eadd', 'Add reaction', ICON.smile);
+      react.addEventListener('click', function () { openPicker(react, rec); });
+      acts.appendChild(react);
+      if (mine(n.author)) {
+        var ed = iconBtn('', 'Edit comment', ICON.edit);
+        ed.addEventListener('click', function () { startEdit(el, rec); });
+        acts.appendChild(ed);
+      }
+      var more = iconBtn('', 'More actions', ICON.more);
+      more.setAttribute('aria-haspopup', 'menu');
+      more.addEventListener('click', function () { openMenu(more, rec, el); });
+      acts.appendChild(more);
+      hd.appendChild(acts);
+    }
+    el.appendChild(hd);
     var body = h('div', 'nb', n.body);
     body.dir = 'auto'; // Arabic and Hebrew comments read right to left
-    d.appendChild(body);
-    return d;
+    el.appendChild(body);
+    var aw = awardsEl(rec);
+    if (aw) el.appendChild(aw);
   }
-  function threadEl(d) {
-    var t = h('div', 'thread' + (d.resolved ? ' resolved' : ''));
-    t.dataset.id = d.id;
-    if (d.resolved) t.title = 'Resolved';
-    d.notes.forEach(function (n) { t.appendChild(noteEl(n)); });
-    if (M.readOnly) return t; // view mode: read the thread, answer on the host
-    var rb = h('button', 'link', 'Reply');
-    rb.type = 'button';
-    rb.addEventListener('click', function () {
-      var c = composer({
-        label: 'Reply',
-        submit: function (body) { return post('/discussions/' + encodeURIComponent(d.id) + '/notes', { body: body }); },
-        done: function (note) { t.insertBefore(noteEl(note), c); c.replaceWith(rb); },
-        cancel: function () { c.replaceWith(rb); }
-      });
-      rb.replaceWith(c);
-      c.querySelector('textarea').focus();
+  function redraw(rec) {
+    rec.els.forEach(function (el) { if (!el.classList.contains('editing')) fillNote(el, rec); });
+  }
+
+  function awardsEl(rec) {
+    var list = rec.n.awards || [];
+    if (!list.length) return null;
+    var w = h('div', 'awards');
+    list.forEach(function (a) {
+      var me = a.users.some(mine);
+      var b = h('button', 'aw' + (me ? ' me' : ''));
+      b.type = 'button';
+      b.appendChild(h('span', 'e', emoji(a.name)));
+      b.appendChild(h('span', 'c', String(a.users.length)));
+      b.title = names(a.users) + ' reacted with :' + a.name + ':';
+      b.setAttribute('aria-pressed', String(me));
+      if (M.readOnly) b.disabled = true;
+      else b.addEventListener('click', function () { toggleAward(rec, a.name, !me); });
+      w.appendChild(b);
     });
-    t.appendChild(rb);
+    if (!M.readOnly) {
+      var add = iconBtn('eadd', 'Add reaction', ICON.smile);
+      add.addEventListener('click', function () { openPicker(add, rec); });
+      w.appendChild(add);
+    }
+    return w;
+  }
+
+  /** Give or take back a reaction: shown at once, then set to what GitLab says. */
+  function toggleAward(rec, name, on) {
+    var before = rec.n.awards || [];
+    var me = { name: M.user.name, username: M.user.username, avatarUrl: M.user.avatarUrl };
+    var after = before.map(function (a) {
+      return { name: a.name, users: a.name === name ? a.users.filter(function (u) { return !mine(u); }) : a.users };
+    });
+    var g = after.filter(function (a) { return a.name === name; })[0];
+    if (on) { if (!g) after.push(g = { name: name, users: [] }); g.users.push(me); }
+    rec.n.awards = after.filter(function (a) { return a.users.length; });
+    redraw(rec);
+    send('POST', '/notes/' + rec.n.id + '/award', { name: name, on: on }).then(function (r) {
+      rec.n.awards = r.awards;
+      redraw(rec);
+    }, function (e) {
+      rec.n.awards = before;
+      redraw(rec);
+      toast(e.message);
+    });
+  }
+
+  function startEdit(el, rec) {
+    if (el.classList.contains('editing')) return;
+    el.classList.add('editing');
+    qa('.nb, .awards', el).forEach(function (x) { x.hidden = true; });
+    var c = composer({
+      label: 'Save changes',
+      value: rec.n.body,
+      submit: function (body) { return send('PUT', '/notes/' + rec.n.id, { body: body }); },
+      done: function (note) {
+        rec.n.body = note.body;
+        rec.edited = true;
+        el.classList.remove('editing');
+        redraw(rec);
+        indexThreads();
+      },
+      cancel: function () { fillNote(el, rec); }
+    });
+    el.appendChild(c);
+    var ta = c.querySelector('textarea');
+    ta.focus();
+    ta.setSelectionRange(ta.value.length, ta.value.length);
+  }
+
+  function deleteNote(rec) {
+    confirmBox('Delete comment?', 'Are you sure you want to delete this comment?', 'Delete comment').then(function (ok) {
+      if (!ok) return;
+      send('DELETE', '/notes/' + rec.n.id, {}).then(function () {
+        var d = rec.d;
+        d.notes = d.notes.filter(function (x) { return x.id !== rec.n.id; });
+        rec.els.forEach(function (el) { el.remove(); });
+        delete notesById[rec.n.id];
+        if (!d.notes.length) removeThread(d);
+        indexThreads();
+        toast('Comment deleted.');
+      }, function (e) { toast(e.message); });
+    });
+  }
+
+  /** A thread whose last comment was deleted goes away everywhere it shows. */
+  function removeThread(d) {
+    var rec = threadsById[d.id];
+    if (!rec) return;
+    rec.els.forEach(function (t) {
+      var row = t.previousElementSibling;
+      while (row && (row.classList.contains('thread') || row.classList.contains('composer'))) row = row.previousElementSibling;
+      var li = act && t.parentNode && t.parentNode.parentNode === act ? t.parentNode : null;
+      (li || t).remove();
+      if (row && row.classList.contains('dl')) {
+        var n = row.nextElementSibling;
+        if (!n || !n.classList.contains('thread')) row.classList.remove('has-c');
+      }
+    });
+    delete threadsById[d.id];
+    bump(-1);
+    if (act && !act.children.length) act.appendChild(h('li', 'nil', 'No comments or approvals yet.'));
+  }
+
+  function paintResolved(d) {
+    var rec = threadsById[d.id];
+    rec.els.forEach(function (t) {
+      t.classList.toggle('resolved', !!d.resolved);
+      t.title = d.resolved ? 'Resolved' : '';
+    });
+    rec.rsv.forEach(function (b) { b.textContent = d.resolved ? 'Reopen thread' : 'Resolve thread'; });
+  }
+
+  /** A new reply shows in every copy of its thread. */
+  function addNote(d, note, except) {
+    threadsById[d.id].els.forEach(function (t) {
+      if (t === except) return;
+      t.insertBefore(noteEl(note, d), t.querySelector(':scope > .tfoot, :scope > .composer'));
+    });
+  }
+
+  function threadEl(d) {
+    var rec = threadsById[d.id];
+    if (!rec) rec = threadsById[d.id] = { d: d, els: [], rsv: [] };
+    var t = h('div', 'thread');
+    t.dataset.id = d.id;
+    rec.els.push(t);
+    d.notes.forEach(function (n) { t.appendChild(noteEl(n, d)); });
+    if (!M.readOnly) { // view mode: read the thread, answer on the host
+      var foot = h('div', 'tfoot');
+      var rb = h('button', 'link', 'Reply…');
+      rb.type = 'button';
+      rb.addEventListener('click', function () {
+        var c = composer({
+          label: 'Reply',
+          submit: function (body) { return post('/discussions/' + encodeURIComponent(d.id) + '/notes', { body: body }); },
+          done: function (note) {
+            d.notes.push(note);
+            t.insertBefore(noteEl(note, d), c);
+            addNote(d, note, t);
+            c.replaceWith(foot);
+            indexThreads();
+          },
+          cancel: function () { c.replaceWith(foot); }
+        });
+        foot.replaceWith(c);
+        c.querySelector('textarea').focus();
+      });
+      foot.appendChild(rb);
+      if (d.resolvable) {
+        var rs = h('button', 'hbtn rsv');
+        rs.type = 'button';
+        rs.addEventListener('click', function () {
+          rs.disabled = true;
+          send('POST', '/discussions/' + encodeURIComponent(d.id) + '/resolve', { resolved: !d.resolved }).then(function (r) {
+            d.resolved = r.resolved;
+            paintResolved(d);
+            indexThreads();
+          }, function (e) { toast(e.message); }).then(function () { rs.disabled = false; });
+        });
+        rec.rsv.push(rs);
+        foot.appendChild(rs);
+      }
+      t.appendChild(foot);
+    }
+    paintResolved(d);
     return t;
   }
 
-  /** A comment box. opts: label, hint, submit(body) -> Promise, done(result), cancel(). */
+  /** A comment box. opts: label, hint, value, submit(body) -> Promise, done(result), cancel(). */
   function composer(opts) {
     var c = h('div', 'composer');
     var ta = h('textarea');
     ta.placeholder = 'Write a comment… (Markdown, Ctrl+Enter to send)';
     ta.setAttribute('aria-label', 'Comment');
     ta.dir = 'auto';
+    if (opts.value) ta.value = opts.value;
     c.appendChild(ta);
     if (opts.hint) c.appendChild(h('div', 'hint', opts.hint));
     var row = h('div', 'row');
@@ -155,8 +469,8 @@ export const MR_CLIENT_SCRIPT = `
   }
 
   var count = M.discussions.length;
-  function bump() {
-    count++;
+  function bump(by) {
+    count += by === undefined ? 1 : by;
     var el = byId('ccount');
     if (el) el.textContent = count;
     indexThreads();
@@ -169,7 +483,7 @@ export const MR_CLIENT_SCRIPT = `
   if (M.readOnly) how.textContent = 'This diffmap is view-only. To comment, open the review in ' + M.hostName + '.';
   else {
     how.appendChild(h('span', 'plus', '+'));
-    how.appendChild(document.createTextNode('To comment on a line, point at it in the code and click the blue + or its line number. To comment on a whole file, click Comment next to its name. Click Reply under a thread to answer it.'));
+    how.appendChild(document.createTextNode('To comment on a line, point at it in the code and click the blue + or its line number. To comment on a whole file, click Comment next to its name. Click Reply under a thread to answer it; the buttons at the right of a comment react to it, or edit or delete your own.'));
   }
   pane.appendChild(how);
   var onLines = h('div');
@@ -257,6 +571,7 @@ export const MR_CLIENT_SCRIPT = `
         c.replaceWith(threadEl(r.discussion));
         row.classList.add('has-c');
         bump();
+        ovAdd(r.discussion);
         if (r.fallback && !info.outside) toast(M.hostName + " can't attach a comment to this line, so it was posted as a general comment that quotes it.");
       },
       cancel: function () { c.remove(); }
@@ -281,6 +596,7 @@ export const MR_CLIENT_SCRIPT = `
       done: function (r) {
         c.replaceWith(threadEl(r.discussion));
         bump();
+        ovAdd(r.discussion);
         if (r.fallback) toast(M.hostName + " can't attach a comment to a file here, so it was posted as a general comment that names the file.");
       },
       cancel: function () { c.remove(); }
@@ -556,23 +872,23 @@ export const MR_CLIENT_SCRIPT = `
   /** One comment thread in the activity; one on code says where, and goes there. */
   function ovAdd(d) {
     if (!act) return;
-    var li = h('li'), t = h('div', 'thread' + (d.resolved ? ' resolved' : ''));
+    var empty = act.querySelector('li.nil');
+    if (empty) empty.remove();
+    var li = h('li'), t = threadEl(d);
     if (d.position) {
-      var row = rowFor(d.position), card = cardByPath[d.position.path];
       var where = h('span', 'where', 'on ');
       var b = h('button', '', G.lp(d.position.path) + (onFile(d.position) ? '' : ':' + (d.position.newLine !== null ? d.position.newLine : d.position.oldLine)));
       b.type = 'button';
       b.addEventListener('click', function () {
         setTab('ch');
-        var target = row || card;
+        var target = rowFor(d.position) || cardByPath[d.position.path];
         if (!target) return;
         G.setShut(target.closest('.fsec'), false);
         G.reveal(target);
       });
       where.appendChild(b);
-      t.appendChild(where);
+      t.insertBefore(where, t.firstChild);
     }
-    d.notes.forEach(function (n) { t.appendChild(noteEl(n)); });
     li.appendChild(t);
     act.appendChild(li);
   }
@@ -599,8 +915,6 @@ export const MR_CLIENT_SCRIPT = `
       submit: function (body) { return post('/discussions', { body: body }); },
       done: function (r) {
         genList.appendChild(threadEl(r.discussion)); bump();
-        var empty = act && act.querySelector('li.nil');
-        if (empty) empty.remove();
         ovAdd(r.discussion);
         c.replaceWith(ovBox());
       },
@@ -609,6 +923,303 @@ export const MR_CLIENT_SCRIPT = `
     return c;
   }
   if (ovnew && !M.readOnly) ovnew.appendChild(ovBox());
+
+  // ── the stack, the merge box, reviewers' states and Request changes (filled from /state) ──
+  M.reviewerStates = {}; // username -> GitLab's review state
+  var REVIEW_STATE = {
+    approved: ['Approved', 'ok'], requested_changes: ['Requested changes', 'bad'],
+    reviewed: ['Reviewed', ''], review_started: ['Reviewing', '']
+  };
+  function setReviewers(list) {
+    if (!list) return;
+    M.reviewerStates = {};
+    list.forEach(function (r) { M.reviewerStates[r.user.username] = r.state; });
+    M.reviewers = list.map(function (r) { return r.user; }); // GitLab's own list, with anyone just added
+    reviewEvents(list);
+    if (side && B) render();
+  }
+  /** "X requested changes", in the activity, like the approvals. */
+  function reviewEvents(list) {
+    if (!act) return;
+    qa('li.ev.rc', act).forEach(function (li) { li.remove(); });
+    list.filter(function (r) { return r.state === 'requested_changes'; }).forEach(function (r) {
+      var empty = act.querySelector('li.nil');
+      if (empty) empty.remove();
+      var li = h('li', 'ev rc'), ic = h('span', 'no');
+      ic.innerHTML = '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 7v6M12 16.5v.5"></path></svg>';
+      li.appendChild(ic);
+      var txt = h('span');
+      txt.appendChild(h('b', '', r.user.name));
+      txt.appendChild(document.createTextNode(' requested changes'));
+      li.appendChild(txt);
+      act.insertBefore(li, act.firstChild);
+    });
+  }
+
+  /** Where diffmap shows another merge request of this project. */
+  function mapUrl(iid) { return location.pathname.replace(/\\/\\d+\\/?$/, '/' + iid); }
+
+  function renderStack(stack) {
+    var box = byId('ovstack');
+    if (!box || !stack || stack.length < 2) return;
+    var at = 0;
+    stack.forEach(function (s, i) { if (s.iid === M.iid) at = i; });
+    box.textContent = '';
+    var head = h('h3');
+    head.appendChild(document.createTextNode('Stack'));
+    head.appendChild(h('span', 'cnt', (at + 1) + ' of ' + stack.length));
+    box.appendChild(head);
+    box.appendChild(h('p', 'hint', 'Each merge request targets the branch of the one below it. Merge from the bottom up.'));
+    var ol = h('ol', 'stk');
+    // Top of the stack first, like a pile; the bottom one targets the default branch.
+    stack.slice().reverse().forEach(function (s) {
+      var li = h('li', s.iid === M.iid ? 'cur' : '');
+      var a = h(s.iid === M.iid ? 'span' : 'a', 'si');
+      if (s.iid !== M.iid) { a.href = mapUrl(s.iid); a.title = 'Open ' + M.refPrefix + s.iid + ' in diffmap'; }
+      else a.setAttribute('aria-current', 'page');
+      a.appendChild(h('span', 'dot'));
+      var t = h('span', 'st');
+      var top = h('span', 'tt');
+      top.appendChild(h('span', 'sref', M.refPrefix + s.iid));
+      top.appendChild(h('bdi', '', ' ' + s.title));
+      if (s.draft) top.appendChild(h('span', 'pill', 'Draft'));
+      t.appendChild(top);
+      t.appendChild(h('span', 'br', s.sourceBranch + ' → ' + s.targetBranch));
+      a.appendChild(t);
+      li.appendChild(a);
+      ol.appendChild(li);
+    });
+    box.appendChild(ol);
+    box.hidden = false;
+    // In the title too, for the Changes tab.
+    var m = byId('mrmeta');
+    if (m && !m.querySelector('.stkpill')) {
+      var p = h('span', 'pill stkpill', 'Stack ' + (at + 1) + '/' + stack.length);
+      p.title = stack.map(function (s) { return M.refPrefix + s.iid + (s.iid === M.iid ? ' (this one)' : ''); }).join(' → ');
+      m.insertBefore(p, m.firstChild);
+    }
+  }
+
+  // ── the merge box ──
+  var mbox = byId('ovmerge'), checks = 0, conflictFiles;
+  var BLOCKED = {
+    not_approved: 'It needs more approvals before it can be merged.',
+    draft_status: "It's a draft. Mark it as ready in " + M.hostName + ' to merge it.',
+    discussions_not_resolved: 'All threads must be resolved before it can be merged.',
+    ci_must_pass: 'The pipeline must succeed before it can be merged.',
+    ci_still_running: 'The pipeline is still running.',
+    need_rebase: 'The source branch is behind ' + M.targetBranch + ' and must be rebased first.',
+    requested_changes: 'A reviewer requested changes. It can be merged once they approve or remove their request.',
+    blocked_status: 'Other merge requests must be merged first.',
+    not_open: 'It is not open.',
+    commits_status: 'The source branch has no commits, or does not exist.',
+    jira_association_missing: 'The title or description must name a Jira issue.',
+    external_status_checks: 'External status checks must pass first.',
+    security_policy_violations: 'Security policies must be satisfied first.',
+    merge_request_blocked: 'Another merge request blocks it.',
+    locked_paths: 'It changes files someone has locked.',
+    locked_lfs_files: 'It changes LFS files someone has locked.',
+    title_regex: "Its title doesn't match the project's rules."
+  };
+  var CHECKING = /^(checking|unchecked|preparing|approvals_syncing|cannot_be_merged_recheck)$/;
+  function mrow(icon, title, text) {
+    var r = h('div', 'mrow'), ic = h('span', 'mic ' + icon);
+    ic.setAttribute('aria-hidden', 'true');
+    r.appendChild(ic);
+    var t = h('div', 'mtx');
+    t.appendChild(h('b', '', title));
+    if (text) t.appendChild(h('div', 'msub', text));
+    r.appendChild(t);
+    return r;
+  }
+  function gitlabLink(text, path) {
+    var a = h('a', 'hbtn', text);
+    a.href = M.webUrl + (path || '');
+    a.target = '_blank';
+    a.rel = 'noopener';
+    return a;
+  }
+  function renderMerge(ms) {
+    if (!mbox) return;
+    mbox.textContent = '';
+    mbox.className = 'ovcard mbox';
+    if (!ms) { mbox.appendChild(mrow('wait', "Can't tell whether it can be merged", 'Look in ' + M.hostName + '.')); return; }
+    showConflictPill(ms.hasConflicts || ms.status === 'conflict');
+    if (ms.state !== 'opened') { // nothing left to approve or ask for
+      ['approve', 'reqchg'].forEach(function (id) { var b = byId(id); if (b) b.hidden = true; });
+    }
+    if (ms.state === 'merged') {
+      mbox.classList.add('merged');
+      var by = ms.mergedBy ? ' by ' + ms.mergedBy.name : '';
+      mbox.appendChild(mrow('merged', 'Merged' + by, ms.mergedAt ? when(ms.mergedAt) : ''));
+      return;
+    }
+    if (ms.state !== 'opened') { mbox.appendChild(mrow('bad', 'Closed', 'This merge request was closed without merging.')); return; }
+    if (ms.autoMerge) {
+      mbox.appendChild(mrow('wait', 'Set to merge when the pipeline succeeds', 'To cancel it, open the merge request in ' + M.hostName + '.'));
+      return;
+    }
+    if (ms.hasConflicts || ms.status === 'conflict') { renderConflicts(ms); return; }
+    if (CHECKING.test(ms.status)) {
+      mbox.appendChild(mrow('wait', 'Checking whether it can be merged…'));
+      if (checks++ < 6) setTimeout(loadState, 2000 * checks);
+      return;
+    }
+    var newer = ms.headSha && M.headSha && ms.headSha !== M.headSha;
+    var ready = ms.status === 'mergeable' || ms.status === 'can_be_merged';
+    var pipeline = ms.status === 'ci_must_pass' || ms.status === 'ci_still_running';
+    if (ready) mbox.classList.add('ok');
+    mbox.appendChild(ready
+      ? mrow('ok', 'Ready to merge into ' + ms.targetBranch)
+      : mrow(pipeline ? 'wait' : 'warn', 'Merge blocked', BLOCKED[ms.status] || (M.hostName + " says it can't be merged yet (" + ms.status.replace(/_/g, ' ') + ').')));
+    if (newer) {
+      mbox.appendChild(h('p', 'mnote', 'New commits were pushed since this page loaded. Reload it and review them before merging.'));
+      return;
+    }
+    if (ms.status === 'need_rebase') { var nr = h('div', 'mact'); nr.appendChild(gitlabLink('Rebase in ' + M.hostName)); mbox.appendChild(nr); }
+    if (!ready && !pipeline) return;
+    if (!ms.canMerge) {
+      mbox.appendChild(h('p', 'mnote', "You can't merge into " + ms.targetBranch + '. Someone with the Developer role or more on it can.'));
+      return;
+    }
+    if (M.readOnly) return;
+    var actsRow = h('div', 'mact');
+    function opt(label, on) {
+      var l = h('label', 'mopt'), cb = h('input');
+      cb.type = 'checkbox'; cb.checked = !!on;
+      l.appendChild(cb); l.appendChild(document.createTextNode(' ' + label));
+      actsRow.appendChild(l);
+      return cb;
+    }
+    var go = h('button', 'hbtn primary', ready ? 'Merge' : 'Set to auto-merge');
+    go.type = 'button';
+    go.title = ready ? 'Merge into ' + ms.targetBranch + ' now' : 'Merge into ' + ms.targetBranch + ' when the pipeline succeeds';
+    actsRow.appendChild(go);
+    var del = opt('Delete source branch', ms.removeSourceBranch), squash = opt('Squash commits', ms.squash);
+    var err = h('span', 'err');
+    actsRow.appendChild(err);
+    go.addEventListener('click', function () {
+      go.disabled = true;
+      go.textContent = ready ? 'Merging…' : 'Setting…';
+      err.textContent = '';
+      post('/merge', { sha: M.headSha, squash: squash.checked, removeSourceBranch: del.checked, whenPipelineSucceeds: !ready }).then(function (r) {
+        toast(r.merge.state === 'merged' ? 'Merged into ' + ms.targetBranch + '.' : 'It will merge when the pipeline succeeds.');
+        renderMerge(r.merge);
+        if (r.merge.state !== 'merged' && !r.merge.autoMerge) setTimeout(loadState, 2000);
+      }, function (e) {
+        err.textContent = e.message;
+        go.disabled = false;
+        go.textContent = ready ? 'Merge' : 'Set to auto-merge';
+      });
+    });
+    mbox.appendChild(actsRow);
+  }
+
+  function renderConflicts(ms) {
+    mbox.classList.add('bad');
+    mbox.appendChild(mrow('bad', 'Merge conflicts',
+      'This branch has conflicts with ' + ms.targetBranch + ' that must be resolved before it can be merged.'));
+    var list = h('div', 'mfiles');
+    mbox.appendChild(list);
+    function fill(files) {
+      list.textContent = '';
+      if (files === undefined) { list.appendChild(h('p', 'mnote', 'Finding the files that conflict…')); return; }
+      if (!files || !files.length) return;
+      list.appendChild(h('p', 'mnote', files.length === 1 ? 'This file conflicts:' : 'These ' + files.length + ' files conflict:'));
+      var ul = h('ul');
+      files.slice(0, 50).forEach(function (f) {
+        var li = h('li'), card = cardByPath[f];
+        if (card) {
+          var b = h('button', 'mono', G.lp(f));
+          b.type = 'button';
+          b.title = 'Show its changes';
+          b.addEventListener('click', function () { setTab('ch'); G.setShut(card, false); G.reveal(card); });
+          li.appendChild(b);
+        } else li.appendChild(h('span', 'mono', G.lp(f)));
+        ul.appendChild(li);
+      });
+      if (files.length > 50) ul.appendChild(h('li', 'nil', 'and ' + (files.length - 50) + ' more'));
+      list.appendChild(ul);
+    }
+    fill(conflictFiles);
+    if (conflictFiles === undefined) get('/conflicts').then(function (j) { conflictFiles = j.files; fill(conflictFiles); }, function () { conflictFiles = null; fill(null); });
+    var row = h('div', 'mact');
+    row.appendChild(gitlabLink('Resolve in ' + M.hostName, '/conflicts'));
+    row.appendChild(h('span', 'mnote', 'or merge ' + ms.targetBranch + ' into your branch locally, fix the files and push.'));
+    mbox.appendChild(row);
+  }
+  function showConflictPill(on) {
+    var m = byId('mrmeta'), p = m && m.querySelector('.cfpill');
+    if (on && m && !p) {
+      p = h('button', 'pill bad cfpill', 'Merge conflicts');
+      p.type = 'button';
+      p.title = 'Show the conflicts in the Overview';
+      p.addEventListener('click', function () { setTab('ov'); if (mbox) mbox.scrollIntoView({ block: 'center' }); });
+      m.appendChild(p);
+    } else if (!on && p) p.remove();
+  }
+
+  function loadState() {
+    return get('/state').then(function (j) {
+      renderStack(j.stack);
+      renderMerge(j.merge);
+      setReviewers(j.reviewers);
+    }, function () { renderMerge(null); });
+  }
+
+  // ── Request changes: a comment that says what must change, posted as a review ──
+  var rq = byId('reqchg');
+  if (rq) rq.addEventListener('click', function () {
+    var dlg = h('dialog', 'cdlg rqdlg');
+    dlg.setAttribute('aria-label', 'Request changes');
+    dlg.appendChild(h('h2', '', 'Request changes'));
+    var body = h('div', 'dbody');
+    body.appendChild(h('p', '', 'Say what needs to change. It is posted as a comment, and ' + M.hostName +
+      ' shows you as requesting changes, which blocks merging until you approve. You are added as a reviewer if you aren’t one.'));
+    var ta = h('textarea');
+    ta.placeholder = 'What needs to change? (Markdown)';
+    ta.setAttribute('aria-label', 'What needs to change');
+    ta.dir = 'auto';
+    body.appendChild(ta);
+    var err = h('div', 'err');
+    body.appendChild(err);
+    dlg.appendChild(body);
+    var row = h('div', 'row');
+    var no = h('button', 'hbtn', 'Cancel'), ok = h('button', 'hbtn danger', 'Request changes');
+    no.type = ok.type = 'button';
+    row.appendChild(no); row.appendChild(ok);
+    dlg.appendChild(row);
+    function close() { dlg.close(); }
+    function send() {
+      var text = ta.value.trim();
+      if (!text) { err.textContent = 'Say what needs to change.'; ta.focus(); return; }
+      ok.disabled = no.disabled = true;
+      ok.textContent = 'Sending…';
+      err.textContent = '';
+      post('/request_changes', { body: text }).then(function (r) {
+        close();
+        if (r.discussion) { genList.appendChild(threadEl(r.discussion)); bump(); ovAdd(r.discussion); }
+        if (r.approvals) showApprovals(r.approvals);
+        setReviewers(r.reviewers);
+        loadState();
+        toast(r.applied ? 'Changes requested.' : 'Your comment is posted, but this ' + M.hostName + " can't mark it as requesting changes (that needs a newer " + M.hostName + ').');
+      }, function (e) {
+        err.textContent = e.message;
+        ok.disabled = no.disabled = false;
+        ok.textContent = 'Request changes';
+      });
+    }
+    no.addEventListener('click', close);
+    ok.addEventListener('click', send);
+    ta.addEventListener('keydown', function (e) { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) send(); });
+    dlg.addEventListener('keydown', function (e) { if (e.key === 'Escape') e.stopPropagation(); });
+    dlg.addEventListener('close', function () { dlg.remove(); });
+    document.body.appendChild(dlg);
+    dlg.showModal();
+    ta.focus();
+  });
+
+  loadState(); // answers after this script has run, so everything below is set up
 
   // ── details, in the Overview: pipeline, approvals, assignees, reviewers, labels, participants ──
   var side = byId('mrside'), B = window.diffmapBadges;
@@ -773,7 +1384,16 @@ export const MR_CLIENT_SCRIPT = `
       }
     });
     section('Assignees', userPicker('assignees', 'assigneeIds'), users(function () { return M.assignees; }, 'None'));
-    section('Reviewers', userPicker('reviewers', 'reviewerIds'), users(function () { return M.reviewers; }, 'None'));
+    section('Reviewers', userPicker('reviewers', 'reviewerIds'), function (body) {
+      if (!M.reviewers.length) return body.appendChild(none('None'));
+      var w = h('div', 'ppl');
+      M.reviewers.forEach(function (u) {
+        var r = person(u), st = REVIEW_STATE[M.reviewerStates[u.username]];
+        if (st) r.appendChild(h('span', 'rst ' + st[1], st[0]));
+        w.appendChild(r);
+      });
+      body.appendChild(w);
+    });
     section('Labels', function (body) {
       picker(body, {
         placeholder: 'Search labels',

@@ -608,6 +608,10 @@ export function renderHtml(
       ? {
           apiBase: mrPage.apiBase,
           webUrl: mrPage.mr.webUrl,
+          iid: mrPage.mr.iid,
+          headSha: mrPage.mr.diffRefs.headSha,
+          targetBranch: mrPage.mr.targetBranch,
+          refPrefix: mrPage.refPrefix ?? "!",
           user: mrPage.user,
           approvals: mrPage.approvals,
           discussions: mrPage.discussions,
@@ -745,7 +749,7 @@ function mrActions(p: MrPage): string {
   const disabled = !a.userHasApproved && !a.userCanApprove ? " disabled title=\"You can't approve this merge request\"" : "";
   return `${approvedNote}
     <a class="hbtn" href="${esc(p.mr.webUrl)}">Open in ${esc(p.hostName ?? "GitLab")}</a>
-    ${p.readOnly ? `<span class="pill" title="This diffmap is view-only: comment and approve in ${esc(p.hostName ?? "GitLab")}">View only</span>` : `<button class="hbtn ${a.userHasApproved ? "" : "primary"}" id="approve" type="button" aria-pressed="${a.userHasApproved}"${disabled}>${label}</button>`}`;
+    ${p.readOnly ? `<span class="pill" title="This diffmap is view-only: comment and approve in ${esc(p.hostName ?? "GitLab")}">View only</span>` : `<button class="hbtn" id="reqchg" type="button" title="Post a comment that says what must change, and block merging until it does">Request changes</button><button class="hbtn ${a.userHasApproved ? "" : "primary"}" id="approve" type="button" aria-pressed="${a.userHasApproved}"${disabled}>${label}</button>`}`;
 }
 
 /**
@@ -762,11 +766,13 @@ function overviewHtml(p: MrPage, n: { files: number; add: number; del: number; s
         <div class="ovch">${avatarHtml(p.mr.author)}<span><b>${esc(p.mr.author.name)}</b> opened this merge request${p.mr.createdAt ? ` <time datetime="${esc(p.mr.createdAt)}"></time>` : ""}</span></div>
         ${desc ? `<div class="ovdesc" dir="auto">${esc(desc)}</div>` : `<div class="ovdesc nil">No description.</div>`}
       </section>
+      <section class="ovcard mbox" id="ovmerge" aria-label="Merge" aria-live="polite"><div class="mrow"><span class="mic wait" aria-hidden="true"></span><div class="mtx"><b>Checking whether it can be merged…</b></div></div></section>
       <h2 class="ovh">Activity</h2>
       <ol class="ovact" id="ovact"></ol>
       <div id="ovnew"></div>
     </div>
     <div class="ovside">
+      <section class="ovcard ovstack" id="ovstack" aria-label="Stack" hidden></section>
       <section class="ovcard ovsum" aria-label="Changes">
         <h3>Changes</h3>
         <div>${files} · <span class="add">+${n.add}</span> <span class="del">−${n.del}</span> · ${n.symbols} symbol${n.symbols === 1 ? "" : "s"}</div>

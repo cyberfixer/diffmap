@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { GitLabClient, toLabel } from "../src/infrastructure/gitlab/gitlab-client.js";
 import { GitLabOAuth, pkcePair } from "../src/infrastructure/gitlab/gitlab-oauth.js";
-import { GitRepoCache, parseGitProgress, receivedBytes } from "../src/infrastructure/git/git-repo-cache.js";
+import { GitRepoCache, parseGitProgress, parseMergeTree, receivedBytes } from "../src/infrastructure/git/git-repo-cache.js";
 import { ReviewMergeRequestUseCase, quoteLine } from "../src/application/use-cases/review-merge-request.js";
 import {
   PositionRejectedError,
@@ -29,6 +29,7 @@ function fakeFetch(routes: Record<string, (body: unknown) => [number, unknown] |
     const route = routes[`${method} ${path}`];
     const [status, data, extra] = route ? route(body && body.startsWith("{") ? JSON.parse(body) : body) : [404, { message: "404" }];
     if (data instanceof Uint8Array) return new Response(data, { status });
+    if (status === 204) return new Response(null, { status });
     return new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json", ...(extra ?? {}) } });
   }) as typeof fetch;
   return { impl, calls };
@@ -117,6 +118,205 @@ describe("GitLabClient", () => {
     expect(ds[0].position).toEqual({ path: "src/config.ts", oldLine: null, newLine: 2 });
     expect(ds[0].resolved).toBe(false);
     expect(ds[1].position).toBeNull();
+  });
+
+  it("reads the reactions on comments in one GraphQL query", async () => {
+    const queries: unknown[] = [];
+    const f = fakeFetch({
+      [`GET ${MR_PATH}/discussions?per_page=100&page=1`]: () => [200, [
+        { id: "d1", notes: [{ id: 5, body: "Why?", system: false, resolvable: true, resolved: true, author: { name: "Ali", username: "ali" }, created_at: "t" }] },
+        { id: "d2", notes: [{ id: 6, body: "LGTM", system: false, author: { name: "Ali", username: "ali" }, created_at: "t" }] },
+      ]],
+      "POST /api/graphql": (body) => {
+        queries.push((body as { variables: unknown }).variables);
+        return [200, { data: { project: { mergeRequest: { notes: {
+          pageInfo: { hasNextPage: false, endCursor: null },
+          nodes: [
+            { id: "gid://gitlab/DiscussionNote/5", awardEmoji: { nodes: [
+              { name: "thumbsup", user: { name: "Sara K", username: "sara", avatarUrl: "/uploads/-/system/user/avatar/3/a.png" } },
+              { name: "tada", user: { name: "Omar", username: "omar", avatarUrl: null } },
+              { name: "thumbsup", user: { name: "Omar", username: "omar", avatarUrl: null } },
+            ] } },
+            { id: "gid://gitlab/Note/6", awardEmoji: { nodes: [] } },
+          ],
+        } } } } }];
+      },
+    });
+    const ds = await new GitLabClient("https://gitlab.test", async () => "t", f.impl).listDiscussions("team/api", 42);
+
+    expect(queries).toEqual([{ path: "team/api", iid: "42", after: null }]);
+    expect(ds[0].resolvable).toBe(true);
+    expect(ds[1].resolvable).toBe(false);
+    expect(ds[0].notes[0].awards).toEqual([
+      { name: "thumbsup", users: [
+        { name: "Sara K", username: "sara", avatarUrl: "/uploads/-/system/user/avatar/3/a.png" },
+        { name: "Omar", username: "omar" },
+      ] },
+      { name: "tada", users: [{ name: "Omar", username: "omar" }] },
+    ]);
+    expect(ds[1].notes[0].awards).toEqual([]);
+  });
+
+  it("reads reactions one comment at a time where GraphQL has none, and never fails the page over them", async () => {
+    const f = fakeFetch({
+      [`GET ${MR_PATH}/discussions?per_page=100&page=1`]: () => [200, [
+        { id: "d1", notes: [
+          { id: 5, body: "Why?", system: false, author: { name: "Ali", username: "ali" }, created_at: "t" },
+          { id: 6, body: "Because", system: false, author: { name: "Sara", username: "sara" }, created_at: "t" },
+        ] },
+      ]],
+      // An older GitLab: no awardEmoji on notes.
+      "POST /api/graphql": () => [200, { errors: [{ message: "Field 'awardEmoji' doesn't exist on type 'Note'" }] }],
+      [`GET ${MR_PATH}/notes/5/award_emoji?per_page=100`]: () => [200, [{ id: 1, name: "eyes", user: { name: "Sara", username: "sara" } }]],
+      [`GET ${MR_PATH}/notes/6/award_emoji?per_page=100`]: () => [500, {}],
+    });
+    const ds = await new GitLabClient("https://gitlab.test", async () => "t", f.impl).listDiscussions("team/api", 42);
+    expect(ds[0].notes[0].awards).toEqual([{ name: "eyes", users: [{ name: "Sara", username: "sara" }] }]);
+    expect(ds[0].notes[1].awards).toEqual([]);
+  });
+
+  it("gives and takes back the signed-in user's reaction, once", async () => {
+    let awards = [{ id: 70, name: "thumbsup", user: { name: "Sara", username: "sara" } }];
+    const f = fakeFetch({
+      "GET /api/v4/user": () => [200, { name: "Ali", username: "ali" }],
+      [`GET ${MR_PATH}/notes/5/award_emoji?per_page=100`]: () => [200, awards],
+      [`POST ${MR_PATH}/notes/5/award_emoji`]: (b) => {
+        const a = { id: 71, name: (b as { name: string }).name, user: { name: "Ali", username: "ali" } };
+        awards = [...awards, a];
+        return [201, a];
+      },
+      [`DELETE ${MR_PATH}/notes/5/award_emoji/71`]: () => ((awards = awards.filter((a) => a.id !== 71)), [204, null]),
+    });
+    const gl = new GitLabClient("https://gitlab.test", async () => "t", f.impl);
+
+    expect(await gl.setAward("team/api", 42, 5, "thumbsup", true)).toEqual([
+      { name: "thumbsup", users: [{ name: "Sara", username: "sara" }, { name: "Ali", username: "ali" }] },
+    ]);
+    // Already given: nothing is sent again.
+    await gl.setAward("team/api", 42, 5, "thumbsup", true);
+    expect(f.calls.filter((c) => c.method === "POST")).toHaveLength(1);
+    // Taking it back removes only Ali's, not Sara's.
+    expect(await gl.setAward("team/api", 42, 5, "thumbsup", false)).toEqual([{ name: "thumbsup", users: [{ name: "Sara", username: "sara" }] }]);
+    expect(f.calls.filter((c) => c.method === "DELETE").map((c) => c.url)).toEqual([`https://gitlab.test${MR_PATH}/notes/5/award_emoji/71`]);
+    // The user is asked for once.
+    expect(f.calls.filter((c) => c.url.endsWith("/api/v4/user"))).toHaveLength(1);
+  });
+
+  it("edits and deletes a comment, and resolves a thread", async () => {
+    const f = fakeFetch({
+      [`PUT ${MR_PATH}/notes/5`]: (b) => [200, { id: 5, body: (b as { body: string }).body, system: false, author: { name: "Ali", username: "ali" }, created_at: "t" }],
+      [`DELETE ${MR_PATH}/notes/5`]: () => [204, null],
+      [`PUT ${MR_PATH}/discussions/d1?resolved=true`]: () => [200, {
+        id: "d1", notes: [{ id: 5, body: "x", system: false, resolvable: true, resolved: true, author: { name: "Ali", username: "ali" }, created_at: "t" }],
+      }],
+    });
+    const gl = new GitLabClient("https://gitlab.test", async () => "t", f.impl);
+    expect((await gl.editNote("team/api", 42, 5, "Better words")).body).toBe("Better words");
+    await expect(gl.deleteNote("team/api", 42, 5)).resolves.toBeUndefined();
+    expect((await gl.resolveDiscussion("team/api", 42, "d1", true)).resolved).toBe(true);
+  });
+
+  it("reads whether a merge request can be merged, also from a GitLab before detailed statuses", async () => {
+    const f = fakeFetch({
+      [`GET ${MR_PATH}`]: () => [200, {
+        ...MR_JSON, sha: "h".repeat(40), detailed_merge_status: "conflict", has_conflicts: true, squash_on_merge: true,
+        force_remove_source_branch: false, user: { can_merge: true },
+      }],
+      "GET /api/v4/projects/team%2Fapi/merge_requests/43": () => [200, { ...MR_JSON, iid: 43, merge_status: "can_be_merged" }],
+      "GET /api/v4/projects/team%2Fapi/merge_requests/44": () => [200, {
+        ...MR_JSON, iid: 44, state: "merged", merged_by: { name: "Omar", username: "omar" }, merged_at: "2026-12-01T10:00:00Z",
+      }],
+    });
+    const gl = new GitLabClient("https://gitlab.test", async () => "t", f.impl);
+    expect(await gl.getMergeState("team/api", 42)).toMatchObject({
+      state: "opened", status: "conflict", hasConflicts: true, canMerge: true, squash: true, removeSourceBranch: false, headSha: "h".repeat(40), targetBranch: "main",
+    });
+    expect(await gl.getMergeState("team/api", 43)).toMatchObject({ status: "mergeable", canMerge: false, removeSourceBranch: true });
+    expect(await gl.getMergeState("team/api", 44)).toMatchObject({ state: "merged", mergedBy: { name: "Omar", username: "omar" } });
+  });
+
+  it("merges with the head the reviewer saw, and says why GitLab refused", async () => {
+    let body: unknown = null;
+    const f = fakeFetch({
+      [`PUT ${MR_PATH}/merge`]: (b) => ((body = b), [200, { ...MR_JSON, state: "merged", merged_by: { name: "Ali", username: "ali" } }]),
+      "PUT /api/v4/projects/team%2Fapi/merge_requests/43/merge": () => [409, { message: "SHA does not match HEAD of source branch" }],
+    });
+    const gl = new GitLabClient("https://gitlab.test", async () => "t", f.impl);
+    const ms = await gl.merge("team/api", 42, { sha: "h".repeat(40), squash: true, removeSourceBranch: true, whenPipelineSucceeds: true });
+    expect(ms.state).toBe("merged");
+    expect(body).toEqual({ sha: "h".repeat(40), squash: true, should_remove_source_branch: true, merge_when_pipeline_succeeds: true, auto_merge: true });
+    await expect(gl.merge("team/api", 43, { sha: "x", squash: false, removeSourceBranch: false, whenPipelineSucceeds: false }))
+      .rejects.toMatchObject({ userMessage: expect.stringContaining("New commits were pushed") });
+  });
+
+  it("requests changes as a reviewer, with a review that carries the comment", async () => {
+    const sent: { method: string; path: string; body: unknown }[] = [];
+    const log = (method: string, path: string, res: [number, unknown]) => (b: unknown) => (sent.push({ method, path, body: b }), res);
+    const f = fakeFetch({
+      ...mrRoutes,
+      "GET /api/v4/user": () => [200, { id: 3, name: "Ali", username: "ali" }],
+      [`GET ${MR_PATH}`]: () => [200, { ...MR_JSON, reviewers: [{ id: 9, name: "Omar", username: "omar" }] }],
+      [`PUT ${MR_PATH}`]: log("PUT", "mr", [200, MR_JSON]),
+      [`POST ${MR_PATH}/draft_notes`]: log("POST", "draft", [201, { id: 77 }]),
+      [`POST ${MR_PATH}/draft_notes/bulk_publish`]: log("POST", "publish", [204, null]),
+      [`GET ${MR_PATH}/reviewers`]: () => [200, [
+        { user: { id: 9, name: "Omar", username: "omar" }, state: "unreviewed" },
+        { user: { id: 3, name: "Ali", username: "ali" }, state: "requested_changes" },
+      ]],
+    });
+    const gl = new GitLabClient("https://gitlab.test", async () => "t", f.impl);
+    const mr = await gl.getMergeRequest("team/api", 42);
+    expect(await gl.requestChanges(mr, "Please add a test")).toEqual({ applied: true });
+    expect(sent).toEqual([
+      { method: "PUT", path: "mr", body: { reviewer_ids: [9, 3] } }, // Ali becomes a reviewer, Omar stays
+      { method: "POST", path: "draft", body: { note: "Please add a test" } },
+      { method: "POST", path: "publish", body: { reviewer_state: "requested_changes" } },
+    ]);
+    expect((await gl.reviewerStates("team/api", 42))[1]).toEqual({ user: { id: 3, name: "Ali", username: "ali", avatarUrl: null }, state: "requested_changes" });
+  });
+
+  it("still posts the comment on a GitLab without draft notes", async () => {
+    let posted: unknown = null;
+    const f = fakeFetch({
+      ...mrRoutes,
+      "GET /api/v4/user": () => [200, { id: 3, name: "Ali", username: "ali" }],
+      [`GET ${MR_PATH}`]: () => [200, { ...MR_JSON, reviewers: [{ id: 3, name: "Ali", username: "ali" }] }],
+      [`POST ${MR_PATH}/discussions`]: (b) => ((posted = b), [201, { id: "d9", notes: [{ id: 1, body: "x", system: false, author: { name: "Ali", username: "ali" }, created_at: "t" }] }]),
+    });
+    const gl = new GitLabClient("https://gitlab.test", async () => "t", f.impl);
+    const mr = await gl.getMergeRequest("team/api", 42);
+    expect(await gl.requestChanges(mr, "Please add a test")).toEqual({ applied: false });
+    expect(posted).toEqual({ body: "Please add a test" });
+    expect(f.calls.some((c) => c.method === "PUT")).toBe(false); // already a reviewer
+  });
+
+  it("finds the merge requests stacked below and above this one", async () => {
+    const mrJson = (iid: number, source: string, target: string, extra = {}) => ({
+      iid, title: `MR ${iid}`, state: "opened", author: { name: "S", username: "s" }, source_branch: source, target_branch: target,
+      updated_at: "t", web_url: `https://gitlab.test/team/api/-/merge_requests/${iid}`, source_project_id: 7, target_project_id: 7, ...extra,
+    });
+    const L = "/api/v4/projects/team%2Fapi/merge_requests?state=opened&per_page=20";
+    const f = fakeFetch({
+      [`${"GET"} ${L}&source_branch=part-1`]: () => [200, [mrJson(40, "part-1", "main")]],
+      [`GET ${L}&target_branch=part-2`]: () => [200, [
+        mrJson(44, "part-3b", "part-2"), mrJson(42, "part-3", "part-2"),
+        mrJson(50, "part-2", "part-2", { source_project_id: 99 }), // a fork's branch of the same name
+      ]],
+      [`GET ${L}&target_branch=part-3`]: () => [200, []],
+    });
+    const gl = new GitLabClient("https://gitlab.test", async () => "t", f.impl);
+    const mr: MergeRequestInfo = {
+      projectPath: "team/api", iid: 41, title: "Draft: part 2", webUrl: "w", state: "opened", author: { name: "S", username: "s" },
+      sourceBranch: "part-2", targetBranch: "part-1", defaultBranch: "main",
+      diffRefs: { baseSha: "b", headSha: "h", startSha: "s" }, cloneUrl: "", fetchRef: "", gitUser: "oauth2",
+    };
+    const stack = await gl.listStack(mr);
+    expect(stack.map((s) => [s.iid, s.sourceBranch, s.targetBranch])).toEqual([
+      [40, "part-1", "main"], [41, "part-2", "part-1"], [42, "part-3", "part-2"],
+    ]);
+    expect(stack[1].draft).toBe(true);
+    // It stopped at the default branch: nobody asked for merge requests from main.
+    expect(f.calls.some((c) => c.url.includes("source_branch=main"))).toBe(false);
   });
 
   it("posts a line comment with the MR's diff refs, and reports a refused line", async () => {
@@ -431,6 +631,47 @@ describe("GitRepoCache", () => {
     expect(steps).toContain("Downloading the code (first time for this project)");
     // Second call is a no-op because both commits are present.
     expect(await cache.prepare(mr, "tok")).toBe(dir);
+  });
+
+  it("lists the files that conflict with the target branch as it is now", async () => {
+    remote = createFixtureRepo();
+    remote.write("a.ts", "export const a = 1;\n");
+    remote.write("b.ts", "export const b = 1;\n");
+    remote.commit("base");
+    const base = remote.git("rev-parse", "HEAD");
+    remote.git("checkout", "-q", "-b", "feature");
+    remote.write("a.ts", "export const a = 2;\n");
+    remote.write("b.ts", "export const b = 2;\n");
+    remote.commit("change");
+    const head = remote.git("rev-parse", "HEAD");
+    remote.git("update-ref", "refs/merge-requests/5/head", head);
+    remote.git("checkout", "-q", "main");
+
+    cacheDir = mkdtempSync(join(tmpdir(), "diffmap-cache-"));
+    const mr: MergeRequestInfo = {
+      projectPath: "team/api", iid: 5, title: "t", webUrl: "", state: "opened",
+      author: { name: "a", username: "a" }, sourceBranch: "feature", targetBranch: "main",
+      diffRefs: { baseSha: base, headSha: head, startSha: base }, cloneUrl: remote.dir,
+      fetchRef: "refs/merge-requests/5/head", gitUser: "oauth2",
+    };
+    const cache = new GitRepoCache(cacheDir);
+    // Not downloaded yet: nothing to tell.
+    expect(await cache.conflicts(mr, "tok")).toBeNull();
+    await cache.prepare(mr, "tok");
+    expect(await cache.conflicts(mr, "tok")).toEqual([]);
+
+    // main moves on after the review was downloaded, and now clashes with a.ts.
+    remote.write("a.ts", "export const a = 3;\n");
+    remote.commit("main changes a");
+    expect(await cache.conflicts(mr, "tok")).toEqual(["a.ts"]);
+  });
+
+  it("reads git merge-tree's answer", () => {
+    expect(parseMergeTree(0, "abc\n")).toEqual([]);
+    expect(parseMergeTree(1, `${"f".repeat(40)}\nsrc/a.ts\nsrc/a.ts\nb.ts\n\nAuto-merging src/a.ts\n`)).toEqual(["src/a.ts", "b.ts"]);
+    // An old git: "unknown option" and status 129.
+    expect(parseMergeTree(129, "")).toBeNull();
+    expect(parseMergeTree(1, "usage: git merge-tree\n")).toBeNull();
   });
 
   it("stops a download that grows past the size limit and removes what it got", async () => {

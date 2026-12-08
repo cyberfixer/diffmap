@@ -64,6 +64,12 @@ export interface AppDeps {
 
 const COOKIE = "diffmap_session";
 const MR_API = /^\/api\/(.+?)\/-\/merge_requests\/(\d+)\/(discussions|approve|unapprove|viewed|status|labels|members|details|discussions\/([^/]+)\/notes)$/;
+/** Merging, requesting changes, and what the Overview shows about them (the stack, reviewers, conflicts). */
+const REVIEW_API = /^\/api\/(.+?)\/-\/merge_requests\/(\d+)\/(merge|request_changes|state|conflicts)$/;
+/** One comment (PUT: edit, DELETE: delete, POST …/award: react), or one thread (POST …/resolve). */
+const NOTE_API = /^\/api\/(.+?)\/-\/merge_requests\/(\d+)\/(?:notes\/(\d+)(\/award)?|discussions\/([^/]+)\/resolve)$/;
+/** GitLab's emoji names, e.g. "thumbsup", "+1", "white_check_mark". */
+const EMOJI_NAME = /^[a-z0-9_+-]{1,64}$/;
 /** Approvals and pipelines of a page of merge requests, asked for by the list after it shows. */
 const MR_SUMMARY_API = /^\/api\/(.+?)\/-\/merge_requests\/summary$/;
 const MAX_BODY = 64 * 1024;
@@ -721,6 +727,112 @@ export function createApp(deps: AppDeps): Server {
       // Lines from files outside the diff can never carry a diff comment on the host.
       const general = body.outside === true;
       return json(res, 201, await deps.review.comment(host, projectPath, iid, { body: text, position, code, general }));
+    }
+
+    const reviewApi = path.match(REVIEW_API);
+    if (reviewApi) {
+      if (!session) return json(res, 401, { error: "Not signed in." });
+      const projectPath = decodePath(reviewApi[1]);
+      const iid = Number(reviewApi[2]);
+      const token = tokenFor(session);
+      const client = deps.hostFor(token);
+      const what = reviewApi[3];
+      if (what === "state" || what === "conflicts") {
+        if (method !== "GET") throw new HttpError(405, "Use GET.");
+        if (what === "conflicts") {
+          return json(res, 200, { files: await deps.review.conflicts(client, await token(), projectPath, iid).catch(() => null) });
+        }
+        // Each part on its own: one GitLab can't answer must not hide the others.
+        const mr = await client.getMergeRequest(projectPath, iid);
+        const [merge, reviewers, stack] = await Promise.all([
+          client.getMergeState ? client.getMergeState(mr.projectPath, iid).catch(() => null) : null,
+          client.reviewerStates ? client.reviewerStates(mr.projectPath, iid).catch(() => null) : null,
+          client.listStack ? client.listStack(mr).catch(() => null) : null,
+        ]);
+        return json(res, 200, { merge, reviewers, stack });
+      }
+      if (method !== "POST") throw new HttpError(405, "Use POST.");
+      if (viewOnly) throw new HttpError(403, "View-only mode: comments and approvals are turned off.");
+      const body = await readJson(req);
+      const mr = await client.getMergeRequest(projectPath, iid);
+      const who = `${mr.projectPath}!${iid} by @${session.user.username}`;
+      if (what === "merge") {
+        if (!client.merge) throw new HttpError(501, "Not available.");
+        if (typeof body.sha !== "string" || !/^[0-9a-f]{7,64}$/.test(body.sha)) throw new HttpError(400, "Expected the head commit (sha).");
+        const flag = (k: string) => body[k] === true;
+        const merge = await client.merge(mr.projectPath, iid, {
+          sha: body.sha,
+          squash: flag("squash"),
+          removeSourceBranch: flag("removeSourceBranch"),
+          whenPipelineSucceeds: flag("whenPipelineSucceeds"),
+        });
+        log(`${flag("whenPipelineSucceeds") ? "auto-merge" : "merge"}: ${who}`);
+        return json(res, 200, { merge });
+      }
+      // request_changes
+      if (!client.requestChanges) throw new HttpError(501, "Not available.");
+      const text = typeof body.body === "string" ? body.body.trim() : "";
+      if (!text) throw new HttpError(400, "Say what needs to change.");
+      const { applied } = await client.requestChanges(mr, text);
+      log(`request changes: ${who}${applied ? "" : " (comment only)"}`);
+      const [discussions, approvals, reviewers] = await Promise.all([
+        client.listDiscussions(mr.projectPath, iid),
+        client.getApprovals(mr.projectPath, iid),
+        client.reviewerStates ? client.reviewerStates(mr.projectPath, iid).catch(() => null) : null,
+      ]);
+      // The new comment: the latest of this user's with this text.
+      const discussion = [...discussions].reverse().find((d) => d.notes.some((n) => n.author.username === session.user.username && n.body.trim() === text)) ?? null;
+      return json(res, 200, { applied, discussion, approvals, reviewers });
+    }
+
+    const noteApi = path.match(NOTE_API);
+    if (noteApi) {
+      if (!session) return json(res, 401, { error: "Not signed in." });
+      if (viewOnly) throw new HttpError(403, "View-only mode: comments and approvals are turned off.");
+      const projectPath = decodePath(noteApi[1]);
+      const iid = Number(noteApi[2]);
+      const client = deps.hostFor(tokenFor(session));
+      /** GitLab refusing (someone else's comment, a locked thread) says so, not "no such project". */
+      const refused = (what: string) => (err: unknown): never => {
+        if (err instanceof HostError && (err.status === 403 || err.status === 404)) {
+          throw new HttpError(403, `${host.name} didn't let you ${what}. It may have been deleted, or your account isn't allowed to.`);
+        }
+        throw err;
+      };
+      const body = await readJson(req); // JSON only, so other sites can't send these from a form
+      const who = `${projectPath}!${iid} by @${session.user.username}`;
+      if (noteApi[5]) {
+        if (method !== "POST") throw new HttpError(405, "Use POST.");
+        if (typeof body.resolved !== "boolean") throw new HttpError(400, "Expected { resolved }.");
+        if (!client.resolveDiscussion) throw new HttpError(501, "Not available.");
+        const d = await client.resolveDiscussion(projectPath, iid, decodeURIComponent(noteApi[5]), body.resolved).catch(refused("change this thread"));
+        log(`${body.resolved ? "resolve" : "reopen"}: ${who}`);
+        return json(res, 200, { resolved: d.resolved });
+      }
+      const noteId = Number(noteApi[3]);
+      if (noteApi[4]) {
+        if (method !== "POST") throw new HttpError(405, "Use POST.");
+        if (typeof body.name !== "string" || !EMOJI_NAME.test(body.name) || typeof body.on !== "boolean") {
+          throw new HttpError(400, "Expected { name, on }.");
+        }
+        if (!client.setAward) throw new HttpError(501, "Not available.");
+        return json(res, 200, { awards: await client.setAward(projectPath, iid, noteId, body.name, body.on).catch(refused("react to this comment")) });
+      }
+      if (method === "PUT") {
+        const text = typeof body.body === "string" ? body.body.trim() : "";
+        if (!text) throw new HttpError(400, "The comment is empty.");
+        if (!client.editNote) throw new HttpError(501, "Not available.");
+        const note = await client.editNote(projectPath, iid, noteId, text).catch(refused("edit this comment"));
+        log(`edit comment: ${who}`);
+        return json(res, 200, note);
+      }
+      if (method === "DELETE") {
+        if (!client.deleteNote) throw new HttpError(501, "Not available.");
+        await client.deleteNote(projectPath, iid, noteId).catch(refused("delete this comment"));
+        log(`delete comment: ${who}`);
+        return json(res, 200, { deleted: true });
+      }
+      throw new HttpError(405, "Use PUT or DELETE.");
     }
 
     const listOf = method === "GET" && !path.startsWith("/api/") ? host.parseProjectPath(path) : null;

@@ -1,5 +1,7 @@
+import { mapLimit } from "../../application/map-limit.js";
 import {
   HostError,
+  type Award,
   PositionRejectedError,
   type Approvals,
   type IndexLookup,
@@ -20,6 +22,10 @@ import {
   type ProjectSummary,
   type ReviewDiscussion,
   type ReviewNote,
+  type MergeOptions,
+  type MergeState,
+  type ReviewerState,
+  type StackEntry,
 } from "../../application/ports/merge-request.port.js";
 
 type Fetch = typeof fetch;
@@ -39,6 +45,25 @@ interface GlNote {
   position?: { new_path?: string; old_path?: string; new_line?: number | null; old_line?: number | null } | null;
 }
 interface GlDiscussion { id: string; notes: GlNote[] }
+interface GlAward { id: number; name: string; user: GlUser }
+/** A page of a merge request's comments with their reactions, from GitLab's GraphQL API. */
+interface GqlNotes {
+  project: {
+    mergeRequest: {
+      notes: {
+        pageInfo: { hasNextPage: boolean; endCursor: string | null };
+        nodes: { id: string; awardEmoji?: { nodes: { name: string; user: { name: string; username: string; avatarUrl?: string | null } | null }[] } | null }[];
+      };
+    } | null;
+  } | null;
+}
+
+const NOTES_AWARDS_QUERY = `query($path: ID!, $iid: String!, $after: String) {
+  project(fullPath: $path) { mergeRequest(iid: $iid) { notes(first: 100, after: $after) {
+    pageInfo { hasNextPage endCursor }
+    nodes { id awardEmoji { nodes { name user { name username avatarUrl } } } }
+  } } }
+}`;
 interface GlProject {
   path_with_namespace: string;
   name_with_namespace: string;
@@ -46,6 +71,7 @@ interface GlProject {
   web_url: string;
   last_activity_at: string;
   statistics?: { repository_size?: number };
+  default_branch?: string | null;
 }
 interface GlMergeRequest {
   iid: number;
@@ -63,6 +89,8 @@ interface GlMergeRequest {
   labels?: (GlLabel | string)[];
   assignees?: GlUser[];
   reviewers?: GlUser[];
+  source_project_id?: number;
+  target_project_id?: number;
 }
 interface GlMergeRequestFull {
   iid: number;
@@ -80,7 +108,23 @@ interface GlMergeRequestFull {
   assignees?: GlUser[];
   reviewers?: GlUser[];
   head_pipeline?: GlPipeline | null;
+  // Whether it can be merged, and how.
+  sha?: string;
+  draft?: boolean;
+  work_in_progress?: boolean;
+  detailed_merge_status?: string;
+  merge_status?: string; // before GitLab 15.6: can_be_merged, cannot_be_merged, checking, unchecked
+  has_conflicts?: boolean;
+  squash?: boolean;
+  squash_on_merge?: boolean;
+  force_remove_source_branch?: boolean | null;
+  merge_when_pipeline_succeeds?: boolean;
+  merged_by?: GlUser | null;
+  merge_user?: GlUser | null;
+  merged_at?: string | null;
+  user?: { can_merge?: boolean };
 }
+interface GlReviewer { user: GlUser; state?: string }
 
 const person = (u: GlUser): Person => ({ name: u.name, username: u.username, ...(u.avatar_url ? { avatarUrl: u.avatar_url } : {}) });
 const userRef = (u: GlUser): UserRef => ({ id: u.id ?? 0, name: u.name, username: u.username, avatarUrl: u.avatar_url ?? null });
@@ -145,6 +189,7 @@ function toDiscussion(d: GlDiscussion): ReviewDiscussion | null {
   return {
     id: d.id,
     resolved: notes.some((n) => n.resolvable) && notes.filter((n) => n.resolvable).every((n) => n.resolved),
+    resolvable: notes.some((n) => n.resolvable),
     position: p
       ? { path: p.new_path ?? p.old_path ?? "", oldLine: p.old_line ?? null, newLine: p.new_line ?? null }
       : null,
@@ -158,6 +203,65 @@ const toNote = (n: GlNote): ReviewNote => ({
   body: n.body,
   createdAt: n.created_at,
 });
+
+/** GitLab's detailed merge status, worked out from the older fields on GitLab before 15.6. */
+function mergeStatusOf(m: GlMergeRequestFull): string {
+  if (m.detailed_merge_status) return m.detailed_merge_status;
+  if (m.state !== "opened") return "not_open";
+  if (m.has_conflicts) return "conflict";
+  if (m.draft ?? m.work_in_progress) return "draft_status";
+  if (m.merge_status === "can_be_merged") return "mergeable";
+  if (m.merge_status === "cannot_be_merged") return "conflict";
+  return m.merge_status ?? "unchecked";
+}
+
+export function toMergeState(m: GlMergeRequestFull): MergeState {
+  const merger = m.merged_by ?? (m.state === "merged" ? m.merge_user : null);
+  return {
+    state: m.state,
+    status: mergeStatusOf(m),
+    hasConflicts: Boolean(m.has_conflicts),
+    canMerge: Boolean(m.user?.can_merge),
+    draft: Boolean(m.draft ?? m.work_in_progress),
+    squash: Boolean(m.squash_on_merge ?? m.squash),
+    removeSourceBranch: m.force_remove_source_branch ?? true,
+    mergedBy: merger ? person(merger) : null,
+    mergedAt: m.merged_at ?? null,
+    autoMerge: Boolean(m.merge_when_pipeline_succeeds),
+    headSha: m.sha ?? m.diff_refs?.head_sha ?? "",
+    targetBranch: m.target_branch,
+  };
+}
+
+const toStackEntry = (m: GlMergeRequest): StackEntry => ({
+  iid: m.iid,
+  title: m.title,
+  state: m.state,
+  draft: Boolean(m.draft ?? m.work_in_progress),
+  sourceBranch: m.source_branch,
+  targetBranch: m.target_branch,
+  webUrl: m.web_url,
+});
+
+/** Why GitLab refused a merge, said for people. */
+const MERGE_REFUSED: Record<number, string> = {
+  401: "You aren't allowed to merge into this branch.",
+  405: "GitLab can't merge this yet: look at what the merge box says still blocks it.",
+  406: "The branch can't be merged: it has conflicts with the target branch.",
+  409: "New commits were pushed since you opened this page. Reload it, look at the new changes, then merge.",
+  422: "GitLab couldn't merge it. Try again, or merge in GitLab to see why.",
+};
+
+/** Reactions grouped by emoji, in the order each emoji was first given. */
+export function groupAwards(list: { name: string; user: GlUser | null }[]): Award[] {
+  const by = new Map<string, Award>();
+  for (const a of list) {
+    let g = by.get(a.name);
+    if (!g) by.set(a.name, (g = { name: a.name, users: [] }));
+    if (a.user) g.users.push(person(a.user));
+  }
+  return [...by.values()];
+}
 
 /** GitLab REST v4 client acting as the signed-in user. */
 export class GitLabClient implements MergeRequestHostPort {
@@ -203,7 +307,29 @@ export class GitLabClient implements MergeRequestHostPort {
       const text = await res.text().catch(() => "");
       throw new HostError(`GitLab ${method} ${path} failed (${res.status}): ${text.slice(0, 300)}`, res.status);
     }
-    return { data: (await res.json()) as T, headers: res.headers };
+    const text = res.status === 204 ? "" : await res.text();
+    return { data: (text ? JSON.parse(text) : undefined) as T, headers: res.headers };
+  }
+
+  /** A query to GitLab's GraphQL API; fails when GitLab reports any error. */
+  private async graphql<T>(query: string, variables: Record<string, unknown>): Promise<T> {
+    const res = await this.fetchImpl(`${this.baseUrl.replace(/\/$/, "")}/api/graphql`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${await this.token()}`, Accept: "application/json", "Content-Type": "application/json" },
+      body: JSON.stringify({ query, variables }),
+    });
+    const j = (await res.json().catch(() => null)) as { data?: T; errors?: { message: string }[] } | null;
+    if (!res.ok || !j?.data || j.errors?.length) {
+      throw new HostError(`GitLab GraphQL failed (${res.status}): ${j?.errors?.[0]?.message ?? ""}`.slice(0, 300), res.status);
+    }
+    return j.data;
+  }
+
+  private me?: Promise<GlUser>;
+  /** The signed-in user, asked for once. */
+  private self(): Promise<GlUser> {
+    if (!this.me) this.me = this.call<GlUser>("GET", "/user").catch((e) => ((this.me = undefined), Promise.reject(e)));
+    return this.me;
   }
 
   /**
@@ -247,7 +373,7 @@ export class GitLabClient implements MergeRequestHostPort {
   }
 
   async currentUser(): Promise<Person> {
-    return person(await this.call<GlUser>("GET", "/user"));
+    return person(await this.self());
   }
 
   async listProjects(
@@ -368,6 +494,7 @@ export class GitLabClient implements MergeRequestHostPort {
       fetchRef: `refs/merge-requests/${mr.iid}/head`,
       gitUser: "oauth2",
       repositoryBytes: repositoryBytes(project),
+      ...(project.default_branch ? { defaultBranch: project.default_branch } : {}),
       labels: mr.labels ?? [],
       assignees: (mr.assignees ?? []).map(userRef),
       reviewers: (mr.reviewers ?? []).map(userRef),
@@ -390,7 +517,80 @@ export class GitLabClient implements MergeRequestHostPort {
       }
       if (batch.length < 100) break;
     }
+    const awards = await this.listAwards(projectPath, iid, out.flatMap((d) => d.notes.map((n) => n.id)));
+    for (const d of out) for (const n of d.notes) n.awards = awards.get(n.id) ?? [];
     return out;
+  }
+
+  /**
+   * Reactions on a merge request's comments: all at once from GraphQL, or, where
+   * GitLab can't answer that (older versions), one comment at a time. Reactions
+   * that can't be read are left out rather than failing the page.
+   */
+  private async listAwards(projectPath: string, iid: number, noteIds: number[]): Promise<Map<number, Award[]>> {
+    const out = new Map<number, Award[]>();
+    if (noteIds.length === 0) return out;
+    try {
+      let after: string | null = null;
+      for (let page = 0; page < 50; page++) {
+        const d: GqlNotes = await this.graphql<GqlNotes>(NOTES_AWARDS_QUERY, { path: projectPath, iid: String(iid), after });
+        const notes = d.project?.mergeRequest?.notes;
+        if (!notes) throw new HostError("No such merge request in GraphQL.", 404);
+        for (const n of notes.nodes) {
+          if (!n.awardEmoji) throw new HostError("GitLab has no reactions on comments in GraphQL.", 400);
+          const id = Number(/(\d+)$/.exec(n.id)?.[1]);
+          const users = n.awardEmoji.nodes.map((a) => ({
+            name: a.name,
+            user: a.user && { name: a.user.name, username: a.user.username, avatar_url: a.user.avatarUrl ?? null },
+          }));
+          if (id) out.set(id, groupAwards(users));
+        }
+        if (!notes.pageInfo.hasNextPage) return out;
+        after = notes.pageInfo.endCursor;
+      }
+      return out;
+    } catch {
+      out.clear();
+      await mapLimit(noteIds.slice(0, 300), 6, async (id) => {
+        const list = await this.noteAwards(projectPath, iid, id).catch(() => null);
+        if (list) out.set(id, groupAwards(list));
+      });
+      return out;
+    }
+  }
+
+  private noteAwards(projectPath: string, iid: number, noteId: number): Promise<GlAward[]> {
+    return this.call<GlAward[]>("GET", `${this.mrPath(projectPath, iid)}/notes/${noteId}/award_emoji?per_page=100`);
+  }
+
+  async setAward(projectPath: string, iid: number, noteId: number, name: string, on: boolean): Promise<Award[]> {
+    const [me, list] = await Promise.all([this.self(), this.noteAwards(projectPath, iid, noteId)]);
+    const mine = list.filter((a) => a.name === name && a.user.username === me.username);
+    let after = list;
+    if (on && mine.length === 0) {
+      const a = await this.call<GlAward>("POST", `${this.mrPath(projectPath, iid)}/notes/${noteId}/award_emoji`, { name });
+      after = [...list, a];
+    } else if (!on && mine.length > 0) {
+      for (const a of mine) await this.call("DELETE", `${this.mrPath(projectPath, iid)}/notes/${noteId}/award_emoji/${a.id}`);
+      after = list.filter((a) => !mine.includes(a));
+    }
+    return groupAwards(after);
+  }
+
+  async editNote(projectPath: string, iid: number, noteId: number, body: string): Promise<ReviewNote> {
+    return toNote(await this.call<GlNote>("PUT", `${this.mrPath(projectPath, iid)}/notes/${noteId}`, { body }));
+  }
+
+  async deleteNote(projectPath: string, iid: number, noteId: number): Promise<void> {
+    await this.call("DELETE", `${this.mrPath(projectPath, iid)}/notes/${noteId}`);
+  }
+
+  async resolveDiscussion(projectPath: string, iid: number, discussionId: string, resolved: boolean): Promise<ReviewDiscussion> {
+    const d = await this.call<GlDiscussion>(
+      "PUT",
+      `${this.mrPath(projectPath, iid)}/discussions/${encodeURIComponent(discussionId)}?resolved=${resolved}`,
+    );
+    return toDiscussion(d)!;
   }
 
   async createDiscussion(mr: MergeRequestInfo, comment: NewComment): Promise<ReviewDiscussion> {
@@ -426,6 +626,95 @@ export class GitLabClient implements MergeRequestHostPort {
       { body },
     );
     return toNote(n);
+  }
+
+  async getMergeState(projectPath: string, iid: number): Promise<MergeState> {
+    return toMergeState(await this.call<GlMergeRequestFull>("GET", this.mrPath(projectPath, iid)));
+  }
+
+  async merge(projectPath: string, iid: number, o: MergeOptions): Promise<MergeState> {
+    const body: Record<string, unknown> = { sha: o.sha, squash: o.squash, should_remove_source_branch: o.removeSourceBranch };
+    // GitLab 17.11 renamed merge_when_pipeline_succeeds to auto_merge; each version ignores the other.
+    if (o.whenPipelineSucceeds) Object.assign(body, { merge_when_pipeline_succeeds: true, auto_merge: true });
+    try {
+      return toMergeState(await this.call<GlMergeRequestFull>("PUT", `${this.mrPath(projectPath, iid)}/merge`, body));
+    } catch (err) {
+      if (err instanceof HostError && MERGE_REFUSED[err.status]) throw new HostError(err.message, 409, MERGE_REFUSED[err.status]);
+      throw err;
+    }
+  }
+
+  async reviewerStates(projectPath: string, iid: number): Promise<ReviewerState[]> {
+    const list = await this.call<GlReviewer[]>("GET", `${this.mrPath(projectPath, iid)}/reviewers`);
+    return list.map((r) => ({ user: userRef(r.user), state: r.state ?? "unreviewed" }));
+  }
+
+  /**
+   * A review that requests changes: the comment goes in as a draft, then GitLab
+   * publishes it with the reviewer state "requested_changes" (Draft Notes API).
+   * GitLab keeps that state only for reviewers, so the user becomes one first.
+   */
+  async requestChanges(mr: MergeRequestInfo, body: string): Promise<{ applied: boolean }> {
+    const path = this.mrPath(mr.projectPath, mr.iid);
+    const me = await this.self();
+    const current = await this.call<GlMergeRequestFull>("GET", path);
+    const reviewers = current.reviewers ?? [];
+    if (me.id && !reviewers.some((r) => r.username === me.username)) {
+      await this.call("PUT", path, { reviewer_ids: [...reviewers.map((r) => r.id), me.id] });
+    }
+    let draft: { id: number };
+    try {
+      draft = await this.call<{ id: number }>("POST", `${path}/draft_notes`, { note: body });
+    } catch (err) {
+      // A GitLab without draft notes: the comment still goes in, as a plain one.
+      if (!(err instanceof HostError && err.status === 404)) throw err;
+      await this.createDiscussion(mr, { body });
+      return { applied: false };
+    }
+    try {
+      await this.call("POST", `${path}/draft_notes/bulk_publish`, { reviewer_state: "requested_changes" });
+    } catch (err) {
+      await this.call("DELETE", `${path}/draft_notes/${draft.id}`).catch(() => {});
+      throw err;
+    }
+    const states = await this.reviewerStates(mr.projectPath, mr.iid).catch((): ReviewerState[] => []);
+    return { applied: states.some((s) => s.user.username === me.username && s.state === "requested_changes") };
+  }
+
+  /**
+   * A stack: merge requests that each target the branch of the one below. Walks
+   * down to the one that targets the default branch, and up through the open
+   * merge requests that target this one's branch (the oldest, when there are several).
+   */
+  async listStack(mr: MergeRequestInfo): Promise<StackEntry[]> {
+    const base = `/projects/${encodeURIComponent(mr.projectPath)}/merge_requests?state=opened&per_page=20`;
+    const find = async (q: string) =>
+      (await this.call<GlMergeRequest[]>("GET", `${base}&${q}`))
+        // Only merge requests within the project: a fork's branch of the same name is another branch.
+        .filter((m) => m.source_project_id === undefined || m.source_project_id === m.target_project_id)
+        .sort((a, b) => a.iid - b.iid);
+    const seen = new Set([mr.iid]);
+    const self: StackEntry = {
+      iid: mr.iid, title: mr.title, state: mr.state, draft: /^\s*(\[?draft\]?:?|wip:?)\s/i.test(mr.title),
+      sourceBranch: mr.sourceBranch, targetBranch: mr.targetBranch, webUrl: mr.webUrl,
+    };
+    const below: StackEntry[] = [];
+    for (let branch = mr.targetBranch; below.length < 10 && branch !== mr.defaultBranch; ) {
+      const m = (await find(`source_branch=${encodeURIComponent(branch)}`)).find((x) => !seen.has(x.iid));
+      if (!m) break;
+      seen.add(m.iid);
+      below.unshift(toStackEntry(m));
+      branch = m.target_branch;
+    }
+    const above: StackEntry[] = [];
+    for (let branch = mr.sourceBranch; above.length < 10; ) {
+      const m = (await find(`target_branch=${encodeURIComponent(branch)}`)).find((x) => !seen.has(x.iid));
+      if (!m) break;
+      seen.add(m.iid);
+      above.push(toStackEntry(m));
+      branch = m.source_branch;
+    }
+    return [...below, self, ...above];
   }
 
   async getApprovals(projectPath: string, iid: number): Promise<Approvals> {
