@@ -1,8 +1,11 @@
 import { type LinkReport, type StoredReport, reportKey } from "../../application/link-report.js";
 import { JsonFile } from "./json-file.js";
 
-/** At most this many distinct cases are kept; the oldest go first. */
-const MAX_CASES = 500;
+/**
+ * At most this many distinct cases are kept. A new one past it drops the case reported
+ * longest ago (a case reported again counts as new, so it stays).
+ */
+export const MAX_CASES = 100;
 
 /**
  * Reviewers' linking reports, in one JSON file in the data folder. Identical reports

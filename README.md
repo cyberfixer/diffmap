@@ -286,7 +286,8 @@ sent, and only **Report** sends it (Cancel is the default). Only the shape of th
 calls were found): no code, names or paths; the server keeps only those fields.
 Identical cases are counted once. Admins see them on the dashboard under **Linking
 reports**, with **Copy for Claude** to hand them over for a fix, and **Clear**. They
-are kept in `DATA_DIR/link-reports.json`.
+are kept in `DATA_DIR/link-reports.json`, at most 100 cases: past that, the case reported
+longest ago is dropped.
 
 The first time someone opens a review, a short tour explains what the Changes tab
 adds to GitLab's: diffmap finds the functions the merge request changes and every
