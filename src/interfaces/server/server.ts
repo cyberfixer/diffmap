@@ -78,6 +78,8 @@ const EMOJI_NAME = /^[a-z0-9_+-]{1,64}$/;
 const MR_SUMMARY_API = /^\/api\/(.+?)\/-\/merge_requests\/summary$/;
 /** What the list's search bar asks for: counts for the tabs, people and branches to suggest. */
 const MR_LIST_API = /^\/api\/(.+?)\/-\/merge_requests\/(counts|users|branches)$/;
+/** The same for a group's list of merge requests. */
+const GROUP_LIST_API = /^\/api\/groups\/(.+?)\/-\/merge_requests\/(counts|users|branches)$/;
 const MAX_BODY = 64 * 1024;
 
 class HttpError extends Error {
@@ -123,6 +125,25 @@ export function parseProjectLink(input: string): string | null {
   } catch {
     return null;
   }
+}
+
+/**
+ * A pasted link to a group on GitLab, as diffmap's page for it: its merge requests
+ * ("…/groups/team/-/merge_requests") or the group ("…/groups/team"). Only full links count.
+ */
+export function parseGroupLink(input: string, host: HostProfile): string | null {
+  let url: URL;
+  try {
+    url = new URL(input.trim());
+  } catch {
+    return null;
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+  const path = url.pathname.replace(/\/+$/, "");
+  const list = host.parseGroupListPath(path);
+  if (list) return host.groupListPathFor(list) + url.search;
+  const group = host.parseGroupPath(path);
+  return group ? host.groupPathFor(group) : null;
 }
 
 /** A positive page number from the query (1 when missing or wrong). */
@@ -565,6 +586,8 @@ export function createApp(deps: AppDeps): Server {
       // One box for both: a pasted link opens it, anything else searches the projects.
       const link = q ? parseReviewLink(q, host) : null;
       if (link) return redirect(res, host.pathFor(link.projectPath, link.number));
+      const groupLink = q ? parseGroupLink(q, host) : null;
+      if (groupLink) return redirect(res, groupLink);
       const project = q ? parseProjectLink(q) : null;
       if (project) return redirect(res, host.projectPathFor(project));
       const { order, cookie: sortCookie } = sortOf(req, url, "projects", PROJECT_ORDERS);
@@ -598,6 +621,49 @@ export function createApp(deps: AppDeps): Server {
       if (!session) return json(res, 401, { error: "Not signed in." });
       const paths = [...new Set(url.searchParams.getAll("p").filter(Boolean))].slice(0, 60);
       return json(res, 200, { sizes: await projectSizes(session, paths) });
+    }
+    const groupList = method === "GET" ? host.parseGroupListPath(path) : null;
+    if (groupList !== null) {
+      if (!session) return redirect(res, loginUrl(path + url.search));
+      const client = deps.hostFor(tokenFor(session));
+      if (!client.getGroup || !client.listGroupMergeRequests) throw new HttpError(501, `Lists of a group's ${host.reviewName}s are not available.`);
+      const state = STATES.find((s) => s === url.searchParams.get("state")) ?? "opened";
+      const { order, cookie: sortCookie } = sortOf(req, url, "mrs", MR_ORDERS);
+      const filters = readFilters(url.searchParams);
+      const perPage = readPerPage(url.searchParams);
+      const ask = {
+        state,
+        order,
+        page: pageOf(url.searchParams.get("page")),
+        ...(perPage !== PER_PAGE[0] ? { perPage } : {}),
+        ...(hasFilters(filters) ? { filters: withMe(filters, session.user.username) } : {}),
+      };
+      const [g, mergeRequests, labels, milestones, members] = await Promise.all([
+        client.getGroup(groupList).catch((err: unknown) => {
+          if (err instanceof HostError && err.status === 404) throw new HttpError(404, `There is no group ${groupList} that you can see.`);
+          throw err;
+        }),
+        client.listGroupMergeRequests(groupList, ask).catch((err: unknown) => {
+          if (hasFilters(filters) && err instanceof HostError && err.status === 400) return { items: [], page: 1, hasMore: false, refused: true };
+          throw err;
+        }),
+        client.listGroupLabels ? client.listGroupLabels(groupList).catch((): Label[] => []) : [],
+        client.listGroupMilestones ? client.listGroupMilestones(groupList).catch((): Milestone[] => []) : [],
+        client.searchGroupMembers ? client.searchGroupMembers(groupList, "").catch((): UserRef[] => []) : [],
+      ]);
+      // GitLab also finds a group by other letter case; show the real one.
+      if (g.path !== groupList) return redirect(res, host.groupListPathFor(g.path) + url.search);
+      return send(
+        res,
+        200,
+        mergeRequestsPage({
+          user: session.user, host, group: g, state, order, mergeRequests, maxRepoBytes: deps.review.sizeLimit, admin: isAdmin(session),
+          filters, perPage, choices: { labels, milestones, members },
+          ...("refused" in mergeRequests ? { refused: true } : {}),
+        }),
+        undefined,
+        sortCookie ? { "Set-Cookie": sortCookie } : {},
+      );
     }
     const group = method === "GET" ? host.parseGroupPath(path) : null;
     if (group !== null) {
@@ -657,6 +723,24 @@ export function createApp(deps: AppDeps): Server {
       return redirect(res, q ? `/?${new URLSearchParams({ q })}` : "/");
     }
 
+    const groupApi = method === "GET" ? path.match(GROUP_LIST_API) : null;
+    if (groupApi) {
+      if (!session) return json(res, 401, { error: "Not signed in." });
+      const groupPath = decodePath(groupApi[1]);
+      const client = deps.hostFor(tokenFor(session));
+      const q = (url.searchParams.get("q") ?? "").trim().slice(0, 100);
+      if (groupApi[2] === "counts") {
+        if (!client.countGroupMergeRequests) return json(res, 200, { counts: null });
+        const counts = await client.countGroupMergeRequests(groupPath, withMe(readFilters(url.searchParams), session.user.username)).catch(() => null);
+        return json(res, 200, { counts });
+      }
+      if (groupApi[2] === "users") {
+        if (!client.searchGroupMembers) return json(res, 200, { users: [] });
+        return json(res, 200, { users: await client.searchGroupMembers(groupPath, q).catch((): UserRef[] => []) });
+      }
+      // A group has no branches of its own: a branch is typed in full.
+      return json(res, 200, { branches: [] });
+    }
     const listApi = method === "GET" ? path.match(MR_LIST_API) : null;
     if (listApi) {
       if (!session) return json(res, 401, { error: "Not signed in." });

@@ -19,6 +19,10 @@ export interface HostProfile {
   parseGroupPath(path: string): string | null;
   /** diffmap path of a group's page (its subgroups and projects), mirroring GitLab's /groups/ URL. */
   groupPathFor(groupPath: string): string;
+  /** Find "<group>" in a path of a group's list of merge requests, e.g. /groups/team/-/merge_requests. */
+  parseGroupListPath(path: string): string | null;
+  /** diffmap path of a group's merge requests (all its projects'), mirroring GitLab's URL. */
+  groupListPathFor(groupPath: string): string;
   example: string; // an example link, for the start page
   token: {
     createUrl: string; // where to make a personal token
@@ -55,6 +59,16 @@ export function gitlabProfile(url: string): HostProfile {
       }
     },
     groupPathFor: (p) => `/groups/${encodePath(p)}`,
+    parseGroupListPath(path) {
+      const m = path.match(/^\/groups\/(.+?)\/-\/merge_requests\/?$/);
+      if (!m || m[1].includes("/-/")) return null;
+      try {
+        return decodePath(m[1]);
+      } catch {
+        return null;
+      }
+    },
+    groupListPathFor: (p) => `/groups/${encodePath(p)}/-/merge_requests`,
     example: `${url}/group/project/-/merge_requests/42`,
     token: {
       createUrl: `${url}/-/user_settings/personal_access_tokens?name=diffmap&scopes=read_api,read_repository`,

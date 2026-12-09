@@ -1,5 +1,6 @@
 import {
   formatBytes,
+  type GroupSummary,
   type Label,
   type MergeRequestFilters,
   type Milestone,
@@ -19,6 +20,7 @@ import type { HostProfile } from "./host-profile.js";
 import { PER_PAGE, filterParams, withMe } from "./mr-filters.js";
 import { FILTER_BAR_STYLE, filterBarHtml } from "./filter-bar.js";
 
+const encodePath = (p: string): string => p.split("/").map(encodeURIComponent).join("/");
 const esc = (s: string): string =>
   s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
@@ -165,6 +167,8 @@ const LIST_STYLE = `
   .head .open { display:inline-flex; align-items:center; gap:6px; min-height:32px; padding:0 12px; border:1px solid var(--line-strong);
                 border-radius:4px; color:var(--text); font-weight:500; }
   .head .open:hover { background:var(--hover); text-decoration:none; }
+  .head .acts { display:flex; flex-wrap:wrap; gap:8px; }
+  .head .acts svg { width:16px; height:16px; }
   .proj { display:flex; align-items:center; gap:16px; min-width:0; }
   .proj .ic { flex:none; width:48px; height:48px; border-radius:6px; display:flex; align-items:center; justify-content:center;
               background:var(--av0b); color:var(--av0f); font-size:22px; font-weight:600; }
@@ -259,6 +263,8 @@ function pager(page: Page<unknown>, href: (page: number) => string): string {
 }
 
 const EXT_ICON = `<svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"></path></svg>`;
+const MR_ICON = `<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="2.5"></circle><circle cx="6" cy="18" r="2.5"></circle><circle cx="18" cy="18" r="2.5"></circle><path d="M6 8.5v7M18 15.5V9a3 3 0 0 0-3-3h-4M13 3.5L10.5 6 13 8.5"></path></svg>`;
+const cap = (s: string): string => s.charAt(0).toUpperCase() + s.slice(1);
 const COMMENT_ICON = `<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 5h16v11H9l-5 4z"></path></svg>`;
 
 /** Who is signed in, at the right of the top bar: Dashboard (admins), the person, Sign out. */
@@ -382,7 +388,7 @@ export function projectsPage(v: ProjectsView): string {
   } else {
     const f = v.folder!;
     head = f.path
-      ? `${crumbs(host, f.parents, f.name)}<div class="head"><div class="proj">${letterIcon(f.name, f.path)}<h1><bdi>${esc(f.name)}</bdi></h1></div><a class="open" href="${esc(`${host.url}/${f.path}`)}">Open in ${host.name}${EXT_ICON}</a></div>`
+      ? `${crumbs(host, f.parents, f.name)}<div class="head"><div class="proj">${letterIcon(f.name, f.path)}<h1><bdi>${esc(f.name)}</bdi></h1></div><div class="acts"><a class="open" href="${esc(host.groupListPathFor(f.path))}" title="The ${host.reviewName}s of every project in this group and its subgroups">${MR_ICON}${cap(host.reviewName)}s</a><a class="open" href="${esc(`${host.url}/${f.path}`)}">Open in ${host.name}${EXT_ICON}</a></div></div>`
       : `<h1>Projects</h1><p>Your groups and projects in ${host.name} at <code>${esc(host.url.replace(/^https?:\/\//, ""))}</code>. Open a group to see what is in it, and a project to see its ${host.reviewName}s.${limit}</p>`;
     sort = sortMenu("sort", PROJECT_ORDERS, v.order, {});
     // Folders first, then projects, FOLDER_PAGE_SIZE entries a page.
@@ -452,7 +458,10 @@ function sizesScript(maxBytes: number | null): string {
 export interface MergeRequestsView {
   user: Person;
   host: HostProfile;
-  project: ProjectSummary;
+  /** The project whose merge requests are listed... */
+  project?: ProjectSummary;
+  /** ...or the group, whose list holds every project's in it and in its subgroups. */
+  group?: GroupSummary;
   state: MergeRequestState;
   order: MergeRequestOrder;
   mergeRequests: Page<MergeRequestSummary>;
@@ -485,21 +494,36 @@ function people(m: MergeRequestSummary): string {
   return a || r ? `<span class="people">${a}${a && r ? `<span class="sep" aria-hidden="true">·</span>` : ""}${r}</span>` : "";
 }
 
-/** A project's merge requests, each opening as a map, with labels, approvals and pipeline like GitLab's list. */
+/**
+ * A project's merge requests, or a group's (every project's in it), each opening as
+ * a map, with labels, approvals and pipeline like GitLab's list.
+ */
 export function mergeRequestsPage(v: MergeRequestsView): string {
-  const { host, project } = v;
-  const base = host.projectPathFor(project.path);
-  const tooBig = v.maxRepoBytes !== null && project.repositoryBytes !== null && project.repositoryBytes > v.maxRepoBytes;
+  const { host, project, group } = v;
+  if (!project && !group) throw new Error("A list of merge requests needs a project or a group.");
+  const base = project ? host.projectPathFor(project.path) : host.groupListPathFor(group!.path);
+  const tooBig = !!project && v.maxRepoBytes !== null && project.repositoryBytes !== null && project.repositoryBytes > v.maxRepoBytes;
   const stateLabel = (s: string) => (s === "merged" ? "Merged" : s === "closed" ? "Closed" : s === "locked" ? "Locked" : "");
-  // Stacked merge requests: one that targets another's branch sits on top of it.
-  const byBranch = new Map(v.mergeRequests.items.filter((m) => m.state === "opened").map((m) => [m.sourceBranch, m]));
+  /** The project of a merge request: in a group's list, each says its own. */
+  const projectOf = (m: MergeRequestSummary): string => m.projectPath ?? project?.path ?? "";
+  /** A merge request's number is only unique in its project. */
+  const key = (m: MergeRequestSummary): string => `${projectOf(m)}!${m.iid}`;
+  /** "!42" in a project's list; "api!42" (the project inside the group) in a group's. */
+  const ref = (m: MergeRequestSummary): string => {
+    if (project) return `${host.refPrefix}${m.iid}`;
+    const p = projectOf(m);
+    const inside = p.startsWith(`${group!.path}/`) ? p.slice(group!.path.length + 1) : p;
+    return `${inside}${host.refPrefix}${m.iid}`;
+  };
+  // Stacked merge requests: one that targets another's branch (in the same project) sits on top of it.
+  const byBranch = new Map(v.mergeRequests.items.filter((m) => m.state === "opened").map((m) => [`${projectOf(m)}\n${m.sourceBranch}`, m]));
   const parentOf = (m: MergeRequestSummary): MergeRequestSummary | undefined => {
-    const below = m.state === "opened" ? byBranch.get(m.targetBranch) : undefined;
-    return below && below.iid !== m.iid ? below : undefined;
+    const below = m.state === "opened" ? byBranch.get(`${projectOf(m)}\n${m.targetBranch}`) : undefined;
+    return below && key(below) !== key(m) ? below : undefined;
   };
   const row = (m: MergeRequestSummary): string => {
     const below = parentOf(m);
-    const stacked = below && below.iid !== m.iid
+    const stacked = below
       ? `<span class="pill stk" title="Stacked: this one targets ${esc(host.refPrefix)}${below.iid}'s branch, ${esc(below.sourceBranch)}">${STACK_ICON}On ${esc(host.refPrefix)}${below.iid}</span>`
       : "";
     const pills = `${stacked}${m.draft ? `<span class="pill">Draft</span>` : ""}${v.state === "all" && stateLabel(m.state) ? `<span class="pill">${stateLabel(m.state)}</span>` : ""}`;
@@ -508,39 +532,39 @@ export function mergeRequestsPage(v: MergeRequestsView): string {
       ? `<span class="cm" title="${m.comments} comment${m.comments === 1 ? "" : "s"}">${COMMENT_ICON}<span class="sr">${m.comments} comment${m.comments === 1 ? "" : "s"}</span><span aria-hidden="true">${m.comments}</span></span>`
       : "";
     const inner = `<span class="main"><span class="name"><bdi>${esc(m.title)}</bdi>${pills}</span>
-<span class="sub"><span class="ref">${esc(host.refPrefix)}${m.iid}</span> · ${avatarHtml(m.author, "sm")} by ${esc(m.author.name)} · <span class="mono">${esc(m.sourceBranch)}</span> → <span class="mono">${esc(m.targetBranch)}</span></span>${labels}</span>
-<span class="meta"><span class="facts"><span class="status" data-iid="${m.iid}"></span>${people(m)}${comments}</span><span>Updated ${esc(ago(m.updatedAt))}</span></span>`;
+<span class="sub"><span class="ref"${project ? "" : ` title="${esc(projectOf(m))}"`}>${esc(ref(m))}</span> · ${avatarHtml(m.author, "sm")} by ${esc(m.author.name)} · <span class="mono">${esc(m.sourceBranch)}</span> → <span class="mono">${esc(m.targetBranch)}</span></span>${labels}</span>
+<span class="meta"><span class="facts"><span class="status" data-iid="${m.iid}" data-project="${esc(projectOf(m))}"></span>${people(m)}${comments}</span><span>Updated ${esc(ago(m.updatedAt))}</span></span>`;
     // A project too big to download: the merge requests open in GitLab instead.
-    return tooBig
+    return tooBig || !projectOf(m)
       ? `<a class="row" href="${esc(m.webUrl)}" title="Opens in ${host.name}">${inner}</a>`
-      : `<a class="row" href="${esc(host.pathFor(project.path, m.iid))}">${inner}</a>`;
+      : `<a class="row" href="${esc(host.pathFor(projectOf(m), m.iid))}">${inner}</a>`;
   };
   // Stacks are listed together, as a tree: the one at the bottom first, and the ones
   // built on it indented under it. A stack sits where its first member would be.
-  const kidsOf = new Map<number, MergeRequestSummary[]>();
+  const kidsOf = new Map<string, MergeRequestSummary[]>();
   for (const m of v.mergeRequests.items) {
     const p = parentOf(m);
-    if (p) kidsOf.set(p.iid, [...(kidsOf.get(p.iid) ?? []), m]);
+    if (p) kidsOf.set(key(p), [...(kidsOf.get(key(p)) ?? []), m]);
   }
-  const done = new Set<number>();
+  const done = new Set<string>();
   const tree = (m: MergeRequestSummary): string => {
-    done.add(m.iid);
-    const kids = (kidsOf.get(m.iid) ?? []).map((k) => (done.has(k.iid) ? "" : tree(k))).join("");
+    done.add(key(m));
+    const kids = (kidsOf.get(key(m)) ?? []).map((k) => (done.has(key(k)) ? "" : tree(k))).join("");
     return `<li>${row(m)}${kids ? `<ul class="stree">${kids}</ul>` : ""}</li>`;
   };
   // The one at the bottom of m's stack (if branches loop, where the walk comes back round).
   const rootOf = (m: MergeRequestSummary): MergeRequestSummary => {
-    const seen = new Set([m.iid]);
+    const seen = new Set([key(m)]);
     let r = m;
-    for (let p = parentOf(r); p && !seen.has(p.iid); p = parentOf(r)) seen.add((r = p).iid);
+    for (let p = parentOf(r); p && !seen.has(key(p)); p = parentOf(r)) seen.add(key((r = p)));
     return r;
   };
   const items: string[] = [];
   for (const m of v.mergeRequests.items) {
-    if (done.has(m.iid)) continue;
+    if (done.has(key(m))) continue;
     const root = rootOf(m);
-    if (!kidsOf.has(root.iid)) {
-      done.add(m.iid);
+    if (!kidsOf.has(key(root))) {
+      done.add(key(m));
       items.push(`<li>${row(m)}</li>`);
       continue;
     }
@@ -578,7 +602,7 @@ export function mergeRequestsPage(v: MergeRequestsView): string {
         ? `<p class="empty">No ${v.state === "all" ? "" : `${label} `}${host.reviewName}s match these filters. <a href="${esc(clearAll)}">Clear the filters</a></p>`
         : `<p class="empty">No ${v.state === "all" ? "" : `${label} `}${host.reviewName}s.</p>`;
   const query = (extra: Record<string, string>) => href({ page: Number(extra.page) });
-  const apiBase = `/api/${project.path.split("/").map(encodeURIComponent).join("/")}/-/merge_requests`;
+  const apiBase = project ? `/api/${encodePath(project.path)}/-/merge_requests` : `/api/groups/${encodePath(group!.path)}/-/merge_requests`;
   // The tabs, like GitLab's: each with how many it holds with these filters (asked for after the page shows).
   const tabs = STATES.map(
     ([s, name]) => `<a href="${esc(href({ state: s }))}"${s === v.state ? ` aria-current="page"` : ""}>${name}<span class="cnt" data-count="${s}"></span></a>`,
@@ -599,7 +623,7 @@ export function mergeRequestsPage(v: MergeRequestsView): string {
       ? `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 13V3M1.5 5.5L4 3l2.5 2.5M9 4h3M9 8h4M9 12h5"></path></svg>`
       : `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 3v10M1.5 10.5L4 13l2.5-2.5M9 4h5M9 8h4M9 12h3"></path></svg>`
   }</a></form>`;
-  // Everyone to suggest in the person filters: the project's members and the people on this page.
+  // Everyone to suggest in the person filters: the project's (or group's) members and the people on this page.
   const suggested = new Map<string, UserRef>();
   for (const u of v.choices?.members ?? []) suggested.set(u.username, u);
   for (const m of v.mergeRequests.items) {
@@ -615,18 +639,32 @@ export function mergeRequestsPage(v: MergeRequestsView): string {
     labels: v.choices?.labels ?? [],
     milestones: (v.choices?.milestones ?? []).map((m) => m.title),
     api: apiBase,
-    recentKey: `diffmap:recent-searches:${project.path}`,
+    recentKey: project ? `diffmap:recent-searches:${project.path}` : `diffmap:recent-searches:group:${group!.path}`,
   });
   // How many to show on a page, at the bottom like GitLab's.
   const pageSize = `<form method="get" class="psize" action="${esc(base)}">${hiddenInputs([...stateParam, ["sort", v.order], ...fparams])}<label for="psize">Show</label><select id="psize" name="per_page" onchange="this.form.submit()">${PER_PAGE.map(
     (n) => `<option value="${n}"${n === perPage ? " selected" : ""}>${n} items</option>`,
   ).join("")}</select><noscript><button type="submit">Show</button></noscript></form>`;
   // The same list in GitLab, with the same filters.
-  const glList = `${project.webUrl}/-/merge_requests?${new URLSearchParams([...stateParam, ...filterParams(withMe(filters, v.user.username))])}`;
+  const glList = `${project ? project.webUrl : group!.webUrl}/-/merge_requests?${new URLSearchParams([...stateParam, ...filterParams(withMe(filters, v.user.username))])}`;
+  const openIn = `<a class="open" href="${esc(glList)}" title="This list in ${host.name}, with the same filters">Open in ${host.name}${EXT_ICON}</a>`;
+  let title: string;
+  let top: string;
+  if (project) {
+    const name = project.name.split(" / ").pop()!;
+    title = project.name;
+    top = `${crumbs(host, projectParents(project), name)}
+<div class="head"><div class="proj">${letterIcon(name, project.path)}<div><h1><bdi>${esc(name)}</bdi></h1>${project.description ? `<p><bdi>${esc(project.description)}</bdi></p>` : ""}</div></div>${openIn}</div>`;
+  } else {
+    const g = group!;
+    const here = [...projectParents({ path: g.path, name: g.fullName }), { path: g.path, name: g.name }];
+    title = `${cap(host.reviewName)}s · ${g.fullName}`;
+    top = `${crumbs(host, here, `${cap(host.reviewName)}s`)}
+<div class="head"><div class="proj">${letterIcon(g.name, g.path)}<div><h1>${cap(host.reviewName)}s</h1><p>In every project of <bdi>${esc(g.fullName)}</bdi> and its subgroups.</p></div></div>${openIn}</div>`;
+  }
   return shell(
-    `${project.name} · diffmap`,
-    `${crumbs(host, projectParents(project), project.name.split(" / ").pop()!)}
-<div class="head"><div class="proj">${letterIcon(project.name.split(" / ").pop()!, project.path)}<div><h1><bdi>${esc(project.name.split(" / ").pop()!)}</bdi></h1>${project.description ? `<p><bdi>${esc(project.description)}</bdi></p>` : ""}</div></div><a class="open" href="${esc(glList)}" title="This list in ${host.name}, with the same filters">Open in ${host.name}${EXT_ICON}</a></div>
+    `${title} · diffmap`,
+    `${top}
 ${
   tooBig
     ? `<p class="notice">This project's code is ${formatBytes(project.repositoryBytes!)}, and diffmap opens projects up to ${formatBytes(v.maxRepoBytes!)}, so its ${host.reviewName}s can't be shown as a map. They open in ${host.name}.</p>`
@@ -653,10 +691,17 @@ ${list}
 </script>
 <script>
 (function () {
-  var cells = [].slice.call(document.querySelectorAll('.status[data-iid]'));
-  if (!cells.length) return;
-  var iids = cells.map(function (c) { return c.getAttribute('data-iid'); }).join(',');
-  fetch(${JSON.stringify(`/api/${project.path.split("/").map(encodeURIComponent).join("/")}/-/merge_requests/summary?iids=`).replace(/</g, "\\u003c")} + iids, { credentials: 'same-origin' })
+  // Pipelines and approvals, asked for each project on the page (a group's list holds many).
+  var byProject = {};
+  [].forEach.call(document.querySelectorAll('.status[data-iid][data-project]'), function (c) {
+    var p = c.getAttribute('data-project');
+    if (p) (byProject[p] = byProject[p] || []).push(c);
+  });
+  Object.keys(byProject).forEach(function (p) {
+    var cells = byProject[p];
+    var iids = cells.map(function (c) { return c.getAttribute('data-iid'); }).join(',');
+    var at = '/api/' + p.split('/').map(encodeURIComponent).join('/') + '/-/merge_requests/summary?iids=';
+    fetch(at + iids, { credentials: 'same-origin' })
     .then(function (r) { return r.ok ? r.json() : null; })
     .then(function (j) {
       if (!j) return;
@@ -675,6 +720,7 @@ ${list}
         }
       });
     }).catch(function () {});
+  });
 })();
 </script>`,
     LIST_WIDTH,

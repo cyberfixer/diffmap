@@ -148,8 +148,19 @@ export interface ProjectSummary {
   repositoryBytes: number | null;
 }
 
-/** A merge request in a project's list. */
+/** A GitLab group, for its list of merge requests. */
+export interface GroupSummary {
+  path: string; // e.g. "team/backend"
+  name: string; // e.g. "Backend"
+  fullName: string; // e.g. "Team / Backend"
+  description: string;
+  webUrl: string;
+}
+
+/** A merge request in a project's (or a group's) list. */
 export interface MergeRequestSummary {
+  /** The project it belongs to, e.g. "team/api"; a group's list holds many projects. */
+  projectPath?: string;
   iid: number;
   title: string;
   state: string; // opened | merged | closed | locked
@@ -349,6 +360,21 @@ export interface MergeRequestHostPort {
   ): Promise<Page<MergeRequestSummary>>;
   /** How many merge requests each state has, with these filters. */
   countMergeRequests?(projectPath: string, filters: MergeRequestFilters): Promise<MergeRequestCounts>;
+  /** A group, by its full path. */
+  getGroup?(groupPath: string): Promise<GroupSummary>;
+  /** The merge requests of every project in a group and its subgroups, like GitLab's group list. */
+  listGroupMergeRequests?(
+    groupPath: string,
+    opts: { state?: MergeRequestState; page?: number; perPage?: number; order?: MergeRequestOrder; filters?: MergeRequestFilters },
+  ): Promise<Page<MergeRequestSummary>>;
+  /** How many merge requests each state has in a group, with these filters. */
+  countGroupMergeRequests?(groupPath: string, filters: MergeRequestFilters): Promise<MergeRequestCounts>;
+  /** Labels of a group (its own, its parents' and its subgroups'). */
+  listGroupLabels?(groupPath: string): Promise<Label[]>;
+  /** Active milestones of a group (and its parents'). */
+  listGroupMilestones?(groupPath: string): Promise<Milestone[]>;
+  /** Members of a group (direct and inherited), matching `query`. */
+  searchGroupMembers?(groupPath: string, query: string): Promise<UserRef[]>;
   /** Branch names of the project matching `query`. */
   searchBranches?(projectPath: string, query: string): Promise<string[]>;
   /** The pipeline of a merge request's head commit, or null when there is none. */

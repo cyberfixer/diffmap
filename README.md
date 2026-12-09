@@ -193,6 +193,12 @@ box to search all your projects at once. Click a project to see its **merge
 requests** (Open, Merged, Closed or All), each with its labels in GitLab's colours,
 its pipeline's status and how many have approved, and click one to open it as a map.
 
+To see the merge requests of **a whole group** at once, as in GitLab, click
+**Merge requests** on the group's page (`/groups/team/-/merge_requests`). It lists
+those of every project in the group and its subgroups, with the same tabs, filters
+and sort order; each says which project it is in (`api!42`) and opens as a map. A
+pasted link to a group, or to a group's merge requests, opens it here too.
+
 **Sort by** next to each list picks the order: projects and groups by name or last
 activity, merge requests by created date, updated date or title, either way round. The last pick is remembered in your browser. Long lists
 come in pages (50 entries in a folder, 20 merge requests, or 50 or 100 if you pick).

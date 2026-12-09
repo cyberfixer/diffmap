@@ -8,6 +8,12 @@
 
 ## Done
 
+### 49. A group's merge requests, all its projects at once — DONE
+- `/groups/<path>/-/merge_requests`, as in GitLab: the merge requests of every project in the group and its subgroups, from GitLab's group list. A **Merge requests** button on each group's page leads there.
+- The same tabs with counts, filtered search, sort, pages and "Open in GitLab" as a project's list. The filters offer the group's labels (its own, its parents' and its subgroups'), milestones and members; branches are typed in full.
+- Each row says its project, relative to the group (`backend/auth!7`), and opens as a map in that project. Pipelines and approvals are asked for per project. Stacks are only found within a project.
+- A pasted link to a group or to its merge requests opens it in diffmap.
+
 ### 48. The log outlives a restart — DONE
 - Log lines are also written to `$DATA_DIR/logs/diffmap.log` (5 MB, then one older file kept); the dashboard reads the newest back at startup. Starts and stops are marked, and a stop writes out the last lines first.
 

@@ -434,7 +434,7 @@ describe("GitLabClient lists", () => {
     expect(page.hasMore).toBe(false);
     expect(page.items).toEqual([
       {
-        iid: 42, title: "Shorter token lifetime", state: "merged", draft: true, author: { name: "Sara K", username: "sara" },
+        projectPath: "team/api", iid: 42, title: "Shorter token lifetime", state: "merged", draft: true, author: { name: "Sara K", username: "sara" },
         sourceBranch: "feature/tokens", targetBranch: "main", updatedAt: "2026-12-01T09:00:00Z",
         webUrl: "https://gitlab.test/team/api/-/merge_requests/42", comments: 3,
         labels: [{ name: "priority::high", color: "#dc143c", textColor: "#FFFFFF", description: "Soon" }],
@@ -481,6 +481,39 @@ describe("GitLabClient lists", () => {
     expect(mergeRequestFilterQuery({ notAssignee: "bot", notReviewer: "omar", notMilestone: "v1", notMyReaction: "eyes" })).toEqual([
       ["not[assignee_username]", "bot"], ["not[reviewer_username]", "omar"], ["not[milestone]", "v1"], ["not[my_reaction_emoji]", "eyes"],
     ]);
+  });
+
+  it("lists a whole group's merge requests, each with its project, and counts them", async () => {
+    const list = "/api/v4/groups/team%2Fbackend/merge_requests";
+    const f = fakeFetch({
+      [`GET ${list}?state=opened&order_by=updated_at&sort=desc&per_page=20&with_labels_details=true&reviewer_username=omar&page=1`]: () => [200, [
+        { ...MR_JSON, iid: 7, references: { full: "team/backend/auth!7" }, web_url: "https://gitlab.test/team/backend/auth/-/merge_requests/7" },
+        // An older GitLab without references: the project is read from the web address.
+        { ...MR_JSON, iid: 3, references: undefined, web_url: "https://gitlab.test/team/backend/pay%20ments/-/merge_requests/3" },
+      ]],
+      [`GET ${list}?state=opened&per_page=1`]: () => [200, [], { "x-total": "2" }],
+      [`GET ${list}?state=merged&per_page=1`]: () => [200, [], { "x-total": "5" }],
+      [`GET ${list}?state=closed&per_page=1`]: () => [200, [], { "x-total": "0" }],
+      [`GET ${list}?state=all&per_page=1`]: () => [200, [], { "x-total": "7" }],
+      "GET /api/v4/groups/team%2Fbackend?with_projects=false": () => [200, {
+        full_path: "team/backend", name: "Backend", full_name: "Team / Backend", description: null, web_url: "https://gitlab.test/groups/team/backend",
+      }],
+      "GET /api/v4/groups/team%2Fbackend/members/all?per_page=20&query=om": () => [200, [
+        { id: 7, name: "Omar", username: "omar", avatar_url: null }, { id: 7, name: "Omar", username: "omar", avatar_url: null },
+      ]],
+      "GET /api/v4/groups/team%2Fbackend/labels?include_ancestor_groups=true&include_descendant_groups=true&per_page=100&page=1": () => [200, [
+        { name: "bug", color: "#d9534f", text_color: "#FFFFFF", description: null }, { name: "bug", color: "#000000", text_color: "#FFFFFF", description: null },
+      ]],
+    });
+    const gl = new GitLabClient("https://gitlab.test", async () => "t", f.impl);
+    const page = await gl.listGroupMergeRequests("team/backend", { filters: { reviewer: "omar" } });
+    expect(page.items.map((m) => `${m.projectPath}!${m.iid}`)).toEqual(["team/backend/auth!7", "team/backend/pay ments!3"]);
+    expect(await gl.countGroupMergeRequests("team/backend", {})).toEqual({ opened: 2, merged: 5, closed: 0, all: 7 });
+    expect(await gl.getGroup("team/backend")).toEqual({
+      path: "team/backend", name: "Backend", fullName: "Team / Backend", description: "", webUrl: "https://gitlab.test/groups/team/backend",
+    });
+    expect(await gl.searchGroupMembers("team/backend", "om")).toEqual([{ id: 7, name: "Omar", username: "omar", avatarUrl: null }]);
+    expect((await gl.listGroupLabels("team/backend")).map((l) => l.color)).toEqual(["#d9534f"]);
   });
 
   it("keeps people's profile pictures: authors, assignees and reviewers", async () => {
