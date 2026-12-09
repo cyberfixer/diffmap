@@ -516,6 +516,47 @@ describe("GitLabClient lists", () => {
     expect((await gl.listGroupLabels("team/backend")).map((l) => l.color)).toEqual(["#d9534f"]);
   });
 
+  it("compares two branches and opens a merge request, as GitLab's New merge request does", async () => {
+    let sent: unknown = null;
+    const f = fakeFetch({
+      "GET /api/v4/projects/team%2Fapi/repository/branches/feature%2Fnew": () => [200, { name: "feature/new" }],
+      "GET /api/v4/projects/team%2Fapi/repository/branches/nope": () => [404, { message: "404 Branch Not Found" }],
+      "GET /api/v4/projects/team%2Fapi/repository/compare?from=main&to=feature%2Fnew&straight=false": () => [200, {
+        commits: [
+          { id: "a".repeat(40), short_id: "aaaaaaa", title: "First", message: "First\n", author_name: "Sara K", created_at: "2026-12-01T09:00:00Z" },
+          { id: "b".repeat(40), short_id: "bbbbbbb", title: "Second", message: "Second\n", author_name: "Sara K", created_at: "2026-12-02T09:00:00Z" },
+        ],
+        diffs: [
+          { old_path: "a.ts", new_path: "a.ts", new_file: false, deleted_file: false, renamed_file: false, diff: "@@ -1,2 +1,2 @@\n-old\n+new\n+more\n ctx\n" },
+          { old_path: "b.ts", new_path: "c.ts", new_file: false, deleted_file: false, renamed_file: true, diff: "" },
+        ],
+      }],
+      "POST /api/v4/projects/team%2Fapi/merge_requests": (body) => ((sent = body), [201, { iid: 9, web_url: "https://gitlab.test/team/api/-/merge_requests/9" }]),
+      "GET /api/v4/projects/team%2Fapi?statistics=true": () => [200, { ...PROJECT_JSON, default_branch: "develop", remove_source_branch_after_merge: false, squash_option: "always" }],
+    });
+    const gl = new GitLabClient("https://gitlab.test", async () => "t", f.impl);
+    expect(await gl.branchExists("team/api", "feature/new")).toBe(true);
+    expect(await gl.branchExists("team/api", "nope")).toBe(false);
+    const c = await gl.compareBranches("team/api", "feature/new", "main");
+    expect(c.commits.map((x) => x.shortId)).toEqual(["bbbbbbb", "aaaaaaa"]); // newest first
+    expect(c.files).toEqual([
+      { path: "a.ts", oldPath: "a.ts", status: "modified", added: 2, removed: 1 },
+      { path: "c.ts", oldPath: "b.ts", status: "renamed", added: 0, removed: 0 },
+    ]);
+    expect(await gl.createMergeRequest("team/api", {
+      sourceBranch: "feature/new", targetBranch: "main", title: "Add it", description: "Why", draft: true,
+      assigneeIds: [1], reviewerIds: [7], labels: ["bug", "ui"], milestoneId: 3, removeSourceBranch: true, squash: false,
+    })).toEqual({ iid: 9, webUrl: "https://gitlab.test/team/api/-/merge_requests/9" });
+    expect(sent).toEqual({
+      source_branch: "feature/new", target_branch: "main", title: "Draft: Add it", description: "Why",
+      assignee_ids: [1], reviewer_ids: [7], labels: "bug,ui", milestone_id: 3, remove_source_branch: true, squash: false,
+    });
+    // Already marked as a draft: not twice.
+    await gl.createMergeRequest("team/api", { sourceBranch: "x", targetBranch: "main", title: "Draft: Add it", draft: true });
+    expect(sent).toEqual({ source_branch: "x", target_branch: "main", title: "Draft: Add it" });
+    expect(await gl.getProject("team/api")).toMatchObject({ defaultBranch: "develop", removeSourceBranchAfterMerge: false, squashOption: "always" });
+  });
+
   it("keeps people's profile pictures: authors, assignees and reviewers", async () => {
     const f = fakeFetch({
       "GET /api/v4/projects/team%2Fapi/merge_requests?state=opened&order_by=updated_at&sort=desc&per_page=20&with_labels_details=true&page=1": () => [200, [{

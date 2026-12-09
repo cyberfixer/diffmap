@@ -6,6 +6,8 @@ import {
   type Approvals,
   type IndexLookup,
   type GroupSummary,
+  type BranchComparison,
+  type NewMergeRequest,
   type Label,
   type MergeRequestEdit,
   type MergeRequestHostPort,
@@ -76,7 +78,11 @@ interface GlProject {
   last_activity_at: string;
   statistics?: { repository_size?: number };
   default_branch?: string | null;
+  remove_source_branch_after_merge?: boolean | null;
+  squash_option?: string | null;
 }
+interface GlCommit { id: string; short_id: string; title: string; message: string; author_name: string; created_at: string }
+interface GlDiff { old_path: string; new_path: string; new_file: boolean; deleted_file: boolean; renamed_file: boolean; diff?: string }
 interface GlMergeRequest {
   iid: number;
   title: string;
@@ -223,7 +229,21 @@ const toProject = (p: GlProject): ProjectSummary => ({
   webUrl: p.web_url,
   lastActivityAt: p.last_activity_at,
   repositoryBytes: repositoryBytes(p),
+  ...(p.default_branch ? { defaultBranch: p.default_branch } : {}),
+  ...(typeof p.remove_source_branch_after_merge === "boolean" ? { removeSourceBranchAfterMerge: p.remove_source_branch_after_merge } : {}),
+  ...(p.squash_option ? { squashOption: p.squash_option } : {}),
 });
+
+/** Lines added and removed in one file's diff text. */
+function countLines(diff: string | undefined): { added: number; removed: number } {
+  let added = 0;
+  let removed = 0;
+  for (const line of (diff ?? "").split("\n")) {
+    if (line.startsWith("+") && !line.startsWith("+++")) added++;
+    else if (line.startsWith("-") && !line.startsWith("---")) removed++;
+  }
+  return { added, removed };
+}
 
 /** The project a merge request belongs to: from its full reference ("team/api!42"), else its web address. */
 export function mergeRequestProject(m: Pick<GlMergeRequest, "references" | "web_url">): string | undefined {
@@ -578,6 +598,56 @@ export class GitLabClient implements MergeRequestHostPort {
       }),
     );
     return Object.fromEntries(states.map((s, i) => [s, counts[i]])) as MergeRequestCounts;
+  }
+
+  async branchExists(projectPath: string, branch: string): Promise<boolean> {
+    try {
+      await this.call("GET", `/projects/${encodeURIComponent(projectPath)}/repository/branches/${encodeURIComponent(branch)}`);
+      return true;
+    } catch (err) {
+      if (err instanceof HostError && err.status === 404) return false;
+      throw err;
+    }
+  }
+
+  async compareBranches(projectPath: string, source: string, target: string): Promise<BranchComparison> {
+    // from the target to the source, from where they part: what the merge request would show.
+    const q = new URLSearchParams({ from: target, to: source, straight: "false" });
+    const c = await this.call<{ commits?: GlCommit[]; diffs?: GlDiff[]; compare_timeout?: boolean }>(
+      "GET",
+      `/projects/${encodeURIComponent(projectPath)}/repository/compare?${q}`,
+    );
+    return {
+      // GitLab lists the oldest first; GitLab's page shows the newest first.
+      commits: (c.commits ?? []).map((x) => ({
+        id: x.id, shortId: x.short_id, title: x.title, message: x.message, authorName: x.author_name, createdAt: x.created_at,
+      })).reverse(),
+      files: (c.diffs ?? []).map((d) => ({
+        path: d.new_path,
+        oldPath: d.old_path,
+        status: d.new_file ? "added" : d.deleted_file ? "removed" : d.renamed_file ? "renamed" : "modified",
+        ...countLines(d.diff),
+      })),
+      ...(c.compare_timeout ? { timedOut: true } : {}),
+    };
+  }
+
+  async createMergeRequest(projectPath: string, mr: NewMergeRequest): Promise<{ iid: number; webUrl: string }> {
+    const draft = mr.draft && !/^\s*(\[draft\]|\(draft\)|draft:)/i.test(mr.title);
+    const body: Record<string, unknown> = {
+      source_branch: mr.sourceBranch,
+      target_branch: mr.targetBranch,
+      title: draft ? `Draft: ${mr.title}` : mr.title,
+    };
+    if (mr.description) body.description = mr.description;
+    if (mr.assigneeIds?.length) body.assignee_ids = mr.assigneeIds;
+    if (mr.reviewerIds?.length) body.reviewer_ids = mr.reviewerIds;
+    if (mr.labels?.length) body.labels = mr.labels.join(",");
+    if (mr.milestoneId) body.milestone_id = mr.milestoneId;
+    if (mr.removeSourceBranch !== undefined) body.remove_source_branch = mr.removeSourceBranch;
+    if (mr.squash !== undefined) body.squash = mr.squash;
+    const m = await this.call<{ iid: number; web_url: string }>("POST", `/projects/${encodeURIComponent(projectPath)}/merge_requests`, body);
+    return { iid: m.iid, webUrl: m.web_url };
   }
 
   async searchBranches(projectPath: string, query: string): Promise<string[]> {

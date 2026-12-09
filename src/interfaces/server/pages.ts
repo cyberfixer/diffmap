@@ -21,7 +21,7 @@ import { PER_PAGE, filterParams, withMe } from "./mr-filters.js";
 import { FILTER_BAR_STYLE, filterBarHtml } from "./filter-bar.js";
 
 const encodePath = (p: string): string => p.split("/").map(encodeURIComponent).join("/");
-const esc = (s: string): string =>
+export const esc = (s: string): string =>
   s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
 const LIGHT =
@@ -168,6 +168,7 @@ const LIST_STYLE = `
                 border-radius:4px; color:var(--text); font-weight:500; }
   .head .open:hover { background:var(--hover); text-decoration:none; }
   .head .acts { display:flex; flex-wrap:wrap; gap:8px; }
+  .head .btn.new { margin-top:0; min-height:32px; padding:0 12px; }
   .head .acts svg { width:16px; height:16px; }
   .proj { display:flex; align-items:center; gap:16px; min-width:0; }
   .proj .ic { flex:none; width:48px; height:48px; border-radius:6px; display:flex; align-items:center; justify-content:center;
@@ -264,17 +265,17 @@ function pager(page: Page<unknown>, href: (page: number) => string): string {
 
 const EXT_ICON = `<svg aria-hidden="true" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5"></path></svg>`;
 const MR_ICON = `<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="6" r="2.5"></circle><circle cx="6" cy="18" r="2.5"></circle><circle cx="18" cy="18" r="2.5"></circle><path d="M6 8.5v7M18 15.5V9a3 3 0 0 0-3-3h-4M13 3.5L10.5 6 13 8.5"></path></svg>`;
-const cap = (s: string): string => s.charAt(0).toUpperCase() + s.slice(1);
+export const cap = (s: string): string => s.charAt(0).toUpperCase() + s.slice(1);
 const COMMENT_ICON = `<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M4 5h16v11H9l-5 4z"></path></svg>`;
 
 /** Who is signed in, at the right of the top bar: Dashboard (admins), the person, Sign out. */
-function userMenu(user: Person, admin: boolean): string {
+export function userMenu(user: Person, admin: boolean): string {
   return `${admin ? `<a href="/dashboard">Dashboard</a>` : ""}<span class="me">${avatarHtml(user)}<span>${esc(user.name)} <span class="un">@${esc(user.username)}</span></span></span>
 <form method="post" action="/auth/logout"><button type="submit" class="lnk">Sign out</button></form>`;
 }
 
 /** A square letter picture for a group or project, tinted like GitLab's. */
-function letterIcon(name: string, path: string): string {
+export function letterIcon(name: string, path: string): string {
   return `<span class="ic" aria-hidden="true" data-t="${avatarTint({ name, username: path })}">${esc(initials({ name, username: path }))}</span>`;
 }
 
@@ -283,11 +284,21 @@ function letterIcon(name: string, path: string): string {
  * A back button to the level above, then the breadcrumb links of a group or
  * project path: [‹ Backend]  Projects / Team / Backend / API.
  */
-function crumbs(host: HostProfile, parents: { path: string; name: string }[], last?: string): string {
-  const links = [`<a href="/">Projects</a>`, ...parents.map((p) => `<a href="${esc(host.groupPathFor(p.path))}"><bdi>${esc(p.name)}</bdi></a>`)];
+export function crumbs(
+  host: HostProfile,
+  parents: { path: string; name: string }[],
+  last?: string,
+  /** Links after the groups (a project's list, say); back then goes to the last of them. */
+  more: { href: string; name: string }[] = [],
+): string {
+  const links = [
+    `<a href="/">Projects</a>`,
+    ...parents.map((p) => `<a href="${esc(host.groupPathFor(p.path))}"><bdi>${esc(p.name)}</bdi></a>`),
+    ...more.map((m) => `<a href="${esc(m.href)}"><bdi>${esc(m.name)}</bdi></a>`),
+  ];
   if (last) links.push(`<span><bdi>${esc(last)}</bdi></span>`);
   const up = parents.at(-1);
-  const [href, label] = up ? [host.groupPathFor(up.path), up.name] : ["/", "Projects"];
+  const [href, label] = more.length ? [more.at(-1)!.href, more.at(-1)!.name] : up ? [host.groupPathFor(up.path), up.name] : ["/", "Projects"];
   const back = `<a class="back" href="${esc(href)}" title="Back to ${esc(label)}"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"></path></svg><bdi>${esc(label)}</bdi></a>`;
   return `<div class="nav">${back}<nav class="crumbs" aria-label="Breadcrumb">${links.join(" / ")}</nav></div>`;
 }
@@ -320,7 +331,7 @@ export interface ProjectsView {
 }
 
 /** How wide the list pages are, in pixels. */
-const LIST_WIDTH = 1200;
+export const LIST_WIDTH = 1200;
 
 /** Entries of a folder shown on one page. */
 export const FOLDER_PAGE_SIZE = 50;
@@ -474,6 +485,8 @@ export interface MergeRequestsView {
   choices?: { labels: Label[]; milestones: Milestone[]; members: UserRef[] };
   /** GitLab refused the filters (an older GitLab may not know one). */
   refused?: boolean;
+  /** Offer "New merge request" (not in view-only mode). */
+  canCreate?: boolean;
 }
 
 const STATES: [MergeRequestState, string][] = [["opened", "Open"], ["merged", "Merged"], ["closed", "Closed"], ["all", "All"]];
@@ -647,7 +660,10 @@ export function mergeRequestsPage(v: MergeRequestsView): string {
   ).join("")}</select><noscript><button type="submit">Show</button></noscript></form>`;
   // The same list in GitLab, with the same filters.
   const glList = `${project ? project.webUrl : group!.webUrl}/-/merge_requests?${new URLSearchParams([...stateParam, ...filterParams(withMe(filters, v.user.username))])}`;
-  const openIn = `<a class="open" href="${esc(glList)}" title="This list in ${host.name}, with the same filters">Open in ${host.name}${EXT_ICON}</a>`;
+  const newHref = project ? host.newPathFor(project.path) : `${host.groupListPathFor(group!.path)}/new`;
+  const openIn = `<div class="acts"><a class="open" href="${esc(glList)}" title="This list in ${host.name}, with the same filters">Open in ${host.name}${EXT_ICON}</a>${
+    v.canCreate ? `<a class="btn new" href="${esc(newHref)}">New ${host.reviewName}</a>` : ""
+  }</div>`;
   let title: string;
   let top: string;
   if (project) {

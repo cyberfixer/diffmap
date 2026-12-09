@@ -199,6 +199,17 @@ those of every project in the group and its subgroups, with the same tabs, filte
 and sort order; each says which project it is in (`api!42`) and opens as a map. A
 pasted link to a group, or to a group's merge requests, opens it here too.
 
+**New merge request** (on a project's list, or on a group's, where you pick the
+project first) works like GitLab's: pick the source branch and the branch it will be
+merged into (the project's default branch to start with; branches are suggested as
+you type), then **Compare branches and continue**. The next step shows what merging
+would bring, its commits and changed files, and the form: title and description
+(filled in from the commit when there is one), draft, assignees ("Assign to me"),
+reviewers, labels, milestone, and whether to delete the source branch and squash
+when merged (as the project's settings say). **Create merge request** opens it in
+GitLab and takes you to its map. If one is already open for the same branches, you
+are told and taken to it instead. Not in view-only mode.
+
 **Sort by** next to each list picks the order: projects and groups by name or last
 activity, merge requests by created date, updated date or title, either way round. The last pick is remembered in your browser. Long lists
 come in pages (50 entries in a folder, 20 merge requests, or 50 or 100 if you pick).

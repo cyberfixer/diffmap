@@ -146,6 +146,46 @@ export interface ProjectSummary {
   lastActivityAt: string;
   /** Size of the git repository in bytes; null when GitLab doesn't say (e.g. for guests). */
   repositoryBytes: number | null;
+  /** The branch merge requests target unless another is picked (only when the project was read on its own). */
+  defaultBranch?: string;
+  /** Whether a new merge request deletes its source branch when merged, unless unticked. */
+  removeSourceBranchAfterMerge?: boolean;
+  /** GitLab's squash setting: never, always, default_on or default_off. */
+  squashOption?: string;
+}
+
+/** A commit in the changes a new merge request would bring. */
+export interface CommitSummary {
+  id: string;
+  shortId: string;
+  title: string;
+  /** The whole message, title included. */
+  message: string;
+  authorName: string;
+  createdAt: string;
+}
+
+/** What merging `source` into `target` would bring: the commits, and each file changed. */
+export interface BranchComparison {
+  commits: CommitSummary[];
+  files: { path: string; oldPath: string; status: "added" | "removed" | "renamed" | "modified"; added: number; removed: number }[];
+  /** GitLab stopped comparing because the change is too big (the lists are then partial). */
+  timedOut?: boolean;
+}
+
+/** A merge request to open, as GitLab's "New merge request" form asks. */
+export interface NewMergeRequest {
+  sourceBranch: string;
+  targetBranch: string;
+  title: string;
+  description?: string;
+  draft?: boolean;
+  assigneeIds?: number[];
+  reviewerIds?: number[];
+  labels?: string[];
+  milestoneId?: number | null;
+  removeSourceBranch?: boolean;
+  squash?: boolean;
 }
 
 /** A GitLab group, for its list of merge requests. */
@@ -377,6 +417,12 @@ export interface MergeRequestHostPort {
   searchGroupMembers?(groupPath: string, query: string): Promise<UserRef[]>;
   /** Branch names of the project matching `query`. */
   searchBranches?(projectPath: string, query: string): Promise<string[]>;
+  /** Whether the project has a branch of exactly this name. */
+  branchExists?(projectPath: string, branch: string): Promise<boolean>;
+  /** What merging `source` into `target` would bring (from where they part). */
+  compareBranches?(projectPath: string, source: string, target: string): Promise<BranchComparison>;
+  /** Open a merge request; answers its number. */
+  createMergeRequest?(projectPath: string, mr: NewMergeRequest): Promise<{ iid: number; webUrl: string }>;
   /** The pipeline of a merge request's head commit, or null when there is none. */
   getPipeline?(projectPath: string, iid: number): Promise<Pipeline | null>;
   /** Labels a project's merge requests can have (its own and its groups'). */

@@ -8,6 +8,12 @@
 
 ## Done
 
+### 50. New merge request — DONE
+- **New merge request** on a project's list (`/<project>/-/merge_requests/new`, with GitLab's `merge_request[source_branch]` / `merge_request[target_branch]`) and on a group's, which asks for the project first.
+- Step 1: the source branch and the target branch (the project's default to start with), branches suggested as you type. Wrong names, the same branch twice, nothing to merge, or an open merge request for the same branches already are each said plainly.
+- Step 2: the commits and changed files merging would bring, and GitLab's form: title and description from the one commit (else the branch's name), draft, assignees and "Assign to me", reviewers, labels, milestone, delete source branch and squash as the project's settings say. Created through GitLab's API, then its map opens.
+- Off in view-only mode, on the server too.
+
 ### 49. A group's merge requests, all its projects at once — DONE
 - `/groups/<path>/-/merge_requests`, as in GitLab: the merge requests of every project in the group and its subgroups, from GitLab's group list. A **Merge requests** button on each group's page leads there.
 - The same tabs with counts, filtered search, sort, pages and "Open in GitLab" as a project's list. The filters offer the group's labels (its own, its parents' and its subgroups'), milestones and members; branches are typed in full.

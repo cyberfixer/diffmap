@@ -151,6 +151,13 @@ describe("view-only mode (no GitLab application)", () => {
       expect(r.status).toBe(403);
     }
     expect(writes).toEqual([]);
+    // Nor opening new merge requests.
+    const made = await fetch(base + "/api/team/api/-/merge_requests", {
+      method: "POST", headers: { cookie, "Content-Type": "application/json" }, body: JSON.stringify({ sourceBranch: "f", targetBranch: "main", title: "x" }),
+    });
+    expect(made.status).toBe(403);
+    expect((await get("/team/api/-/merge_requests/new", cookie)).status).toBe(403);
+    expect((await get("/groups/team/-/merge_requests/new", cookie)).status).toBe(403);
   });
 
   it("still remembers what each person marked as viewed", async () => {

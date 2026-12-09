@@ -11,6 +11,7 @@ import {
   type MergeRequestOrder,
   type MergeRequestState,
   type Milestone,
+  type MergeRequestSummary,
   type Pipeline,
   type ProjectOrder,
   type ProjectSummary,
@@ -28,6 +29,7 @@ import { changesSinceHtml, renderHtml } from "../html/render-html.js";
 import { PER_PAGE, hasFilters, readFilters, readPerPage, withMe } from "./mr-filters.js";
 import type { ServerConfig } from "./config.js";
 import { errorPage, mergeRequestsPage, projectsPage, signInPage } from "./pages.js";
+import { newMergeRequestPage, pickProjectPage } from "./new-mr-page.js";
 import { dashboardPage, type DashboardData } from "./dashboard-page.js";
 import type { RepoCacheUsage } from "../../infrastructure/git/git-repo-cache.js";
 import { SessionStore, type Session } from "./sessions.js";
@@ -78,6 +80,11 @@ const EMOJI_NAME = /^[a-z0-9_+-]{1,64}$/;
 const MR_SUMMARY_API = /^\/api\/(.+?)\/-\/merge_requests\/summary$/;
 /** What the list's search bar asks for: counts for the tabs, people and branches to suggest. */
 const MR_LIST_API = /^\/api\/(.+?)\/-\/merge_requests\/(counts|users|branches)$/;
+/** Open a new merge request (POST). */
+const CREATE_API = /^\/api\/(.+?)\/-\/merge_requests$/;
+/** A branch name as a form gives it: one line, not too long. */
+const branchName = (v: unknown): string | null =>
+  typeof v === "string" && v.trim() && v.length <= 255 && !/[\u0000-\u001f\u007f]/.test(v) ? v.trim() : null;
 /** The same for a group's list of merge requests. */
 const GROUP_LIST_API = /^\/api\/groups\/(.+?)\/-\/merge_requests\/(counts|users|branches)$/;
 const MAX_BODY = 64 * 1024;
@@ -622,6 +629,27 @@ export function createApp(deps: AppDeps): Server {
       const paths = [...new Set(url.searchParams.getAll("p").filter(Boolean))].slice(0, 60);
       return json(res, 200, { sizes: await projectSizes(session, paths) });
     }
+    // A group's "New merge request": pick one of its projects first.
+    const groupNew = method === "GET" ? host.parseGroupNewPath(path) : null;
+    if (groupNew !== null) {
+      if (!session) return redirect(res, loginUrl(path));
+      if (viewOnly) throw new HttpError(403, `This diffmap is view-only: open new ${host.reviewName}s in ${host.name}.`);
+      const client = deps.hostFor(tokenFor(session));
+      const [g, { items }] = await Promise.all([
+        client.getGroup
+          ? client.getGroup(groupNew).catch((err: unknown) => {
+              if (err instanceof HostError && err.status === 404) throw new HttpError(404, `There is no group ${groupNew} that you can see.`);
+              throw err;
+            })
+          : { path: groupNew, name: groupNew.split("/").pop()!, fullName: groupNew.split("/").join(" / ") },
+        allProjects(session),
+      ]);
+      if (g.path !== groupNew) return redirect(res, `${host.groupListPathFor(g.path)}/new`);
+      const projects = items
+        .filter((p) => p.path.startsWith(`${g.path}/`))
+        .sort((a, b) => a.path.localeCompare(b.path, undefined, { sensitivity: "base" }));
+      return send(res, 200, pickProjectPage({ user: session.user, host, group: g, projects, admin: isAdmin(session) }));
+    }
     const groupList = method === "GET" ? host.parseGroupListPath(path) : null;
     if (groupList !== null) {
       if (!session) return redirect(res, loginUrl(path + url.search));
@@ -658,7 +686,7 @@ export function createApp(deps: AppDeps): Server {
         200,
         mergeRequestsPage({
           user: session.user, host, group: g, state, order, mergeRequests, maxRepoBytes: deps.review.sizeLimit, admin: isAdmin(session),
-          filters, perPage, choices: { labels, milestones, members },
+          filters, perPage, choices: { labels, milestones, members }, canCreate: !viewOnly,
           ...("refused" in mergeRequests ? { refused: true } : {}),
         }),
         undefined,
@@ -1014,6 +1042,103 @@ export function createApp(deps: AppDeps): Server {
       throw new HttpError(405, "Use PUT or DELETE.");
     }
 
+    // "New merge request": pick the branches, then fill in the form, as in GitLab.
+    const newOf = method === "GET" && !path.startsWith("/api/") ? host.parseNewPath(path) : null;
+    if (newOf) {
+      if (!session) return redirect(res, loginUrl(path + url.search));
+      if (viewOnly) throw new HttpError(403, `This diffmap is view-only: open new ${host.reviewName}s in ${host.name}.`);
+      const client = deps.hostFor(tokenFor(session));
+      if (!client.createMergeRequest || !client.compareBranches) throw new HttpError(501, `Opening ${host.reviewName}s is not available.`);
+      const project = await client.getProject(newOf);
+      if (project.path !== newOf) return redirect(res, host.newPathFor(project.path) + url.search.replace(/^\?$/, ""));
+      const p = url.searchParams;
+      const source = branchName(p.get("merge_request[source_branch]") ?? p.get("source_branch")) ?? "";
+      const target = branchName(p.get("merge_request[target_branch]") ?? p.get("target_branch")) ?? project.defaultBranch ?? "";
+      const common = { user: session.user, host, project, admin: isAdmin(session), source, target };
+      if (!source || !target || p.has("change")) return send(res, 200, newMergeRequestPage(common));
+      if (source === target) return send(res, 200, newMergeRequestPage({ ...common, error: "Pick two different branches: the source is merged into the target." }));
+      const [hasSource, hasTarget] = await Promise.all(
+        [source, target].map((b) => (client.branchExists ? client.branchExists(project.path, b) : Promise.resolve(true))),
+      );
+      const missing = [!hasSource ? source : "", !hasTarget ? target : ""].filter(Boolean);
+      if (missing.length) {
+        const error = missing.length === 2
+          ? `There are no branches ${missing[0]} and ${missing[1]} in ${project.path}.`
+          : `There is no branch ${missing[0]} in ${project.path}.`;
+        return send(res, 200, newMergeRequestPage({ ...common, error }));
+      }
+      const [compare, open, labels, milestones, members, me] = await Promise.all([
+        client.compareBranches(project.path, source, target),
+        client
+          .listMergeRequests(project.path, { state: "opened", perPage: 20, filters: { sourceBranch: source, targetBranch: target } })
+          .catch(() => ({ items: [] as MergeRequestSummary[], page: 1, hasMore: false })),
+        projectLabels(session, project.path),
+        client.listMilestones ? client.listMilestones(project.path).catch((): Milestone[] => []) : [],
+        client.searchMembers ? client.searchMembers(project.path, "").catch((): UserRef[] => []) : [],
+        client.currentUserRef ? client.currentUserRef().catch(() => null) : null,
+      ]);
+      const existing = open.items.find((m) => m.sourceBranch === source && m.targetBranch === target);
+      return send(res, 200, newMergeRequestPage({ ...common, compare, ...(existing ? { existing } : {}), choices: { labels, milestones, members }, me }));
+    }
+    const create = method === "POST" ? path.match(CREATE_API) : null;
+    if (create) {
+      if (!session) return json(res, 401, { error: "Not signed in." });
+      if (viewOnly) throw new HttpError(403, `View-only mode: open new ${host.reviewName}s in ${host.name}.`);
+      const client = deps.hostFor(tokenFor(session));
+      if (!client.createMergeRequest) throw new HttpError(501, "Not available.");
+      const projectPath = decodePath(create[1]);
+      const body = await readJson(req);
+      const sourceBranch = branchName(body.sourceBranch);
+      const targetBranch = branchName(body.targetBranch);
+      const title = typeof body.title === "string" ? body.title.replace(/[\r\n]+/g, " ").trim() : "";
+      if (!sourceBranch || !targetBranch) throw new HttpError(400, "Expected sourceBranch and targetBranch.");
+      if (sourceBranch === targetBranch) throw new HttpError(400, "Pick two different branches.");
+      if (!title || title.length > 255) throw new HttpError(400, "Give it a title (up to 255 characters).");
+      if (body.description !== undefined && typeof body.description !== "string") throw new HttpError(400, "description must be text.");
+      if (body.labels !== undefined && (!Array.isArray(body.labels) || body.labels.length > 100 || !body.labels.every((l) => typeof l === "string" && l && !l.includes(",")))) {
+        throw new HttpError(400, "labels must be a list of label names.");
+      }
+      if (body.milestoneId !== undefined && body.milestoneId !== null && !(Number.isInteger(body.milestoneId) && (body.milestoneId as number) > 0)) {
+        throw new HttpError(400, "milestoneId must be a milestone id, or null for none.");
+      }
+      for (const k of ["draft", "removeSourceBranch", "squash"] as const) {
+        if (body[k] !== undefined && typeof body[k] !== "boolean") throw new HttpError(400, `${k} must be true or false.`);
+      }
+      try {
+        const made = await client.createMergeRequest(projectPath, {
+          sourceBranch, targetBranch, title,
+          ...(body.description ? { description: body.description as string } : {}),
+          ...(body.draft ? { draft: true } : {}),
+          ...(readIds(body.assigneeIds, "assigneeIds") ? { assigneeIds: readIds(body.assigneeIds, "assigneeIds") } : {}),
+          ...(readIds(body.reviewerIds, "reviewerIds") ? { reviewerIds: readIds(body.reviewerIds, "reviewerIds") } : {}),
+          ...(body.labels ? { labels: body.labels as string[] } : {}),
+          ...(body.milestoneId ? { milestoneId: body.milestoneId as number } : {}),
+          ...(typeof body.removeSourceBranch === "boolean" ? { removeSourceBranch: body.removeSourceBranch } : {}),
+          ...(typeof body.squash === "boolean" ? { squash: body.squash } : {}),
+        });
+        log(`new merge request: ${projectPath}!${made.iid} by @${session.user.username}`);
+        return json(res, 200, { iid: made.iid, path: host.pathFor(projectPath, made.iid) });
+      } catch (err) {
+        if (!(err instanceof HostError)) throw err;
+        // GitLab: "Another open merge request already exists for this source branch: !42".
+        if (err.status === 409) {
+          const n = err.message.match(/!(\d+)/);
+          return json(res, 409, {
+            error: `There is already an open ${host.reviewName} for ${sourceBranch}${n ? ` (${host.refPrefix}${n[1]})` : ""}.`,
+            ...(n ? { existing: host.pathFor(projectPath, Number(n[1])) } : {}),
+          });
+        }
+        if (err.status === 403 || err.status === 401) return json(res, 403, { error: `${host.name} doesn't let you open ${host.reviewName}s in ${projectPath}.` });
+        if (err.status === 404) return json(res, 404, { error: `${host.name} can't find ${projectPath} or one of the branches.` });
+        if (err.status === 400 || err.status === 422) {
+          const said = err.message.match(/"message":\s*(\[[^\]]*\]|"[^"]*"|\{[^}]*\})/)?.[1] ?? "";
+          const text = said.replace(/[[\]{}"]/g, "").replace(/\s+/g, " ").trim().slice(0, 300);
+          return json(res, 422, { error: `${host.name} refused it${text ? `: ${text}` : "."}` });
+        }
+        throw err;
+      }
+    }
+
     const listOf = method === "GET" && !path.startsWith("/api/") ? host.parseProjectPath(path) : null;
     if (listOf) {
       if (!session) return redirect(res, loginUrl(path + url.search));
@@ -1048,7 +1173,7 @@ export function createApp(deps: AppDeps): Server {
         200,
         mergeRequestsPage({
           user: session.user, host, project, state, order, mergeRequests, maxRepoBytes: deps.review.sizeLimit, admin: isAdmin(session),
-          filters, perPage, choices: { labels, milestones, members },
+          filters, perPage, choices: { labels, milestones, members }, canCreate: !viewOnly,
           ...("refused" in mergeRequests ? { refused: true } : {}),
         }),
         undefined,
