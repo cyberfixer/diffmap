@@ -8,7 +8,7 @@ import type { DiffLine } from "../../domain/symbol.js";
 import { intralineMarks, type CharRange } from "../../application/intraline.js";
 import { STYLE } from "./html-style.js";
 import { CLIENT_SCRIPT } from "./html-client.js";
-import { STYLE_BUTTON, THEME_BOOT, THEME_BUTTON } from "./theme.js";
+import { FAVICON_INLINE, FAVICON_LINK, STYLE_BUTTON, THEME_BOOT, THEME_BUTTON } from "./theme.js";
 import { MR_CLIENT_SCRIPT } from "./html-client-mr.js";
 import { TOUR_BUTTON, TOUR_SCRIPT, TOUR_STYLE } from "./html-tour.js";
 import { BADGE_SCRIPT, BADGE_STYLE, avatarHtml, labelPill, pipelineBadge } from "./badges.js";
@@ -655,6 +655,7 @@ export function renderHtml(
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>diffmap · ${esc(title)}</title>
+${mrPage ? FAVICON_LINK : FAVICON_INLINE}
 <script>${THEME_BOOT}</script>
 ${mrPage
     ? `<link rel="stylesheet" href="/fonts/fonts.css">`

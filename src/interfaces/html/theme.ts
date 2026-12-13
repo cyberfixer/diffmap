@@ -8,6 +8,20 @@
 export const THEME_KEY = "diffmap:theme";
 export const STYLE_KEY = "diffmap:style";
 
+/**
+ * The browser tab's icon: diffmap's logo (three linked points) in white on its purple,
+ * so it reads on light and dark tabs alike.
+ */
+export const FAVICON_SVG =
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="#6e49cb"/>' +
+  '<g transform="translate(4 4)" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round">' +
+  '<circle cx="5" cy="6" r="2.5"/><circle cx="19" cy="6" r="2.5"/><circle cx="12" cy="18" r="2.5"/>' +
+  '<path d="M7.5 6h9M6.5 8.2l4.2 7.6M17.5 8.2l-4.2 7.6"/></g></svg>';
+
+/** The icon from the service (kept by the browser); a report file carries it inline instead. */
+export const FAVICON_LINK = '<link rel="icon" type="image/svg+xml" href="/favicon.svg">';
+export const FAVICON_INLINE = `<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,${encodeURIComponent(FAVICON_SVG)}">`;
+
 /** Runs in <head> before the page paints, so a saved choice never flashes the wrong colours. */
 export const THEME_BOOT = `try{var d=document.documentElement,t=localStorage.getItem("${THEME_KEY}");if(t==="light"||t==="dark")d.setAttribute("data-theme",t);if(localStorage.getItem("${STYLE_KEY}")==="xcode")d.setAttribute("data-style","xcode")}catch(e){}`;
 

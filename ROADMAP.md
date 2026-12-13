@@ -14,6 +14,7 @@
 - Changes tab: the tabs, the title (with its pills) and the actions on one row under the top bar, a lower diff toolbar: the code starts about 125 px higher.
 - Stacks: read with the page, from one list of the project's open merge requests (branch by branch only past 100); ‹ and › in the title go to the one below or above, on the same tab. The ones within two of this one are analysed in the background, one at a time, so moving to them opens their changes at once.
 - The tab is in the address (`#changes`), so reload and Back keep it.
+- A tab icon: diffmap's logo in white on its purple, on every page (`/favicon.svg`, also at `/favicon.ico`); a command-line report carries it inline.
 - A draft just marked ready no longer shows "It's a draft" while GitLab's detailed merge status catches up: until it agrees with the draft flag the box says it is checking (and asks GitLab to check again).
 - TypeScript: a call through an object whose type is unknown (`this.prisma.user.count()`, with Prisma's client generated outside the repo) is no longer linked to a removed method of the same name; a call on a known class only to that class's removed method (NestJS controllers and services named alike).
 

@@ -358,6 +358,19 @@ describe("diffmap service", () => {
     expect((await get("/api/team/api/-/merge_requests/42/blame?path=src%2Fauth.ts")).status).toBe(401);
   });
 
+  it("gives every page diffmap's tab icon", async () => {
+    const icon = await get("/favicon.svg");
+    expect(icon.status).toBe(200);
+    expect(icon.headers.get("content-type")).toBe("image/svg+xml");
+    expect(await icon.text()).toMatch(/^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg"/);
+    expect((await get("/favicon.ico")).headers.get("content-type")).toBe("image/svg+xml");
+    const link = '<link rel="icon" type="image/svg+xml" href="/favicon.svg">';
+    expect(await (await get("/")).text()).toContain(link); // the sign-in page
+    const cookie = await signIn();
+    expect(await (await get("/team/api/-/merge_requests", cookie)).text()).toContain(link);
+    expect((await openMap(cookie)).html).toContain(link);
+  });
+
   it("opens the MR as a map with its title, approve button and comments", async () => {
     const cookie = await signIn();
     const r = await openMap(cookie);

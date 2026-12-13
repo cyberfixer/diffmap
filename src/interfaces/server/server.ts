@@ -35,6 +35,7 @@ import type { RepoCacheUsage } from "../../infrastructure/git/git-repo-cache.js"
 import { SessionStore, type Session } from "./sessions.js";
 import type { HostProfile } from "./host-profile.js";
 import { redactSecrets, sensitiveValues } from "./safe-log.js";
+import { FAVICON_SVG } from "../html/theme.js";
 
 export interface OAuthPort {
   authorizeUrl(state: string, challenge: string): string;
@@ -511,6 +512,13 @@ export function createApp(deps: AppDeps): Server {
     const loginUrl = (returnTo: string) => `/auth/login?returnTo=${encodeURIComponent(returnTo)}`;
 
     if (method === "GET" && path === "/healthz") return send(res, 200, "ok", "text/plain");
+    // The tab icon (also at /favicon.ico, which browsers and bookmarks ask for by themselves).
+    if (method === "GET" && (path === "/favicon.svg" || path === "/favicon.ico")) {
+      return sendBody(res, 200, Buffer.from(FAVICON_SVG), {
+        "Content-Type": "image/svg+xml", "Cache-Control": "public, max-age=86400", "X-Content-Type-Options": "nosniff",
+        "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'",
+      });
+    }
     // The page fonts, from diffmap itself (no wait on Google): the stylesheet for a day, the files for a year.
     if (method === "GET" && path === "/fonts/fonts.css") {
       return sendBody(res, 200, Buffer.from(fontsCss()), {
