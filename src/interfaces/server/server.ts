@@ -87,7 +87,6 @@ const MR_LIST_API = /^\/api\/(.+?)\/-\/merge_requests\/(counts|users|branches)$/
 const CREATE_API = /^\/api\/(.+?)\/-\/merge_requests$/;
 /** A branch name as a form gives it: one line, not too long. */
 const branchName = (v: unknown): string | null =>
-  // eslint-disable-next-line no-control-regex -- control characters are exactly what is refused
   typeof v === "string" && v.trim() && v.length <= 255 && !/[\u0000-\u001f\u007f]/.test(v) ? v.trim() : null;
 /** The same for a group's list of merge requests. */
 const GROUP_LIST_API = /^\/api\/groups\/(.+?)\/-\/merge_requests\/(counts|users|branches)$/;

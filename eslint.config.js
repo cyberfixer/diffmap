@@ -27,6 +27,9 @@ export default tseslint.config(
       "@typescript-eslint/consistent-type-imports": ["error", { fixStyle: "inline-type-imports" }],
       eqeqeq: ["error", "always", { null: "ignore" }],
       "prefer-const": "error",
+      // Control characters in patterns are on purpose here: refused in branch names,
+      // and \u0000 marks the placeholders the Markdown renderer puts back.
+      "no-control-regex": "off",
     },
   },
   {
