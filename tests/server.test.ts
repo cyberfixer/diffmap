@@ -36,7 +36,7 @@ let approved = false;
 const logs: string[] = [];
 const avatarFetches: string[] = [];
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]);
-const asked: { projects: unknown[]; mergeRequests: unknown[]; updates: unknown[]; notes: unknown[] } = { projects: [], mergeRequests: [], updates: [], notes: [] };
+const asked: { projects: unknown[]; mergeRequests: unknown[]; groupMergeRequests: unknown[]; updates: unknown[]; notes: unknown[]; created: unknown[] } = { projects: [], mergeRequests: [], groupMergeRequests: [], updates: [], notes: [], created: [] };
 const LABELS = [
   { name: "bug", color: "#d9534f", textColor: "#FFFFFF", description: "Something is broken" },
   { name: "priority::high", color: "#dc143c", textColor: "#FFFFFF", description: "" },
@@ -94,7 +94,7 @@ beforeAll(async () => {
       if (path === "Team/API") return project("team/api", 1);
       if (path === "team/guest") return project(path, null); // a guest isn't told the size
       if (path !== "team/api" && path !== "team/huge") throw new HostError("nope", 404);
-      return project(path, path === "team/huge" ? 12 * GB : 2 * 1024 ** 2);
+      return { ...project(path, path === "team/huge" ? 12 * GB : 2 * 1024 ** 2), defaultBranch: "main" };
     },
     listMergeRequests: async (path, opts) => {
       asked.mergeRequests.push(opts);
@@ -115,6 +115,26 @@ beforeAll(async () => {
         hasMore: false,
       };
     },
+    getGroup: async (path) => {
+      const real = ["team", "team/backend"].find((g) => g === path.toLowerCase());
+      if (!real) throw new HostError("404 Group Not Found", 404);
+      return real === "team"
+        ? { path: "team", name: "Team", fullName: "Team", description: "", webUrl: "https://gitlab.test/groups/team" }
+        : { path: "team/backend", name: "Backend", fullName: "Team / Backend", description: "", webUrl: "https://gitlab.test/groups/team/backend" };
+    },
+    listGroupMergeRequests: async (_path, opts) => {
+      asked.groupMergeRequests.push(opts);
+      const at = (projectPath: string, iid: number, source: string, target: string) => ({
+        projectPath, iid, title: `Change ${iid} in ${projectPath}`, state: "opened", draft: false, author: { name: "Sara K", username: "sara" },
+        sourceBranch: source, targetBranch: target, updatedAt: new Date().toISOString(),
+        webUrl: `https://gitlab.test/${projectPath}/-/merge_requests/${iid}`, comments: 0, labels: [],
+      });
+      // The same number in two projects; !8 in team/api is stacked on !7, but not on team/backend/auth's !7.
+      return { items: [at("team/api", 7, "a", "main"), at("team/backend/auth", 7, "b", "main"), at("team/api", 8, "c", "a")], page: 1, hasMore: false };
+    },
+    countGroupMergeRequests: async () => ({ opened: 3, merged: 10, closed: 1, all: 14 }),
+    listGroupLabels: async () => LABELS,
+    searchGroupMembers: async (_p, q) => [{ id: 9, name: "Lina M", username: "lina", avatarUrl: null }].filter((u) => u.username.includes(q)),
     listDiscussions: async () => [
       {
         id: "d1", resolved: false, resolvable: true, position: { path: "src/auth.ts", oldLine: null, newLine: 2 },
@@ -167,6 +187,20 @@ beforeAll(async () => {
       return { applied: true };
     },
     currentUserRef: async () => ({ id: 1, name: "Ali R", username: "ali", avatarUrl: null }),
+    branchExists: async (_p, b) => ["main", "feature/creds", "feature/rate-limit", "feature/new", "empty"].includes(b),
+    compareBranches: async (_p, source) =>
+      source === "empty"
+        ? { commits: [], files: [] }
+        : {
+            commits: [{ id: "c".repeat(40), shortId: "ccccccc", title: "Add a <b>new</b> thing", message: "Add a <b>new</b> thing\n\nWhy: because.", authorName: "Sara K", createdAt: new Date().toISOString() }],
+            files: [{ path: "src/new.ts", oldPath: "src/new.ts", status: "added", added: 12, removed: 0 }],
+          },
+    createMergeRequest: async (path, m) => {
+      asked.created.push({ path, ...m });
+      if (m.sourceBranch === "feature/rate-limit") throw new HostError('GitLab POST failed (409): {"message":["Another open merge request already exists for this source branch: !43"]}', 409);
+      if (m.title === "bad") throw new HostError('GitLab POST failed (422): {"message":["Validation failed: Target branch is invalid"]}', 422);
+      return { iid: 77, webUrl: `https://gitlab.test/${path}/-/merge_requests/77` };
+    },
     listMilestones: async () => [{ id: 3, title: "v2.0", dueDate: "2027-01-31", webUrl: "https://gitlab.test/team/api/-/milestones/3" }],
     setSubscribed: async (_p, _i, on) => (asked.notes.push({ subscribe: on }), on),
     rereview: async (_p, _i, userId) => {
@@ -695,6 +729,111 @@ describe("diffmap service", () => {
     expect((await get("/groups/team")).status).toBe(302); // signed out
   });
 
+  it("lists the merge requests of a whole group, like GitLab's group list", async () => {
+    const cookie = await signIn();
+    // The group page links to it.
+    expect(await (await get("/groups/team/backend", cookie)).text()).toContain('<a class="open" href="/groups/team/backend/-/merge_requests"');
+
+    const r = await get("/groups/team/-/merge_requests?state=all&author_username=me", cookie);
+    expect(r.status).toBe(200);
+    const html = await r.text();
+    expect(asked.groupMergeRequests.at(-1)).toEqual({ state: "all", order: "updated", page: 1, filters: { author: "ali" } });
+    expect(html).toContain('<a href="/">Projects</a> / <a href="/groups/team"><bdi>Team</bdi></a> / <span><bdi>Merge requests</bdi></span>');
+    expect(html).toContain('<a class="back" href="/groups/team" title="Back to Team">');
+    expect(html).toContain("In every project of <bdi>Team</bdi> and its subgroups.");
+    expect(html).toContain('href="https://gitlab.test/groups/team/-/merge_requests?state=all&amp;author_username=ali"');
+    // Each one opens as a map in its own project, and says which project it is in.
+    expect(html).toContain('href="/team/api/-/merge_requests/7"');
+    expect(html).toContain('href="/team/backend/auth/-/merge_requests/7"');
+    expect(html).toContain('<span class="ref" title="team/backend/auth">backend/auth!7</span>');
+    expect(html).toContain('<span class="status" data-iid="7" data-project="team/backend/auth"></span>');
+    // A stack stays within a project.
+    expect(html.match(/class="sgrp"/g)).toHaveLength(1);
+    expect(html).toContain("On !7");
+    // The search bar asks the group's API.
+    expect(html).toContain('"api":"/api/groups/team/-/merge_requests"');
+    expect(await (await get("/api/groups/team/-/merge_requests/counts?state=all", cookie)).json()).toEqual({ counts: { opened: 3, merged: 10, closed: 1, all: 14 } });
+    expect(await (await get("/api/groups/team/-/merge_requests/users?q=li", cookie)).json()).toEqual({ users: [{ id: 9, name: "Lina M", username: "lina", avatarUrl: null }] });
+    expect(await (await get("/api/groups/team/-/merge_requests/branches?q=x", cookie)).json()).toEqual({ branches: [] });
+    expect((await get("/api/groups/team/-/merge_requests/counts")).status).toBe(401);
+
+    const sub = await (await get("/groups/team/backend/-/merge_requests", cookie)).text();
+    expect(sub).toContain('<a href="/groups/team"><bdi>Team</bdi></a> / <a href="/groups/team/backend"><bdi>Backend</bdi></a> / <span><bdi>Merge requests</bdi></span>');
+    expect(sub).toContain('<span class="ref" title="team/api">team/api!7</span>');
+
+    // Other spellings go to the real one; an unknown group is not found; signed out goes to sign in.
+    expect((await get("/groups/TEAM/-/merge_requests?state=merged", cookie)).headers.get("location")).toBe("/groups/team/-/merge_requests?state=merged");
+    expect((await get("/groups/nope/-/merge_requests", cookie)).status).toBe(404);
+    expect((await get("/groups/team/-/merge_requests")).status).toBe(302);
+    // A pasted link to a group's list opens it here.
+    expect((await get(`/?q=${encodeURIComponent("https://gitlab.test/groups/team/-/merge_requests?state=merged")}`, cookie)).headers.get("location")).toBe("/groups/team/-/merge_requests?state=merged");
+    expect((await get(`/?q=${encodeURIComponent("https://gitlab.test/groups/team/backend")}`, cookie)).headers.get("location")).toBe("/groups/team/backend");
+  });
+
+  it("opens a new merge request: pick the branches, then fill in the form, as in GitLab", async () => {
+    const cookie = await signIn();
+    // The lists offer it.
+    expect(await (await get("/team/api/-/merge_requests", cookie)).text()).toContain('<a class="btn new" href="/team/api/-/merge_requests/new">New merge request</a>');
+    expect(await (await get("/groups/team/-/merge_requests", cookie)).text()).toContain('<a class="btn new" href="/groups/team/-/merge_requests/new">New merge request</a>');
+
+    // Step 1: the branches, the target the project's default.
+    const step1 = await (await get("/team/api/-/merge_requests/new", cookie)).text();
+    expect(step1).toContain("Compare branches and continue");
+    expect(step1).toContain('name="merge_request[source_branch]" value=""');
+    expect(step1).toContain('name="merge_request[target_branch]" value="main"');
+    expect(step1).toContain('<a href="/team/api/-/merge_requests"><bdi>Api</bdi></a> / <span><bdi>New merge request</bdi></span>');
+    expect(step1).toContain('<a class="back" href="/team/api/-/merge_requests" title="Back to Api">');
+    const q = (source: string, target = "main") => `/team/api/-/merge_requests/new?${new URLSearchParams({ "merge_request[source_branch]": source, "merge_request[target_branch]": target })}`;
+    expect(await (await get(q("nope"), cookie)).text()).toContain("There is no branch nope in team/api.");
+    expect(await (await get(q("main"), cookie)).text()).toContain("Pick two different branches");
+    expect(await (await get(q("empty"), cookie)).text()).toContain("There isn't anything to merge");
+
+    // Step 2: the form, filled in from the one commit, and what merging brings.
+    const step2 = await (await get(q("feature/new"), cookie)).text();
+    expect(step2).toContain('From <code>feature/new</code> into <code>main</code>');
+    expect(step2).toContain('id="title" name="title" value="Add a &lt;b&gt;new&lt;/b&gt; thing"');
+    expect(step2).toContain(">Why: because.</textarea>");
+    expect(step2).toContain('<option value="3">v2.0</option>');
+    expect(step2).toContain("Assign to me");
+    expect(step2).toContain("Commits · 1");
+    expect(step2).toContain("Changes · 1 file");
+    expect(step2).toContain('<span class="add">+12</span>');
+    expect(step2).not.toContain("<b>new</b>");
+    // "Change branches" goes back to step 1 with them.
+    expect(await (await get(`${q("feature/new")}&change=1`, cookie)).text()).toContain('name="merge_request[source_branch]" value="feature/new"');
+    // An open one for the same branches already: say so instead of the form.
+    const again = await (await get(q("feature/creds"), cookie)).text();
+    expect(again).toContain('There is already an open merge request for these branches: <a href="/team/api/-/merge_requests/42">');
+    expect(again).not.toContain('id="nmr"');
+
+    // Creating it opens its map.
+    const made = await postJson("/api/team/api/-/merge_requests", cookie, {
+      sourceBranch: "feature/new", targetBranch: "main", title: "Add a new thing", description: "Why", draft: true,
+      assigneeIds: [1], reviewerIds: [7], labels: ["bug"], milestoneId: 3, removeSourceBranch: true, squash: false,
+    });
+    expect(made.status).toBe(200);
+    expect(await made.json()).toEqual({ iid: 77, path: "/team/api/-/merge_requests/77" });
+    expect(asked.created.at(-1)).toEqual({
+      path: "team/api", sourceBranch: "feature/new", targetBranch: "main", title: "Add a new thing", description: "Why", draft: true,
+      assigneeIds: [1], reviewerIds: [7], labels: ["bug"], milestoneId: 3, removeSourceBranch: true, squash: false,
+    });
+    const dup = await postJson("/api/team/api/-/merge_requests", cookie, { sourceBranch: "feature/rate-limit", targetBranch: "main", title: "x" });
+    expect(dup.status).toBe(409);
+    expect(await dup.json()).toEqual({ error: "There is already an open merge request for feature/rate-limit (!43).", existing: "/team/api/-/merge_requests/43" });
+    const bad = await postJson("/api/team/api/-/merge_requests", cookie, { sourceBranch: "feature/new", targetBranch: "main", title: "bad" });
+    expect(await bad.json()).toEqual({ error: "GitLab refused it: Validation failed: Target branch is invalid" });
+    expect((await postJson("/api/team/api/-/merge_requests", cookie, { sourceBranch: "a", targetBranch: "a", title: "x" })).status).toBe(400);
+    expect((await postJson("/api/team/api/-/merge_requests", cookie, { sourceBranch: "a", targetBranch: "b", title: " " })).status).toBe(400);
+    expect((await postJson("/api/team/api/-/merge_requests", "", { sourceBranch: "a", targetBranch: "b", title: "x" })).status).toBe(401);
+
+    // From a group: pick the project first.
+    const pick = await (await get("/groups/team/-/merge_requests/new", cookie)).text();
+    expect(pick).toContain('href="/team/api/-/merge_requests/new"');
+    expect(pick).toContain('href="/team/backend/auth/-/merge_requests/new"');
+    expect(pick).not.toContain("sara/notes");
+    expect((await get("/team/api/-/merge_requests/new")).status).toBe(302); // signed out
+  });
+
   it("searches all projects, with pages", async () => {
     const cookie = await signIn();
     const s = await (await get("/?q=api&page=2", cookie)).text();
@@ -751,7 +890,7 @@ describe("diffmap service", () => {
     // Labels in their colours, a scoped one split in two.
     expect(html).toContain('<span class="gl-label scoped" style="--lb:#dc143c"><span class="k" style="background:#dc143c;color:#FFFFFF">priority</span><span class="v">high</span></span>');
     // Approvals and the pipeline are asked for after the page shows.
-    expect(html).toContain('<span class="status" data-iid="42"></span>');
+    expect(html).toContain('<span class="status" data-iid="42" data-project="team/api"></span>');
     const sum = await (await get("/api/team/api/-/merge_requests/summary?iids=42,7,x", cookie)).json();
     expect(sum).toEqual({
       items: {
