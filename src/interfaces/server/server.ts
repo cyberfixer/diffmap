@@ -931,13 +931,15 @@ export function createApp(deps: AppDeps): Server {
           return json(res, 200, { files: await deps.review.conflicts(client, await token(), projectPath, iid).catch(() => null) });
         }
         // Each part on its own: one GitLab can't answer must not hide the others.
-        const mr = await client.getMergeRequest(projectPath, iid);
+        // The page already has the stack when it came with it (?stack=0).
+        const withStack = url.searchParams.get("stack") !== "0";
+        const mr = withStack ? await client.getMergeRequest(projectPath, iid) : null;
         const [merge, reviewers, stack] = await Promise.all([
-          client.getMergeState ? client.getMergeState(mr.projectPath, iid).catch(() => null) : null,
-          client.reviewerStates ? client.reviewerStates(mr.projectPath, iid).catch(() => null) : null,
-          client.listStack ? client.listStack(mr).catch(() => null) : null,
+          client.getMergeState ? client.getMergeState(mr?.projectPath ?? projectPath, iid).catch(() => null) : null,
+          client.reviewerStates ? client.reviewerStates(mr?.projectPath ?? projectPath, iid).catch(() => null) : null,
+          mr && client.listStack ? client.listStack(mr).catch(() => null) : null,
         ]);
-        return json(res, 200, { merge, reviewers, stack });
+        return json(res, 200, { merge, reviewers, ...(withStack ? { stack } : {}) });
       }
       if (method !== "POST") throw new HttpError(405, "Use POST.");
       if (viewOnly) throw new HttpError(403, "View-only mode: comments and approvals are turned off.");
@@ -1193,13 +1195,26 @@ export function createApp(deps: AppDeps): Server {
       // Whatever the analysis is doing, the Overview shows at once: comments, approvals,
       // merging. While the code is fetched and analysed, the Changes tab shows how far it
       // is, and the page loads the changes in the background once they are ready.
-      const [discussions, approvals, viewed, participants, labels] = await Promise.all([
+      // The stack comes with the page (one request to GitLab), so it shows with everything else.
+      const [discussions, approvals, viewed, participants, labels, stack] = await Promise.all([
         review.ready ? review.discussions : client.listDiscussions(review.mr.projectPath, iid),
         review.ready ? review.approvals : client.getApprovals(review.mr.projectPath, iid),
         deps.viewed.getViewed(session.user.username, review.mr.projectPath, iid),
         client.listParticipants ? client.listParticipants(review.mr.projectPath, iid).catch(() => []) : [],
         withColors(session, review.mr.projectPath, review.mr.labels ?? []),
+        client.listStack ? client.listStack(review.mr).catch(() => null) : null,
       ]);
+      // The others of the stack, nearest first, are got ready in the background: moving to one
+      // of them (‹ ›, or the Stack card) then opens its changes at once.
+      if (stack && stack.length > 1) {
+        const at = stack.findIndex((s) => s.iid === iid);
+        const near = stack
+          .map((s, i) => ({ iid: s.iid, d: Math.abs(i - at) }))
+          .filter((s) => s.iid !== iid && s.d <= 2)
+          .sort((a, b) => a.d - b.d)
+          .map((s) => s.iid);
+        deps.review.warm(client, await token(), review.mr.projectPath, near);
+      }
       if (review.ready) {
         counters.mapsOpened++;
         log(`map: ${review.mr.projectPath}!${iid} for @${session.user.username}`);
@@ -1222,6 +1237,7 @@ export function createApp(deps: AppDeps): Server {
           viewed,
           labels,
           participants,
+          stack,
           ...(review.ready ? {} : { pending: { statusUrl: `${apiBase}/status`, status: review.status } }),
         },
       });

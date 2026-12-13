@@ -111,6 +111,8 @@ export interface MergeRequestInfo {
   title: string;
   webUrl: string;
   state: string; // opened | merged | closed | locked
+  /** Marked as a draft (GitLab's own field: it follows "Mark as ready" at once). */
+  draft?: boolean;
   author: Person;
   sourceBranch: string;
   targetBranch: string;
@@ -131,7 +133,7 @@ export interface MergeRequestInfo {
   assignees?: UserRef[];
   reviewers?: UserRef[];
   pipeline?: Pipeline | null;
-  /** The description, as its author wrote it (Markdown, shown as plain text). */
+  /** The description, as its author wrote it (Markdown). */
   description?: string;
   /** When it was opened (ISO time). */
   createdAt?: string;

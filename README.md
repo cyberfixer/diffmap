@@ -9,9 +9,11 @@ There are two ways to use it:
 
 1. **[Command line](#1-command-line)**: make a review page for any two branches or
    commits in a repo on your machine. The quickest way to try it.
-2. **[Service for GitLab (Docker)](#2-service-for-gitlab-docker)**:
-   pick a project, pick a merge request, and see it as a map; comment on lines, approve,
-   and track what you have viewed. Works with self-hosted GitLab and gitlab.com.
+2. **[Service for GitLab (Docker)](#2-service-for-gitlab-docker)**: a web UI for
+   GitLab merge requests. Pick a project, pick a merge request, and see it as a map;
+   read its description, comment on lines, approve, merge, move through a stack, and
+   track what you have viewed, without going back to GitLab. Works with self-hosted
+   GitLab and gitlab.com.
 
 ## Languages
 
@@ -309,7 +311,10 @@ In full mode you can also:
   code against the target branch as it is now) and a link to resolve them in GitLab.
 - **Stacked merge requests:** when merge requests target each other's branches,
   the Overview shows the whole stack (bottom to top, links to each) and the title
-  says "Stack 2/4". The list of merge requests shows each stack together as a tree:
+  says "Stack 2/4", with **‹** and **›** to go to the one below or above, on the
+  same tab (from Changes, its Changes). The stack comes with the page, read with
+  one request to GitLab, and the merge requests next to this one in the stack are
+  got ready in the background, so moving to one opens its changes at once. The list of merge requests shows each stack together as a tree:
   the one at the bottom first, each one built on it indented under it with a line,
   and an "On !N" tag saying which one it's on.
 - **Blame:** the **Blame** button over the code (or `B`) shows who last changed
@@ -333,7 +338,14 @@ In full mode you can also:
   switch, and the reference and source branch with copy buttons. **Edit** next to
   assignees, reviewers, labels or the milestone opens a list to pick from; **Apply**
   saves it in GitLab. The **Changes** tab is the map.
-  A link to a line (`#…`) opens on Changes.
+  A link to a line (`#…`) opens on Changes; the address ends in `#changes` while
+  Changes is open, so a reload or Back keeps it. The title goes to the Overview.
+  On Changes, the tabs, the title and the actions share one row, so the code gets
+  the height of the window.
+- **Markdown:** the description and the comments are shown as GitLab shows them:
+  headings, lists and task lists, code, quotes, tables and links. `!12` and links
+  to this GitLab's merge requests open in diffmap; `#12` opens the issue in GitLab.
+  No HTML of the text's own gets through, and images show as links.
 
 In view-only mode the Overview shows the same, without Edit or the comment box.
 

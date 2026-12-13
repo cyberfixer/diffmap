@@ -116,6 +116,12 @@ export const STYLE = `
   .mtab { display:inline-flex; align-items:center; min-height:44px; padding:0 12px; border:0; background:transparent; color:var(--muted); font:14px var(--sans); cursor:pointer; }
   .mtab:hover { color:var(--fg); box-shadow:inset 0 -2px 0 var(--line-strong); }
   .mtab[aria-selected="true"] { color:var(--fg); font-weight:600; box-shadow:inset 0 -2px 0 var(--confirm); }
+  /* The merge request's place in its stack, with the ones below (‹) and above (›) it. */
+  .stknav { display:inline-flex; align-items:stretch; border:1px solid var(--accent); border-radius:999px; overflow:hidden; font-size:13px; line-height:22px; }
+  .stknav .stkpill { padding:0 8px; color:var(--accent); white-space:nowrap; }
+  .stknav .stkstep { padding:0 8px; color:var(--accent); text-decoration:none; font-weight:600; }
+  .stknav a.stkstep:hover { background:var(--accent-bg); }
+  .stknav .stkstep.off { color:var(--line-strong); }
   .mtab em { font-style:normal; margin-left:6px; padding:0 6px; border-radius:999px; background:var(--hover); color:var(--fg2); font-size:12px; font-weight:500; line-height:18px; }
   /* Both tabs sit in the same place and stay laid out; switching only shows one and hides the
      other, so the code (thousands of rows on a big merge request) is not laid out again each time. */
@@ -130,7 +136,8 @@ export const STYLE = `
   .ovcard { border:1px solid var(--line); border-radius:4px; background:var(--panel); }
   .ovch { display:flex; align-items:center; gap:8px; padding:12px 16px; background:var(--side); border-bottom:1px solid var(--line); color:var(--muted); }
   .ovch b { color:var(--fg); }
-  .ovdesc { padding:16px 20px; color:var(--fg); line-height:22px; white-space:pre-wrap; overflow-wrap:anywhere; unicode-bidi:plaintext; }
+  .ovdesc { padding:16px 20px; color:var(--fg); line-height:22px; overflow-wrap:anywhere; unicode-bidi:plaintext; }
+  .ovdesc.nil { white-space:pre-wrap; }
   .ovdesc.nil { color:var(--muted); }
   .ovh { margin:12px 0 0; font-size:16px; font-weight:600; color:var(--fg); }
   .ovact { list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:12px; }
@@ -527,7 +534,26 @@ export const STYLE = `
   .nh { display:flex; align-items:flex-start; gap:8px; font-size:14px; color:var(--muted); margin-bottom:4px; }
   .nh .who { flex:1; min-width:0; padding-top:4px; } .nh b { color:var(--fg); font-weight:600; }
   .nh .av { margin-right:6px; vertical-align:-4px; }
-  .nb { white-space:pre-wrap; overflow-wrap:anywhere; }
+  .nb { overflow-wrap:anywhere; color:var(--fg); }
+  /* Markdown, as GitLab shows it: descriptions and comments. */
+  .md > :first-child { margin-top:0; } .md > :last-child { margin-bottom:0; }
+  .md p, .md ul, .md ol, .md blockquote, .md pre, .md .mdtable { margin:0 0 12px; }
+  .md h1, .md h2, .md h3, .md h4, .md h5, .md h6 { margin:20px 0 10px; color:var(--fg); font-weight:600; line-height:1.3; }
+  .md h1 { font-size:1.6em; padding-bottom:6px; border-bottom:1px solid var(--line); }
+  .md h2 { font-size:1.35em; padding-bottom:4px; border-bottom:1px solid var(--line); }
+  .md h3 { font-size:1.15em; } .md h4, .md h5, .md h6 { font-size:1em; }
+  .md ul, .md ol { padding-left:24px; } .md li + li { margin-top:2px; } .md li > ul, .md li > ol { margin:2px 0 0; }
+  .md li.task { list-style:none; margin-left:-20px; } .md li.task input { margin:0 6px 0 0; vertical-align:-2px; }
+  .md code { padding:1px 5px; border-radius:4px; background:var(--hover); font:.9em var(--mono); }
+  .md pre { padding:10px 12px; border:1px solid var(--line); border-radius:4px; background:var(--side); overflow:auto; line-height:20px; }
+  .md pre code { padding:0; background:none; font-size:13px; white-space:pre; }
+  .md blockquote { padding:0 0 0 12px; border-left:3px solid var(--line-strong); color:var(--muted); }
+  .md hr { margin:16px 0; border:0; border-top:1px solid var(--line); }
+  .md a { color:var(--accent); text-decoration:none; } .md a:hover { text-decoration:underline; }
+  .md .mdimg::before { content:"🖼 "; }
+  .md .mdtable { overflow:auto; }
+  .md table { border-collapse:collapse; } .md th, .md td { padding:6px 10px; border:1px solid var(--line); text-align:left; }
+  .md th { background:var(--side); font-weight:600; color:var(--fg); }
   /* A comment's actions (react, edit, more), at the right of its header, like GitLab's. */
   .nact { flex:none; display:flex; gap:2px; margin:0 -6px 0 0; }
   .nbtn { display:inline-flex; align-items:center; justify-content:center; width:28px; height:28px; padding:0; border:0; border-radius:4px;
@@ -644,6 +670,24 @@ export const STYLE = `
   .toast { position:fixed; bottom:40px; left:50%; transform:translateX(-50%); max-width:90vw; padding:10px 16px; border-radius:4px;
            background:#1f1e24; color:#fff; font-size:14px; z-index:20; box-shadow:0 4px 12px rgba(0,0,0,.16); }
 
+  /*
+   * Changes tab: the code gets the height. The tabs, the title and the actions share one row
+   * under the top bar (the author and branches are in the title's tooltip and on the Overview).
+   */
+  @media (min-width: 801px) {
+    body.mr:not(.tab-ov) header.top { display:flex; flex-wrap:wrap; align-items:center; }
+    body.mr:not(.tab-ov) .bar1 { flex:1 0 100%; }
+    body.mr:not(.tab-ov) .mrtabs { order:1; flex:none; border-top:0; padding:0 0 0 12px; }
+    body.mr:not(.tab-ov) .mtab { min-height:40px; }
+    body.mr:not(.tab-ov) .bar2 { order:2; flex:1 1 0; min-width:0; align-items:center; gap:4px 12px; padding:4px 16px 4px 12px; }
+    body.mr:not(.tab-ov) .title { flex:1 1 380px; flex-direction:row; align-items:center; gap:10px; padding-left:12px; border-left:1px solid var(--line); }
+    body.mr:not(.tab-ov) .title .t { flex:0 1 auto; min-width:120px; font-size:15px; line-height:20px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+    body.mr:not(.tab-ov) .title .s, body.mr:not(.tab-ov) .title .m .labels { display:none; }
+    body.mr:not(.tab-ov) .title .m { flex:none; flex-wrap:nowrap; }
+    body.mr:not(.tab-ov) .acts { flex:none; flex-wrap:nowrap; margin-left:auto; }
+    body.mr:not(.tab-ov) .acts .hbtn { min-height:28px; }
+    body.mr .dbar { min-height:38px; padding-top:3px; padding-bottom:3px; }
+  }
   @media (max-width: 800px) {
     .work { grid-template-columns:minmax(0, 1fr); grid-template-rows:auto minmax(0, 1fr); }
     .rz.l { display:none; }

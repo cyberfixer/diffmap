@@ -218,12 +218,15 @@ describe("GitLabClient", () => {
 
   it("reads whether a merge request can be merged, also from a GitLab before detailed statuses", async () => {
     const f = fakeFetch({
-      [`GET ${MR_PATH}`]: () => [200, {
+      [`GET ${MR_PATH}?with_merge_status_recheck=true`]: () => [200, {
         ...MR_JSON, sha: "h".repeat(40), detailed_merge_status: "conflict", has_conflicts: true, squash_on_merge: true,
         force_remove_source_branch: false, user: { can_merge: true },
       }],
-      "GET /api/v4/projects/team%2Fapi/merge_requests/43": () => [200, { ...MR_JSON, iid: 43, merge_status: "can_be_merged" }],
-      "GET /api/v4/projects/team%2Fapi/merge_requests/44": () => [200, {
+      "GET /api/v4/projects/team%2Fapi/merge_requests/43?with_merge_status_recheck=true": () => [200, { ...MR_JSON, iid: 43, merge_status: "can_be_merged" }],
+      // Just marked ready: GitLab's detailed status still says draft until it checks again.
+      "GET /api/v4/projects/team%2Fapi/merge_requests/45?with_merge_status_recheck=true": () => [200, { ...MR_JSON, iid: 45, draft: false, detailed_merge_status: "draft_status" }],
+      "GET /api/v4/projects/team%2Fapi/merge_requests/46?with_merge_status_recheck=true": () => [200, { ...MR_JSON, iid: 46, draft: true, detailed_merge_status: "mergeable" }],
+      "GET /api/v4/projects/team%2Fapi/merge_requests/44?with_merge_status_recheck=true": () => [200, {
         ...MR_JSON, iid: 44, state: "merged", merged_by: { name: "Omar", username: "omar" }, merged_at: "2026-12-01T10:00:00Z",
       }],
     });
@@ -233,6 +236,8 @@ describe("GitLabClient", () => {
     });
     expect(await gl.getMergeState("team/api", 43)).toMatchObject({ status: "mergeable", canMerge: false, removeSourceBranch: true });
     expect(await gl.getMergeState("team/api", 44)).toMatchObject({ state: "merged", mergedBy: { name: "Omar", username: "omar" } });
+    expect(await gl.getMergeState("team/api", 45)).toMatchObject({ draft: false, status: "checking" });
+    expect(await gl.getMergeState("team/api", 46)).toMatchObject({ draft: true, status: "draft_status" });
   });
 
   it("merges with the head the reviewer saw, and says why GitLab refused", async () => {
@@ -256,7 +261,7 @@ describe("GitLabClient", () => {
     };
     let cancelled = 0;
     const f = fakeFetch({
-      [`GET ${MR_PATH}`]: () => [200, cancelled ? { ...waiting, merge_when_pipeline_succeeds: false, merge_user: null } : waiting],
+      [`GET ${MR_PATH}?with_merge_status_recheck=true`]: () => [200, cancelled ? { ...waiting, merge_when_pipeline_succeeds: false, merge_user: null } : waiting],
       [`POST ${MR_PATH}/cancel_merge_when_pipeline_succeeds`]: () => (cancelled++ ? [406, { message: "406 Not Acceptable" }] : [201, { ...waiting, merge_when_pipeline_succeeds: false, merge_user: null }]),
     });
     const gl = new GitLabClient("https://gitlab.test", async () => "t", f.impl);
@@ -336,6 +341,28 @@ describe("GitLabClient", () => {
     expect(stack[1].draft).toBe(true);
     // It stopped at the default branch: nobody asked for merge requests from main.
     expect(f.calls.some((c) => c.url.includes("source_branch=main"))).toBe(false);
+  });
+
+  it("reads a stack from one list of the project's open merge requests", async () => {
+    const mrJson = (iid: number, source: string, target: string, extra = {}) => ({
+      iid, title: `MR ${iid}`, state: "opened", draft: iid === 41, author: { name: "S", username: "s" }, source_branch: source, target_branch: target,
+      updated_at: "t", web_url: `https://gitlab.test/team/api/-/merge_requests/${iid}`, source_project_id: 7, target_project_id: 7, ...extra,
+    });
+    const f = fakeFetch({
+      "GET /api/v4/projects/team%2Fapi/merge_requests?state=opened&per_page=100": () => [200, [
+        mrJson(42, "part-3", "part-2"), mrJson(40, "part-1", "main"), mrJson(44, "part-3b", "part-2"), mrJson(39, "other", "main"),
+        mrJson(50, "part-2", "part-2", { source_project_id: 99 }),
+      ]],
+    });
+    const gl = new GitLabClient("https://gitlab.test", async () => "t", f.impl);
+    const mr: MergeRequestInfo = {
+      projectPath: "team/api", iid: 41, title: "Part 2", draft: true, webUrl: "w", state: "opened", author: { name: "S", username: "s" },
+      sourceBranch: "part-2", targetBranch: "part-1", defaultBranch: "main",
+      diffRefs: { baseSha: "b", headSha: "h", startSha: "s" }, cloneUrl: "", fetchRef: "", gitUser: "oauth2",
+    };
+    const stack = await gl.listStack(mr);
+    expect(stack.map((s) => [s.iid, s.draft])).toEqual([[40, false], [41, true], [42, false]]);
+    expect(f.calls).toHaveLength(1);
   });
 
   it("posts a line comment with the MR's diff refs, and reports a refused line", async () => {

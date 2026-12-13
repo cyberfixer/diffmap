@@ -12,6 +12,7 @@ import { STYLE_BUTTON, THEME_BOOT, THEME_BUTTON } from "./theme.js";
 import { MR_CLIENT_SCRIPT } from "./html-client-mr.js";
 import { TOUR_BUTTON, TOUR_SCRIPT, TOUR_STYLE } from "./html-tour.js";
 import { BADGE_SCRIPT, BADGE_STYLE, avatarHtml, labelPill, pipelineBadge } from "./badges.js";
+import { markdownHtml, type MarkdownLinks } from "./markdown.js";
 import type {
   Approvals,
   Label,
@@ -19,6 +20,7 @@ import type {
   Person,
   UserRef,
   ReviewDiscussion,
+  StackEntry,
   ViewedMarks,
 } from "../../application/ports/merge-request.port.js";
 import type { PreparingStatus } from "../../application/use-cases/review-merge-request.js";
@@ -48,6 +50,8 @@ export interface MrPage {
    * the progress (polled from `statusUrl`), and the page loads the changes once ready.
    */
   pending?: { statusUrl: string; status: PreparingStatus };
+  /** The stack it is part of, bottom first, when known as the page is made (else the page asks for it). */
+  stack?: StackEntry[] | null;
 }
 
 /**
@@ -636,6 +640,8 @@ export function renderHtml(
           participants: mrPage.participants ?? [],
           pipeline: mrPage.mr.pipeline ?? null,
           author: mrPage.mr.author,
+          md: markdownLinks(mrPage),
+          ...(mrPage.stack ? { stack: mrPage.stack } : {}),
           ...(mrPage.pending ? { pending: mrPage.pending } : {}),
         }
       : null,
@@ -669,7 +675,7 @@ ${mrPage ? `<script>if (location.hash) document.body.classList.remove("tab-ov");
   ${mrPage ? mrWho(mrPage) : ""}
   </div>
   <div class="bar2">
-  <div class="title"><div class="t">${mrPage ? `<a href="${esc(mrPage.mr.webUrl)}" title="Open in ${esc(mrPage.hostName ?? "GitLab")}">${esc(`${mrPage.refPrefix ?? "!"}${mrPage.mr.iid}`)} · <bdi>${esc(mrPage.mr.title)}</bdi></a>` : `<bdi>${esc(title)}</bdi>`}</div><div class="s mono">${mrPage?.projectUrl ? `<a href="${esc(mrPage.projectUrl)}" title="All merge requests of ${esc(mrPage.mr.projectPath)}">${esc(mrPage.mr.projectPath)}</a> · ` : ""}${esc(sub)}</div>${mrPage ? mrMeta(mrPage) : ""}</div>
+  <div class="title"><div class="t">${mrPage ? `<a id="mrtitle" href="${esc(mrPath(mrPage))}" title="${esc(`Overview · ${sub}`)}">${esc(`${mrPage.refPrefix ?? "!"}${mrPage.mr.iid}`)} · <bdi>${esc(mrPage.mr.title)}</bdi></a>` : `<bdi>${esc(title)}</bdi>`}</div><div class="s mono">${mrPage?.projectUrl ? `<a href="${esc(mrPage.projectUrl)}" title="All merge requests of ${esc(mrPage.mr.projectPath)}">${esc(mrPage.mr.projectPath)}</a> · ` : ""}${esc(sub)}</div>${mrPage ? mrMeta(mrPage) : ""}</div>
   <div class="acts">
     ${warnPill}
     ${mrPage ? mrActions(mrPage) : ""}
@@ -748,6 +754,25 @@ export function approvalsText(a: Approvals): string {
   return n ? `Approved by ${n}` : "";
 }
 
+/** diffmap's own page of the merge request (its Overview), not the host's. */
+function mrPath(p: MrPage): string {
+  return p.projectUrl ? `${p.projectUrl.replace(/\/+$/, "")}/${p.mr.iid}` : p.mr.webUrl;
+}
+
+/**
+ * Where links in a description or comment go: merge requests of this GitLab open in diffmap,
+ * `!12` too; `#12` and attachments on GitLab.
+ */
+function markdownLinks(p: MrPage): MarkdownLinks {
+  const project = p.mr.webUrl.replace(/\/-\/merge_requests\/\d+\/?$/, "");
+  const at = project.toLowerCase().lastIndexOf(`/${p.mr.projectPath.toLowerCase()}`);
+  return {
+    ...(project !== p.mr.webUrl ? { project } : {}),
+    ...(at > 0 ? { origin: project.slice(0, at) } : {}),
+    ...(p.projectUrl ? { mergeRequests: p.projectUrl } : {}),
+  };
+}
+
 /** The pipeline and the labels, under the title. */
 function mrMeta(p: MrPage): string {
   const labels = p.labels ?? [];
@@ -778,7 +803,7 @@ function overviewHtml(p: MrPage, n: { files: number; add: number; del: number; s
     <div class="ovmain">
       <section class="ovcard" aria-label="Description">
         <div class="ovch">${avatarHtml(p.mr.author)}<span><b>${esc(p.mr.author.name)}</b> opened this merge request${p.mr.createdAt ? ` <time datetime="${esc(p.mr.createdAt)}"></time>` : ""}</span></div>
-        ${desc ? `<div class="ovdesc" dir="auto">${esc(desc)}</div>` : `<div class="ovdesc nil">No description.</div>`}
+        ${desc ? `<div class="ovdesc md" dir="auto">${markdownHtml(desc, markdownLinks(p))}</div>` : `<div class="ovdesc nil">No description.</div>`}
       </section>
       <section class="ovcard mwidget" aria-label="Pipeline, approvals and merge">
         <div class="msec" id="ovpipe"></div>

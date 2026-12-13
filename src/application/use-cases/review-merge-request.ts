@@ -111,6 +111,8 @@ export class ReviewMergeRequestUseCase {
   private totals = { analysed: 0, failed: 0, servedFromMemory: 0 };
 
   private readonly cache = new Map<string, Cached>();
+  /** Merge requests asked to be got ready in the background lately (see warm), by project!iid. */
+  private readonly warmed = new Map<string, number>();
   private readonly maxRepoBytes: number;
 
   constructor(
@@ -178,6 +180,35 @@ export class ReviewMergeRequestUseCase {
       host.getApprovals(mr.projectPath, iid),
     ]);
     return { ready: true, mr, result: cached.result, discussions, approvals, indexState: cached.indexState };
+  }
+
+  /**
+   * Start getting merge requests ready that the reviewer is likely to open next (the
+   * others of a stack), so moving to one shows its changes at once. Nothing is waited
+   * for; one that can't be got ready is left for its own visit to report. Each is only
+   * started when it isn't kept or being got ready already.
+   */
+  warm(host: MergeRequestHostPort, token: string, projectPath: string, iids: number[]): void {
+    const now = Date.now();
+    for (const [k, at] of this.warmed) if (now - at > RECHECK_MS) this.warmed.delete(k);
+    const todo = iids.filter((iid) => !this.warmed.has(`${projectPath}!${iid}`));
+    for (const iid of todo) this.warmed.set(`${projectPath}!${iid}`, now);
+    void (async () => {
+      for (const iid of todo) {
+        try {
+          const mr = await host.getMergeRequest(projectPath, iid);
+          const key = keyOf(mr);
+          if (this.cache.has(key) || this.jobs.has(key) || !this.fits(mr.repositoryBytes)) continue;
+          const job = this.start(mr, token, host);
+          // One at a time: the reviewer's own analyses are not kept waiting behind several of these.
+          await job.promise.catch(() => {
+            if (this.jobs.get(key) === job) this.jobs.delete(key);
+          });
+        } catch {
+          /* not readable now: its own visit will say why */
+        }
+      }
+    })();
   }
 
   /** Wait for a job; if it failed, forget it so the next visit tries again. */

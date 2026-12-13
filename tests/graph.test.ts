@@ -239,4 +239,28 @@ export function chained(s?: Store) { return s?.load(3); }
       kind: "calls-removed",
     }));
   });
+
+  it("links a call to a removed method only through a receiver of its class, not a library's same-named method", () => {
+    // NestJS + Prisma: the Prisma client is generated into node_modules, so `this.prisma.user.count()` can't be resolved.
+    repo = createFixtureRepo();
+    repo.write("src/prisma.service.ts", `import { PrismaClient } from "@prisma/client";\nexport class PrismaService extends PrismaClient {}\n`);
+    const svc = (count: string) =>
+      `import { PrismaService } from "../prisma.service";\nexport class UsersService {\n  constructor(private readonly prisma: PrismaService) {}\n${count}  findAll() {\n    return this.prisma.user.findMany();\n  }\n}\n`;
+    const ctl = (count: string) =>
+      `import { UsersService } from "./users.service";\nexport class UsersController {\n  constructor(private readonly users: UsersService) {}\n${count}  other() {\n    return this.users.count();\n  }\n}\n`;
+    repo.write("src/users/users.service.ts", svc(`  count() {\n    return this.prisma.user.count();\n  }\n`));
+    repo.write("src/users/users.controller.ts", ctl(`  count() {\n    return this.users.count();\n  }\n`));
+    repo.write(
+      "src/stats.service.ts",
+      `import { PrismaService } from "./prisma.service";\nexport class StatsService {\n  constructor(private prisma: PrismaService) {}\n  total() {\n    return this.prisma.user.count();\n  }\n}\n`
+    );
+    repo.commit("initial");
+    repo.write("src/users/users.service.ts", svc(""));
+    repo.write("src/users/users.controller.ts", ctl(""));
+    repo.commit("drop count");
+
+    const result = makeAnalyzer(repo.dir).execute("HEAD~1", "HEAD");
+    const removed = result.edges.filter((e) => e.kind === "calls-removed").map((e) => `${e.from.split("#")[1]} -> ${e.to.split("#")[1]}`);
+    expect(removed).toEqual(["UsersController.other -> UsersService.count"]);
+  });
 });

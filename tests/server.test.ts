@@ -64,6 +64,7 @@ beforeAll(async () => {
     diffRefs: { baseSha, headSha, startSha: baseSha }, cloneUrl: "",
     labels: ["bug", "gone"], assignees: [{ id: 5, name: "Sara K", username: "sara", avatarUrl: null }], reviewers: [],
     pipeline: { id: 900, status: "failed", webUrl: "https://gitlab.test/team/api/-/pipelines/900" },
+    description: "Logins **failed** with spaces, see !43 and https://gitlab.test/team/api/-/merge_requests/41.\n\n<img src=x onerror=alert(1)>",
   };
 
   const host: MergeRequestHostPort = {
@@ -366,6 +367,14 @@ describe("diffmap service", () => {
     expect(r.headers.get("content-encoding")).toMatch(/^(br|gzip)$/); // the map goes compressed
     expect(html).toContain("!42 · Trim emails on login");
     expect(html).toContain("Sara K · feature/creds → main · 1 commit");
+    // The title is the merge request's page in diffmap (its Overview), not GitLab's.
+    expect(html).toContain('<a id="mrtitle" href="/team/api/-/merge_requests/42"');
+    // The description as Markdown; its merge requests open in diffmap, and no HTML of its own gets through.
+    expect(html).toContain("Logins <strong>failed</strong> with spaces, see <a href=\"/team/api/-/merge_requests/43\" class=\"mdref\">!43</a>");
+    expect(html).toContain('<a href="/team/api/-/merge_requests/41">https://gitlab.test/team/api/-/merge_requests/41</a>');
+    expect(html).toContain("&lt;img src=x onerror=alert(1)&gt;");
+    // The stack comes with the page.
+    expect(html).toContain('"stack":[{"iid":42,');
     // The project's name leads back to its list of merge requests.
     expect(html).toContain('<a href="/team/api/-/merge_requests" title="All merge requests of team/api">team/api</a>');
     // A back button to the project's merge requests, and the logo to all projects.
@@ -487,6 +496,10 @@ describe("diffmap service", () => {
     expect(st.merge).toMatchObject({ status: "conflict", hasConflicts: true, canMerge: true });
     expect(st.stack.map((s: { iid: number }) => s.iid)).toEqual([42, 43]);
     expect(st.reviewers[0].state).toBe("requested_changes");
+    // A page that came with its stack doesn't ask for it again.
+    const again = await (await get(`${api}/state?stack=0`, cookie)).json();
+    expect(again).not.toHaveProperty("stack");
+    expect(again.merge).toMatchObject({ status: "conflict" });
     // diffmap's copy of the code can't tell here (this fake has none): no file list, no error.
     expect(await (await get(`${api}/conflicts`, cookie)).json()).toEqual({ files: null });
 
