@@ -298,6 +298,28 @@ export class ReviewMergeRequestUseCase {
     return job;
   }
 
+  /**
+   * Forget the analyses of the projects `which` picks (their code was deleted from disk),
+   * so the next visit downloads the code again instead of showing a map whose blame and
+   * conflicts can't be worked out. Returns how many were forgotten.
+   */
+  forget(which: (projectPath: string) => boolean): number {
+    let n = 0;
+    for (const key of [...this.cache.keys()]) {
+      if (which(key.slice(0, key.lastIndexOf("@")))) {
+        this.cache.delete(key);
+        n++;
+      }
+    }
+    for (const k of [...this.warmed.keys()]) if (which(k.slice(0, k.lastIndexOf("!")))) this.warmed.delete(k);
+    return n;
+  }
+
+  /** Whether a project's code is being downloaded or analysed now. */
+  busy(which: (projectPath: string) => boolean): boolean {
+    return [...this.jobs.values()].some((j) => (j.status.state === "downloading" || j.status.state === "analysing") && which(j.mr.projectPath));
+  }
+
   /** What is being got ready now, what was lately, and how much is kept in memory. */
   activity(): ReviewActivity {
     return {

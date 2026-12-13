@@ -1023,6 +1023,26 @@ describe("GitRepoCache", () => {
     expect(await cache.trim(now)).toEqual([]);
   });
 
+  it("deletes one project's code when asked, and nothing outside the cache", async () => {
+    cacheDir = mkdtempSync(join(tmpdir(), "diffmap-cache-"));
+    const now = Date.now();
+    fakeRepo("team_api.git", 1000, 60_000, now);
+    fakeRepo("team_web.git", 2000, 60_000, now);
+    writeFileSync(join(cacheDir, "..", `outside-${process.pid}.git`), "keep");
+    const cache = new GitRepoCache(join(cacheDir));
+    expect((await cache.usage(now)).projects.map((p) => p.name)).toEqual(["team_web", "team_api"]);
+
+    expect(await cache.remove("team_api")).toBe(true);
+    expect(existsSync(join(cacheDir, "team_api.git"))).toBe(false);
+    expect(existsSync(join(cacheDir, "team_web.git"))).toBe(true);
+    // The dashboard's numbers are measured again at once, not a minute later.
+    expect((await cache.usage(now)).projects.map((p) => p.name)).toEqual(["team_web"]);
+    expect(await cache.remove("team_api")).toBe(false); // already gone
+    for (const bad of ["", "..", ".", `../outside-${process.pid}`, "a/b", "team_web/.."]) expect(await cache.remove(bad)).toBe(false);
+    expect(existsSync(join(cacheDir, "..", `outside-${process.pid}.git`))).toBe(true);
+    rmSync(join(cacheDir, "..", `outside-${process.pid}.git`));
+  });
+
   it("never removes a project used in the last hour, even over the limit", async () => {
     cacheDir = mkdtempSync(join(tmpdir(), "diffmap-cache-"));
     const now = Date.now();

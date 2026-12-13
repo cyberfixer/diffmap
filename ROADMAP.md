@@ -8,6 +8,12 @@
 
 ## Done
 
+### 52. Delete a project's code from the dashboard — DONE
+- **Delete** on each row of "Code on disk" (admins only, after a confirmation) removes that project's copy from disk at once, instead of waiting for `CACHE_MAX_GB` to push it out.
+- A download or tidy of it under way finishes first; a project being downloaded or analysed right now is refused (409) and nothing is deleted.
+- Its analyses kept in memory and its blames are dropped too, so the next visit downloads the code again rather than showing a map whose blame and conflicts can't be worked out.
+- Logged with who did it. Only names the cache lists are accepted; nothing outside the cache folder can be named.
+
 ### 51. A web UI for GitLab: Markdown, a compact Changes tab, stacks together — DONE
 - The description and comments are Markdown, as in GitLab (headings, lists, task lists, code, quotes, tables, links). Everything is escaped; links only to http(s), mailto or a path; images as links. `!12` and links to this GitLab's merge requests open in diffmap, `#12` in GitLab.
 - The title goes to the merge request's Overview in diffmap, not to GitLab ("Open in GitLab" is still there).

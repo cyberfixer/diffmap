@@ -512,7 +512,10 @@ copy the jobs you need from
 - **Now:** the reviews being downloaded or analysed, their step, and how many are waiting for a free slot (`ANALYSIS_WORKERS`).
 - **Latest analyses:** the last 50 with how long getting the code and analysing took, whether a CI index gave exact calls, and the error when one failed.
 - **Numbers since the start:** analyses done and failed, the typical time to a map, maps opened (and how many needed no new analysis), memory in use, people signed in.
-- **Code on disk:** the size of each project's copy against `CACHE_MAX_GB`.
+- **Code on disk:** the size of each project's copy against `CACHE_MAX_GB`, with **Delete** to remove one
+  from disk now (after a confirmation). It is downloaded again the next time someone opens one of its merge
+  requests, and its analyses kept in memory are dropped with it. A project being downloaded or analysed at that
+  moment is not deleted: the dashboard says to try again once it has finished. Each deletion is logged.
 - **Log:** the service's latest log lines, also from before a restart (each start and stop is marked).
 
 It refreshes every five seconds. It names projects and review titles from everyone's reviews, which is why it is not open to every signed-in user. Its numbers start again when the service restarts; the log does not.
