@@ -1,4 +1,4 @@
-import { Node, Project, SyntaxKind, ts } from "ts-morph";
+import { Node, Project, SyntaxKind, ts, type Type } from "ts-morph";
 import type {
   CallGraphInput,
   CallGraphPort,
@@ -70,10 +70,52 @@ export class TsMorphCallGraph implements CallGraphPort {
     }
 
     const removedByName = new Map<string, string[]>();
+    const ownerOf = new Map<string, string>();
     for (const r of input.removed) {
-      const simple = r.name.split(".").pop()!;
+      const parts = r.name.split(".");
+      const simple = parts.pop()!;
       removedByName.set(simple, [...(removedByName.get(simple) ?? []), r.id]);
+      if (parts.length) ownerOf.set(r.id, parts[parts.length - 1]);
     }
+    /**
+     * The removed symbols an unresolved call may still point at. `fn()` or `this.fn()`:
+     * any removed `fn` of that name. `x.fn()`: only a removed method of x's class (or a
+     * class it extends), or a removed function when x is a module. When x's type is
+     * unknown, x comes from a library that is not in the repo (`this.prisma.user.count()`,
+     * with Prisma's generated client in node_modules): not code this change removed.
+     */
+    const removedCalled = (target: Node): string[] => {
+      const name = Node.isPropertyAccessExpression(target) ? target.getName() : Node.isIdentifier(target) ? target.getText() : undefined;
+      const ids = (name && removedByName.get(name)) || [];
+      if (!ids.length || !Node.isPropertyAccessExpression(target)) return ids;
+      let type: Type;
+      try {
+        type = target.getExpression().getType();
+      } catch {
+        return [];
+      }
+      if (type.isAny() || type.isUnknown()) return [];
+      const owners = new Set<string>();
+      let isModule = false;
+      const seen = new Set<Type>();
+      const visit = (t: Type): void => {
+        if (seen.has(t) || seen.size > 50) return;
+        seen.add(t);
+        if (t.isUnion()) return t.getUnionTypes().forEach(visit);
+        if (t.isIntersection()) return t.getIntersectionTypes().forEach(visit);
+        const s = t.getSymbol() ?? t.getAliasSymbol();
+        if (s) {
+          owners.add(s.getName());
+          if (s.getDeclarations().some((d: Node) => Node.isSourceFile(d) || Node.isModuleDeclaration(d))) isModule = true;
+        }
+        for (const b of t.getBaseTypes()) visit(b);
+      };
+      visit(type);
+      return ids.filter((id) => {
+        const owner = ownerOf.get(id);
+        return owner ? owners.has(owner) : isModule;
+      });
+    };
 
     // Resolve every call / new expression to the symbol it targets.
     const collector = new CallCollector();
@@ -125,14 +167,7 @@ export class TsMorphCallGraph implements CallGraphPort {
         } else if (decls.length === 0) {
           // Unresolved: if the name matches a removed symbol, it is probably
           // a call to code this diff deleted.
-          const name = Node.isPropertyAccessExpression(target)
-            ? target.getName()
-            : Node.isIdentifier(target)
-              ? target.getText()
-              : undefined;
-          for (const removedId of (name && removedByName.get(name)) || []) {
-            addEdge(from, removedId, "calls-removed", call);
-          }
+          for (const removedId of removedCalled(target)) addEdge(from, removedId, "calls-removed", call);
         }
       }
     }

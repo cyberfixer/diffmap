@@ -7,10 +7,13 @@
  * Talks to the diffmap server, which calls GitLab as the signed-in user.
  * Kept free of template-literal syntax so it can live in a TS string.
  */
+import { markdownHtml } from "./markdown.js";
+
 export const MR_CLIENT_SCRIPT = `
 (function () {
   var M = DIFFMAP.mr, G = window.diffmap;
   if (!M || !G) return;
+  var markdownHtml = ${markdownHtml.toString()};
 
   function byId(i) { return document.getElementById(i); }
   function qa(q, root) { return [].slice.call((root || document).querySelectorAll(q)); }
@@ -269,7 +272,8 @@ export const MR_CLIENT_SCRIPT = `
       hd.appendChild(acts);
     }
     el.appendChild(hd);
-    var body = h('div', 'nb', n.body);
+    var body = h('div', 'nb md');
+    body.innerHTML = markdownHtml(n.body, M.md); // every character escaped; only its own markup is HTML
     body.dir = 'auto'; // Arabic and Hebrew comments read right to left
     el.appendChild(body);
     var aw = awardsEl(rec);
@@ -941,6 +945,9 @@ export const MR_CLIENT_SCRIPT = `
     document.body.classList.toggle('tab-ov', ov);
     if (tov) tov.setAttribute('aria-selected', String(ov));
     if (tch) tch.setAttribute('aria-selected', String(!ov));
+    // The address says the tab, so a reload, Back, or a link someone is sent keeps it.
+    try { history.replaceState(history.state, '', location.pathname + location.search + (ov ? '' : '#changes')); } catch (e) { /* ignore */ }
+    retarget();
     if (P) { if (ov) wantChanges = false; else openChanges(pos); }
   }
 
@@ -1068,6 +1075,15 @@ export const MR_CLIENT_SCRIPT = `
     tch.addEventListener('click', function () { setTab('ch'); });
     var go = byId('ovgo');
     if (go) go.addEventListener('click', function () { setTab('ch'); });
+    // The title is the merge request's own page here: its Overview.
+    var tt = byId('mrtitle');
+    if (tt) tt.addEventListener('click', function (e) {
+      if (e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+      e.preventDefault();
+      setTab('ov');
+      var ovp = byId('ov');
+      if (ovp) ovp.scrollTop = 0;
+    });
   }
   qa('#ov time[datetime]').forEach(function (t) { t.textContent = when(t.getAttribute('datetime')); });
   // The viewed count follows the one in the toolbar of the code.
@@ -1177,8 +1193,14 @@ export const MR_CLIENT_SCRIPT = `
     });
   }
 
-  /** Where diffmap shows another merge request of this project. */
-  function mapUrl(iid) { return location.pathname.replace(/\\/\\d+\\/?$/, '/' + iid); }
+  /** Where diffmap shows another merge request of this project, on the tab shown now. */
+  function mapUrl(iid) {
+    return location.pathname.replace(/\\/\\d+\\/?$/, '/' + iid) + (document.body.classList.contains('tab-ov') ? '' : '#changes');
+  }
+  /** Links to other merge requests follow the tab: from Changes, they open on Changes. */
+  function retarget() {
+    qa('a[data-iid]').forEach(function (a) { a.href = mapUrl(Number(a.dataset.iid)); });
+  }
 
   function renderStack(stack) {
     var box = byId('ovstack');
@@ -1196,7 +1218,7 @@ export const MR_CLIENT_SCRIPT = `
     stack.slice().reverse().forEach(function (s) {
       var li = h('li', s.iid === M.iid ? 'cur' : '');
       var a = h(s.iid === M.iid ? 'span' : 'a', 'si');
-      if (s.iid !== M.iid) { a.href = mapUrl(s.iid); a.title = 'Open ' + M.refPrefix + s.iid + ' in diffmap'; }
+      if (s.iid !== M.iid) { a.href = mapUrl(s.iid); a.dataset.iid = s.iid; a.title = 'Open ' + M.refPrefix + s.iid + ' in diffmap'; }
       else a.setAttribute('aria-current', 'page');
       a.appendChild(h('span', 'dot'));
       var t = h('span', 'st');
@@ -1212,12 +1234,30 @@ export const MR_CLIENT_SCRIPT = `
     });
     box.appendChild(ol);
     box.hidden = false;
-    // In the title too, for the Changes tab.
+    // In the title too, with the ones below and above it a click away (on either tab).
     var m = byId('mrmeta');
-    if (m && !m.querySelector('.stkpill')) {
-      var p = h('span', 'pill stkpill', 'Stack ' + (at + 1) + '/' + stack.length);
+    if (m) {
+      var old = m.querySelector('.stknav');
+      if (old) old.remove();
+      var nav = h('span', 'stknav');
+      nav.setAttribute('role', 'group');
+      nav.setAttribute('aria-label', 'Stack');
+      function step(s, sign, where) {
+        var b = h(s ? 'a' : 'span', 'stkstep' + (s ? '' : ' off'), sign);
+        if (s) {
+          b.href = mapUrl(s.iid);
+          b.dataset.iid = s.iid;
+          b.title = where + ': ' + M.refPrefix + s.iid + ' · ' + s.title + (s.draft ? ' (draft)' : '');
+          b.setAttribute('aria-label', where + ': ' + M.refPrefix + s.iid);
+        } else b.setAttribute('aria-hidden', 'true');
+        return b;
+      }
+      nav.appendChild(step(stack[at - 1], '‹', 'Below in the stack'));
+      var p = h('span', 'stkpill', 'Stack ' + (at + 1) + '/' + stack.length);
       p.title = stack.map(function (s) { return M.refPrefix + s.iid + (s.iid === M.iid ? ' (this one)' : ''); }).join(' → ');
-      m.insertBefore(p, m.firstChild);
+      nav.appendChild(p);
+      nav.appendChild(step(stack[at + 1], '›', 'Above in the stack'));
+      m.insertBefore(nav, m.firstChild);
     }
   }
 
@@ -1470,8 +1510,9 @@ export const MR_CLIENT_SCRIPT = `
   renderApprovals();
 
   function loadState() {
-    return get('/state').then(function (j) {
-      renderStack(j.stack);
+    // The stack came with the page: only the merge box and the reviewers are asked for.
+    return get(M.stack ? '/state?stack=0' : '/state').then(function (j) {
+      if (j.stack) renderStack(j.stack);
       renderMerge(j.merge);
       setReviewers(j.reviewers);
     }, function () { renderMerge(null); });
@@ -1529,6 +1570,7 @@ export const MR_CLIENT_SCRIPT = `
     ta.focus();
   });
 
+  if (M.stack) renderStack(M.stack);
   loadState(); // answers after this script has run, so everything below is set up
 
   // ── blame: who last changed each line, and in which commit (the Blame button, or B) ──
