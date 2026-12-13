@@ -314,7 +314,15 @@ real git repo on the fly ([tests/fixtures/repo.ts](tests/fixtures/repo.ts)).
 | [gitlab.test.ts](tests/gitlab.test.ts), [server.test.ts](tests/server.test.ts), [storage.test.ts](tests/storage.test.ts), [safe-log.test.ts](tests/safe-log.test.ts) | GitLab client (fake GitLab), sign-in, comments, approve, progress, viewed, log safety |
 | [cli.test.ts](tests/cli.test.ts) | The shape of the JSON output |
 
-The browser scripts are checked by hand in a headless browser; see the commit messages.
+The browser scripts are plain JavaScript in TypeScript strings, which neither the
+compiler nor the linter reads. [tests/fixtures/browser.ts](tests/fixtures/browser.ts)
+checks them as a browser would: every inline `<script>` of a page must parse, and the
+page is loaded in [jsdom](https://github.com/jsdom/jsdom) with its scripts running,
+where any error they throw fails the test. [server.test.ts](tests/server.test.ts)
+does this for every page the service sends (sign-in, lists, new merge request, the
+Overview, the map), [html.test.ts](tests/html.test.ts) for a report file and
+[dashboard.test.ts](tests/dashboard.test.ts) for the dashboard. What the scripts do
+when clicked is still checked by hand in a headless browser; see the commit messages.
 
 ---
 

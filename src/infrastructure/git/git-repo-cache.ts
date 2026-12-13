@@ -122,7 +122,7 @@ export class GitRepoCache implements RepoCachePort {
       blame = run(["blame", "--porcelain", sha, "--", path], gitDir, undefined, undefined, AbortSignal.timeout(BLAME_TIMEOUT_MS))
         .then(parseBlame, () => null);
       // A failure (file not at that commit, too slow) isn't kept, so it can be tried again.
-      blame.then((b) => { if (!b && this.blames.get(key) === blame) this.blames.delete(key); });
+      void blame.then((b) => { if (!b && this.blames.get(key) === blame) this.blames.delete(key); });
     }
     this.blames.set(key, blame);
     if (this.blames.size > MAX_BLAMES) this.blames.delete(this.blames.keys().next().value!);

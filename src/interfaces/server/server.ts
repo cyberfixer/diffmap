@@ -84,6 +84,7 @@ const MR_LIST_API = /^\/api\/(.+?)\/-\/merge_requests\/(counts|users|branches)$/
 const CREATE_API = /^\/api\/(.+?)\/-\/merge_requests$/;
 /** A branch name as a form gives it: one line, not too long. */
 const branchName = (v: unknown): string | null =>
+  // eslint-disable-next-line no-control-regex -- control characters are exactly what is refused
   typeof v === "string" && v.trim() && v.length <= 255 && !/[\u0000-\u001f\u007f]/.test(v) ? v.trim() : null;
 /** The same for a group's list of merge requests. */
 const GROUP_LIST_API = /^\/api\/groups\/(.+?)\/-\/merge_requests\/(counts|users|branches)$/;
@@ -406,7 +407,7 @@ export function createApp(deps: AppDeps): Server {
   /** Profile pictures fetched for the pages, kept for a day (failures for a few minutes). */
   const avatars = new Map<string, { at: number; ok: boolean; type?: string; body?: Buffer; pending?: Promise<void> }>();
   const fetchAvatar = (target: string) => {
-    let a = avatars.get(target);
+    const a = avatars.get(target);
     const ttl = a?.ok ? AVATAR_TTL_MS : AVATAR_FAIL_TTL_MS;
     if (a && (a.pending || Date.now() - a.at < ttl)) return a;
     const entry: { at: number; ok: boolean; type?: string; body?: Buffer; pending?: Promise<void> } = { at: Date.now(), ok: false };

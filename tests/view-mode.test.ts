@@ -35,7 +35,7 @@ beforeAll(async () => {
   const mr: MergeRequestInfo = {
     projectPath: "team/api", iid: 7, title: "Return two", webUrl: "https://gitlab.test/team/api/-/merge_requests/7", state: "opened",
     author: { name: "Sara", username: "sara" }, sourceBranch: "f", targetBranch: "main",
-    diffRefs: { baseSha, headSha, startSha: baseSha }, cloneUrl: "",
+    diffRefs: { baseSha, headSha, startSha: baseSha }, cloneUrl: "", fetchRef: "refs/merge-requests/7/head", gitUser: "oauth2",
   };
 
   const hostFor = (token: () => Promise<string>): MergeRequestHostPort => ({
@@ -54,6 +54,10 @@ beforeAll(async () => {
     reply: async () => { writes.push("reply"); throw new Error("must not be called"); },
     approve: async () => { writes.push("approve"); throw new Error("must not be called"); },
     unapprove: async () => { writes.push("unapprove"); throw new Error("must not be called"); },
+    // The lists are not looked at here.
+    listProjects: async () => ({ items: [], page: 1, hasMore: false }),
+    getProject: async (path) => ({ path, name: path, description: "", webUrl: "", lastActivityAt: "", repositoryBytes: null }),
+    listMergeRequests: async () => ({ items: [], page: 1, hasMore: false }),
   });
 
   server = createApp({

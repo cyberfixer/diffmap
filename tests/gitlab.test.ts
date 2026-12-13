@@ -28,7 +28,7 @@ function fakeFetch(routes: Record<string, (body: unknown) => [number, unknown] |
     const path = url.replace(/^https:\/\/gitlab\.test/, "");
     const route = routes[`${method} ${path}`];
     const [status, data, extra] = route ? route(body && body.startsWith("{") ? JSON.parse(body) : body) : [404, { message: "404" }];
-    if (data instanceof Uint8Array) return new Response(data, { status });
+    if (data instanceof Uint8Array) return new Response(data as Uint8Array<ArrayBuffer>, { status });
     if (status === 204 || status === 304) return new Response(null, { status });
     return new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json", ...(extra ?? {}) } });
   }) as typeof fetch;
@@ -1032,6 +1032,7 @@ describe("ReviewMergeRequestUseCase", () => {
     projectPath: "team/api", iid: 42, title: "t", webUrl: "", state: "opened",
     author: { name: "a", username: "a" }, sourceBranch: "f", targetBranch: "main",
     diffRefs: { baseSha: "b", headSha: "h", startSha: "s" }, cloneUrl: "",
+    fetchRef: "refs/merge-requests/42/head", gitUser: "oauth2",
   };
 
   function fakeHost(rejectLine = false) {

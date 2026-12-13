@@ -9,6 +9,7 @@ import type { AnalysisResult } from "../src/domain/analysis-result.js";
 import { FileViewedStore } from "../src/infrastructure/storage/file-viewed-store.js";
 import { LogFile } from "../src/infrastructure/storage/log-file.js";
 import { FileReportStore } from "../src/infrastructure/storage/report-store.js";
+import { runPage, scriptSyntaxErrors } from "./fixtures/browser.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -23,6 +24,7 @@ afterAll(() => {
 const mrOf = (projectPath: string, iid: number, title: string): MergeRequestInfo => ({
   projectPath, iid, title, webUrl: "", state: "opened", author: { name: "Sara K", username: "sara" },
   sourceBranch: "f", targetBranch: "main", diffRefs: { baseSha: `b${iid}`, headSha: `h${iid}`, startSha: `b${iid}` }, cloneUrl: "",
+  fetchRef: `refs/merge-requests/${iid}/head`, gitUser: "oauth2",
 });
 const EMPTY: AnalysisResult = { base: "b", head: "h", symbols: [], nodes: [], edges: [], files: [], exactness: { exact: 0, total: 0 } };
 
@@ -118,6 +120,11 @@ describe("dashboard", () => {
     expect(JSON.stringify(d.reports)).not.toContain("save(2)");
     const page = await (await app.get("/dashboard", app.cookie)).text();
     expect(page).toContain("Copy for Claude");
+    // The page's script runs without errors (it asks /api/dashboard again every few seconds).
+    expect(scriptSyntaxErrors(page)).toEqual([]);
+    const { errors, window } = await runPage(page, { url: "http://map.test/dashboard", fetchJson: () => d });
+    expect(errors).toEqual([]);
+    window.close();
 
     expect((await app.post("/api/reports/clear", {})).status).toBe(200);
     expect((await (await app.get("/api/dashboard", app.cookie)).json()).reports.cases).toEqual([]);

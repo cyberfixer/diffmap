@@ -60,7 +60,7 @@ applies: *Calls: exact* or *Calls: matched by name*.
 
 ### Install (once)
 
-You need Node.js 20 or newer and git.
+You need Node.js 22 or newer and git.
 
 ```bash
 git clone https://github.com/cyberfixer/diffmap.git
@@ -579,13 +579,14 @@ flows from the diff to the map, the layers, and which file to open for what.
 
 ```bash
 npm test           # all tests
-npm run typecheck  # type errors only
+npm run typecheck  # type errors only (the code, the tests and scripts/)
+npm run lint       # ESLint (eslint.config.js), with the types
 npm run build      # compile to dist/
 npm start          # run the service from dist/ (needs the settings above)
 ```
 
-GitHub Actions runs the typecheck, the tests and a Docker build on every push
-(`.github/workflows/ci.yml`).
+GitHub Actions runs the typecheck, the linter and the tests on Node 22 and 24,
+and a Docker build, on every push (`.github/workflows/ci.yml`).
 
 ### Code layout
 
