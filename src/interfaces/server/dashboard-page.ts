@@ -19,6 +19,8 @@ export interface DashboardData {
   /** Room the projects' code takes on disk; null when the service does not say. */
   storage: RepoCacheUsage | null;
   counters: { mapsOpened: number; signIns: number };
+  /** Whether a project's code can be deleted from disk here. */
+  canDeleteCode?: boolean;
   /** The newest lines of the service log, oldest first. */
   log: { at: number; text: string }[];
   /** Reviewers' reports of wrong or missing usages (shapes only), and all of them as text to copy. */
@@ -68,6 +70,7 @@ export function dashboardPage(data: DashboardData, refPrefix = "!"): string {
   .cbtn:hover { background:var(--confirm-edge); }
   .lnk { border:0; background:none; padding:0; color:var(--accent); font:14px 'Inter', system-ui, sans-serif; cursor:pointer; }
   .lnk:hover { text-decoration:underline; }
+  .lnk.del { color:var(--err); } .lnk:disabled { color:var(--muted); cursor:default; text-decoration:none; }
   .rnote { margin:0 0 10px; font-size:13px; color:var(--muted); }
   td.case { white-space:pre-line; min-width:360px; font-size:13px; line-height:19px; }
   .foot { display:flex; flex-wrap:wrap; justify-content:space-between; gap:8px 16px; margin-top:28px; padding-top:14px; border-top:1px solid var(--line); font-size:13px; color:var(--muted); }
@@ -181,8 +184,12 @@ export function dashboardPage(data: DashboardData, refPrefix = "!"): string {
     var cells = $('recent').querySelectorAll('td:last-child');
     for (var i = 0; i < cells.length; i++) cells[i].className = 'wrap';
 
-    table($('disk'), [['Project'], ['Size', 'num'], ['Last used', 'num']], d.storage ? d.storage.projects.map(function (p) {
-      return [p.name, size(p.bytes), ago(p.lastUsed, d.now)];
+    var heads = [['Project'], ['Size', 'num'], ['Last used', 'num']];
+    if (d.canDeleteCode) heads.push(['', 'num']);
+    table($('disk'), heads, d.storage ? d.storage.projects.map(function (p) {
+      var row = [p.name, size(p.bytes), ago(p.lastUsed, d.now)];
+      if (d.canDeleteCode) row.push(deleteButton(p));
+      return row;
     }) : [], d.storage ? 'No project has been downloaded yet.' : 'This service does not report its disk use.');
 
     data = d;
@@ -205,6 +212,29 @@ export function dashboardPage(data: DashboardData, refPrefix = "!"): string {
     $('about').textContent = d.hostName + ' ' + d.hostUrl + ' · ' + (d.mode === 'full' ? 'full mode' : 'view-only mode') + ' · up ' + dur(d.now - d.startedAt) +
       ' · ' + r.cached + ' of ' + r.maxCached + ' analyses kept in memory · Node ' + d.node;
     $('fresh').textContent = 'Updated ' + clock(Date.now());
+  }
+
+  // Delete one project's code from disk: it is downloaded again when someone next opens it.
+  var deleting = {};
+  function deleteButton(p) {
+    var b = el('button', 'lnk del', deleting[p.name] ? 'Deleting…' : 'Delete');
+    b.type = 'button';
+    b.disabled = !!deleting[p.name];
+    b.title = 'Delete the code of ' + p.name + ' from disk';
+    b.addEventListener('click', function () {
+      if (!window.confirm('Delete the code of ' + p.name + ' (' + size(p.bytes) + ') from disk?\\n\\n' +
+        'It is downloaded again the next time someone opens one of its merge requests, which takes a while for a big project.')) return;
+      deleting[p.name] = true;
+      b.disabled = true; b.textContent = 'Deleting…';
+      fetch('/api/dashboard/code/delete', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: p.name }) })
+        .then(function (res) { return res.json().catch(function () { return {}; }).then(function (j) { if (!res.ok) throw new Error(j.error || 'HTTP ' + res.status); return j; }); })
+        .then(function (j) { delete deleting[p.name]; render(j.dashboard); }, function (e) {
+          delete deleting[p.name];
+          b.disabled = false; b.textContent = 'Delete';
+          window.alert('Could not delete the code of ' + p.name + ': ' + e.message);
+        });
+    });
+    return b;
   }
 
   // Copy every report as one text, ready to paste; clear them once they are dealt with.

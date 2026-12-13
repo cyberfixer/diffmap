@@ -26,10 +26,13 @@ const mrOf = (projectPath: string, iid: number, title: string): MergeRequestInfo
   sourceBranch: "f", targetBranch: "main", diffRefs: { baseSha: `b${iid}`, headSha: `h${iid}`, startSha: `b${iid}` }, cloneUrl: "",
   fetchRef: `refs/merge-requests/${iid}/head`, gitUser: "oauth2",
 });
+/** Review 3's analysis waits until the test lets it end. */
+let finish3: () => void = () => {};
+const gate3 = new Promise<void>((r) => (finish3 = r));
 const EMPTY: AnalysisResult = { base: "b", head: "h", symbols: [], nodes: [], edges: [], files: [], exactness: { exact: 0, total: 0 } };
 
 /** A service whose analyses end at once: review 1 works, review 2 fails. */
-async function start(adminUsers: string, logStore?: LogFile, reports?: FileReportStore) {
+async function start(adminUsers: string, logStore?: LogFile, reports?: FileReportStore, removed?: string[]) {
   const host = {
     currentUser: async () => ({ name: "Ali R", username: "Ali" }),
     getMergeRequest: async (_p: string, iid: number) => mrOf("team/api", iid, iid === 2 ? "<img src=x onerror=alert(1)>" : "Trim emails"),
@@ -46,13 +49,15 @@ async function start(adminUsers: string, logStore?: LogFile, reports?: FileRepor
     },
     hostFor: () => host,
     viewed: new FileViewedStore(join(dataDir, `viewed-${servers.length}.json`)),
-    review: new ReviewMergeRequestUseCase({ prepare: async () => "/nowhere" }, (_dir, base) => {
+    review: new ReviewMergeRequestUseCase({ prepare: async () => "/nowhere" }, async (_dir, base) => {
       if (base === "b2") throw new Error("This change is too big");
+      if (base === "b3") await gate3;
       return EMPTY;
     }),
     workers: () => ({ running: 1, waiting: 2, max: 2, memoryMb: 2048 }),
     storage: async () => ({ projects: [{ name: "team_api", bytes: 5 * 1024 * 1024, lastUsed: Date.now() }], totalBytes: 5 * 1024 * 1024, maxBytes: 15 * 1024 ** 3 }),
     log: () => {},
+    ...(removed ? { removeCode: async (name: string) => (name === "team_api" ? (removed.push(name), true) : false) } : {}),
     logStore,
     ...(reports ? { reports, version: "9.9.9" } : {}),
   });
@@ -130,7 +135,42 @@ describe("dashboard", () => {
     expect((await (await app.get("/api/dashboard", app.cookie)).json()).reports.cases).toEqual([]);
   });
 
+  it("lets admins delete a project's code from disk, but not while it is being analysed", async () => {
+    const removed: string[] = [];
+    const app = await start("ali", undefined, undefined, removed);
+    expect(await (await app.get("/api/dashboard", app.cookie)).json()).toMatchObject({ canDeleteCode: true });
+    const page = await (await app.get("/dashboard", app.cookie)).text();
+    expect(page).toContain("deleteButton");
+    // The page's script is valid JavaScript (an escape gone wrong in it stops the whole dashboard).
+    for (const [, code] of page.matchAll(/<script>([\s\S]*?)<\/script>/g)) expect(() => new Function(code)).not.toThrow();
+    await app.open(1); // its analysis is kept in memory...
+    expect((await app.post("/api/dashboard/code/delete", { name: "team_api" }, "")).status).toBe(401);
+    expect((await app.post("/api/dashboard/code/delete", {})).status).toBe(400);
+    expect((await app.post("/api/dashboard/code/delete", { name: "team_web" })).status).toBe(404);
+    const r = await app.post("/api/dashboard/code/delete", { name: "team_api" });
+    expect(r.status).toBe(200);
+    const j = await r.json();
+    expect(removed).toEqual(["team_api"]);
+    expect(j.dashboard.review.cached).toBe(0); // ...and forgotten, so the next visit downloads the code again
+    expect(j.dashboard.log.at(-1).text).toBe("code deleted from disk: team_api by @Ali (1 analysis forgotten)");
+    // While it is downloaded or analysed: refused, and nothing is deleted.
+    await app.get("/team/api/-/merge_requests/3", app.cookie);
+    const busy = await app.post("/api/dashboard/code/delete", { name: "team_api" });
+    expect(busy.status).toBe(409);
+    expect((await busy.json()).error).toContain("being downloaded or analysed right now");
+    expect(removed).toEqual(["team_api"]);
+    finish3();
+    await app.open(3);
+    expect((await app.post("/api/dashboard/code/delete", { name: "team_api" })).status).toBe(200);
+    // Without the means to delete, the dashboard has no button.
+    const plain = await start("ali");
+    expect((await (await plain.get("/api/dashboard", plain.cookie)).json()).canDeleteCode).toBe(false);
+    expect((await plain.post("/api/dashboard/code/delete", { name: "team_api" })).status).toBe(501);
+  });
+
   it("lets only admins clear the reports", async () => {
+    const other = await start("someone-else", undefined, undefined, []);
+    expect((await other.post("/api/dashboard/code/delete", { name: "team_api" })).status).toBe(403);
     const app = await start("someone-else", undefined, new FileReportStore(join(dataDir, "link-reports-2.json")));
     expect((await app.post("/api/reports/clear", {})).status).toBe(403);
   });

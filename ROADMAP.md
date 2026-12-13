@@ -8,6 +8,22 @@
 
 ## Done
 
+### 52. Delete a project's code from the dashboard — DONE
+- **Delete** on each row of "Code on disk" (admins only, after a confirmation) removes that project's copy from disk at once, instead of waiting for `CACHE_MAX_GB` to push it out.
+- A download or tidy of it under way finishes first; a project being downloaded or analysed right now is refused (409) and nothing is deleted.
+- Its analyses kept in memory and its blames are dropped too, so the next visit downloads the code again rather than showing a map whose blame and conflicts can't be worked out.
+- Logged with who did it. Only names the cache lists are accepted; nothing outside the cache folder can be named.
+
+### 51. A web UI for GitLab: Markdown, a compact Changes tab, stacks together — DONE
+- The description and comments are Markdown, as in GitLab (headings, lists, task lists, code, quotes, tables, links). Everything is escaped; links only to http(s), mailto or a path; images as links. `!12` and links to this GitLab's merge requests open in diffmap, `#12` in GitLab.
+- The title goes to the merge request's Overview in diffmap, not to GitLab ("Open in GitLab" is still there).
+- Changes tab: the tabs, the title (with its pills) and the actions on one row under the top bar, a lower diff toolbar: the code starts about 125 px higher.
+- Stacks: read with the page, from one list of the project's open merge requests (branch by branch only past 100); ‹ and › in the title go to the one below or above, on the same tab. The ones within two of this one are analysed in the background, one at a time, so moving to them opens their changes at once.
+- The tab is in the address (`#changes`), so reload and Back keep it.
+- A tab icon: diffmap's logo in white on its purple, on every page (`/favicon.svg`, also at `/favicon.ico`); a command-line report carries it inline.
+- A draft just marked ready no longer shows "It's a draft" while GitLab's detailed merge status catches up: until it agrees with the draft flag the box says it is checking (and asks GitLab to check again).
+- TypeScript: a call through an object whose type is unknown (`this.prisma.user.count()`, with Prisma's client generated outside the repo) is no longer linked to a removed method of the same name; a call on a known class only to that class's removed method (NestJS controllers and services named alike).
+
 ### 50. New merge request — DONE
 - **New merge request** on a project's list (`/<project>/-/merge_requests/new`, with GitLab's `merge_request[source_branch]` / `merge_request[target_branch]`) and on a group's, which asks for the project first.
 - Step 1: the source branch and the target branch (the project's default to start with), branches suggested as you type. Wrong names, the same branch twice, nothing to merge, or an open merge request for the same branches already are each said plainly.

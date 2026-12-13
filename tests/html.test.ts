@@ -82,6 +82,8 @@ describe("renderHtml", () => {
     expect(html).toContain('<section class="dock" id="dock"');
     expect(html).toContain('<footer class="status">');
     expect(html).not.toContain('id="cv"'); // no pan/zoom canvas
+    // A report is a file of its own: its tab icon comes with it.
+    expect(html).toContain('<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg');
   });
 
   it("shows branch names, commit count and title in the top bar, with no approve buttons", () => {

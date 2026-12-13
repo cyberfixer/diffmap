@@ -14,7 +14,7 @@ import {
   type ProjectSummary,
 } from "../../application/ports/merge-request.port.js";
 import type { FolderSummary, FolderView } from "../../application/project-tree.js";
-import { THEME_BOOT, THEME_BUTTON } from "../html/theme.js";
+import { FAVICON_LINK, THEME_BOOT, THEME_BUTTON } from "../html/theme.js";
 import { BADGE_SCRIPT, BADGE_STYLE, avatarHtml, avatarTint, initials, labelPill } from "../html/badges.js";
 import type { HostProfile } from "./host-profile.js";
 import { PER_PAGE, filterParams, withMe } from "./mr-filters.js";
@@ -50,6 +50,7 @@ export function shell(title: string, body: string, maxWidth = 520, align: "cente
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${esc(title)}</title>
+${FAVICON_LINK}
 <script>${THEME_BOOT}</script>
 ${FONTS_LINK}
 <style>

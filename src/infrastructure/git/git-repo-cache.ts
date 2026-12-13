@@ -38,6 +38,9 @@ export interface RepoCacheUsage {
   maxBytes: number | null;
 }
 
+/** The name a project's code has on disk (and on the dashboard): its path with "/" and the like as "_". */
+export const repoNameOf = (projectPath: string): string => projectPath.replace(/[^A-Za-z0-9._-]/g, "_");
+
 const HOUR = 3600_000;
 const DAY = 24 * HOUR;
 /** Files diffmap keeps inside each bare repo; their times say when it was last used / tidied. */
@@ -79,7 +82,7 @@ export class GitRepoCache implements RepoCachePort {
   }
 
   private dirOf(mr: MergeRequestInfo): string {
-    return join(this.root, mr.projectPath.replace(/[^A-Za-z0-9._-]/g, "_") + ".git");
+    return join(this.root, repoNameOf(mr.projectPath) + ".git");
   }
 
   /**
@@ -287,6 +290,27 @@ export class GitRepoCache implements RepoCachePort {
     })();
     this.measured = { at: now, usage };
     return usage;
+  }
+
+  /**
+   * Delete one project's code from disk, by its name in `usage()` (asked for from the
+   * dashboard). A download or tidy of it under way finishes first. It is downloaded
+   * again when someone next needs it. False when there is no such project.
+   */
+  async remove(name: string): Promise<boolean> {
+    if (!/^[A-Za-z0-9._-]+$/.test(name) || /^\.+$/.test(name)) return false;
+    const dir = join(this.root, `${name}.git`);
+    if (!existsSync(dir)) return false;
+    const gone = await this.locked(dir, async () => {
+      if (!existsSync(dir)) return false;
+      await rm(dir, { recursive: true, force: true, maxRetries: 3 });
+      return true;
+    });
+    if (gone) {
+      this.measured = null;
+      for (const key of [...this.blames.keys()]) if (key.startsWith(`${dir}\0`)) this.blames.delete(key);
+    }
+    return gone;
   }
 
   /** Start a trim unless one ran recently or is running. */

@@ -298,10 +298,19 @@ const toNote = (n: GlNote): ReviewNote => ({
 
 /** GitLab's detailed merge status, worked out from the older fields on GitLab before 15.6. */
 function mergeStatusOf(m: GlMergeRequestFull): string {
-  if (m.detailed_merge_status) return m.detailed_merge_status;
+  const draft = Boolean(m.draft ?? m.work_in_progress);
+  if (m.detailed_merge_status) {
+    // GitLab works the detailed status out in the background, after a change: just marked
+    // ready, it can still say draft_status for a while (and the other way round). The draft
+    // flag itself changes at once, so until the two agree it is still being checked.
+    if (m.state === "opened" && (m.detailed_merge_status === "draft_status") !== draft) {
+      return draft ? "draft_status" : "checking";
+    }
+    return m.detailed_merge_status;
+  }
   if (m.state !== "opened") return "not_open";
   if (m.has_conflicts) return "conflict";
-  if (m.draft ?? m.work_in_progress) return "draft_status";
+  if (draft) return "draft_status";
   if (m.merge_status === "can_be_merged") return "mergeable";
   if (m.merge_status === "cannot_be_merged") return "conflict";
   return m.merge_status ?? "unchecked";
@@ -744,6 +753,7 @@ export class GitLabClient implements MergeRequestHostPort {
       title: mr.title,
       webUrl: mr.web_url,
       state: mr.state,
+      draft: Boolean(mr.draft ?? mr.work_in_progress),
       author: person(mr.author),
       sourceBranch: mr.source_branch,
       targetBranch: mr.target_branch,
@@ -891,7 +901,8 @@ export class GitLabClient implements MergeRequestHostPort {
   }
 
   async getMergeState(projectPath: string, iid: number): Promise<MergeState> {
-    return toMergeState(await this.call<GlMergeRequestFull>("GET", this.mrPath(projectPath, iid)));
+    // Ask GitLab to work the status out again: it can lag behind a change (a draft marked ready).
+    return toMergeState(await this.call<GlMergeRequestFull>("GET", `${this.mrPath(projectPath, iid)}?with_merge_status_recheck=true`));
   }
 
   async merge(projectPath: string, iid: number, o: MergeOptions): Promise<MergeState> {
@@ -958,22 +969,28 @@ export class GitLabClient implements MergeRequestHostPort {
    * A stack: merge requests that each target the branch of the one below. Walks
    * down to the one that targets the default branch, and up through the open
    * merge requests that target this one's branch (the oldest, when there are several).
+   * The project's open merge requests are read at once (one request) when there are
+   * up to 100 of them; with more, branch by branch.
    */
   async listStack(mr: MergeRequestInfo): Promise<StackEntry[]> {
-    const base = `/projects/${encodeURIComponent(mr.projectPath)}/merge_requests?state=opened&per_page=20`;
-    const find = async (q: string) =>
-      (await this.call<GlMergeRequest[]>("GET", `${base}&${q}`))
-        // Only merge requests within the project: a fork's branch of the same name is another branch.
-        .filter((m) => m.source_project_id === undefined || m.source_project_id === m.target_project_id)
-        .sort((a, b) => a.iid - b.iid);
+    const base = `/projects/${encodeURIComponent(mr.projectPath)}/merge_requests?state=opened`;
+    // Only merge requests within the project: a fork's branch of the same name is another branch.
+    const own = (list: GlMergeRequest[]) =>
+      list.filter((m) => m.source_project_id === undefined || m.source_project_id === m.target_project_id).sort((a, b) => a.iid - b.iid);
+    const all = await this.request<GlMergeRequest[]>("GET", `${base}&per_page=100`).catch(() => null);
+    const open = all && !all.headers.get("x-next-page") ? own(all.data) : null;
+    const find = async (by: "source_branch" | "target_branch", branch: string): Promise<GlMergeRequest[]> =>
+      open
+        ? open.filter((m) => m[by] === branch)
+        : own(await this.call<GlMergeRequest[]>("GET", `${base}&per_page=20&${by}=${encodeURIComponent(branch)}`));
     const seen = new Set([mr.iid]);
     const self: StackEntry = {
-      iid: mr.iid, title: mr.title, state: mr.state, draft: /^\s*(\[?draft\]?:?|wip:?)\s/i.test(mr.title),
+      iid: mr.iid, title: mr.title, state: mr.state, draft: mr.draft ?? /^\s*(\[?draft\]?:?|wip:?)\s/i.test(mr.title),
       sourceBranch: mr.sourceBranch, targetBranch: mr.targetBranch, webUrl: mr.webUrl,
     };
     const below: StackEntry[] = [];
     for (let branch = mr.targetBranch; below.length < 10 && branch !== mr.defaultBranch; ) {
-      const m = (await find(`source_branch=${encodeURIComponent(branch)}`)).find((x) => !seen.has(x.iid));
+      const m = (await find("source_branch", branch)).find((x) => !seen.has(x.iid));
       if (!m) break;
       seen.add(m.iid);
       below.unshift(toStackEntry(m));
@@ -981,7 +998,7 @@ export class GitLabClient implements MergeRequestHostPort {
     }
     const above: StackEntry[] = [];
     for (let branch = mr.sourceBranch; above.length < 10; ) {
-      const m = (await find(`target_branch=${encodeURIComponent(branch)}`)).find((x) => !seen.has(x.iid));
+      const m = (await find("target_branch", branch)).find((x) => !seen.has(x.iid));
       if (!m) break;
       seen.add(m.iid);
       above.push(toStackEntry(m));

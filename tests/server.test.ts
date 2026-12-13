@@ -65,6 +65,7 @@ beforeAll(async () => {
     diffRefs: { baseSha, headSha, startSha: baseSha }, cloneUrl: "", fetchRef: "refs/merge-requests/42/head", gitUser: "oauth2",
     labels: ["bug", "gone"], assignees: [{ id: 5, name: "Sara K", username: "sara", avatarUrl: null }], reviewers: [],
     pipeline: { id: 900, status: "failed", webUrl: "https://gitlab.test/team/api/-/pipelines/900" },
+    description: "Logins **failed** with spaces, see !43 and https://gitlab.test/team/api/-/merge_requests/41.\n\n<img src=x onerror=alert(1)>",
   };
 
   const host: MergeRequestHostPort = {
@@ -358,6 +359,19 @@ describe("diffmap service", () => {
     expect((await get("/api/team/api/-/merge_requests/42/blame?path=src%2Fauth.ts")).status).toBe(401);
   });
 
+  it("gives every page diffmap's tab icon", async () => {
+    const icon = await get("/favicon.svg");
+    expect(icon.status).toBe(200);
+    expect(icon.headers.get("content-type")).toBe("image/svg+xml");
+    expect(await icon.text()).toMatch(/^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg"/);
+    expect((await get("/favicon.ico")).headers.get("content-type")).toBe("image/svg+xml");
+    const link = '<link rel="icon" type="image/svg+xml" href="/favicon.svg">';
+    expect(await (await get("/")).text()).toContain(link); // the sign-in page
+    const cookie = await signIn();
+    expect(await (await get("/team/api/-/merge_requests", cookie)).text()).toContain(link);
+    expect((await openMap(cookie)).html).toContain(link);
+  });
+
   it("opens the MR as a map with its title, approve button and comments", async () => {
     const cookie = await signIn();
     const r = await openMap(cookie);
@@ -367,6 +381,14 @@ describe("diffmap service", () => {
     expect(r.headers.get("content-encoding")).toMatch(/^(br|gzip)$/); // the map goes compressed
     expect(html).toContain("!42 · Trim emails on login");
     expect(html).toContain("Sara K · feature/creds → main · 1 commit");
+    // The title is the merge request's page in diffmap (its Overview), not GitLab's.
+    expect(html).toContain('<a id="mrtitle" href="/team/api/-/merge_requests/42"');
+    // The description as Markdown; its merge requests open in diffmap, and no HTML of its own gets through.
+    expect(html).toContain("Logins <strong>failed</strong> with spaces, see <a href=\"/team/api/-/merge_requests/43\" class=\"mdref\">!43</a>");
+    expect(html).toContain('<a href="/team/api/-/merge_requests/41">https://gitlab.test/team/api/-/merge_requests/41</a>');
+    expect(html).toContain("&lt;img src=x onerror=alert(1)&gt;");
+    // The stack comes with the page.
+    expect(html).toContain('"stack":[{"iid":42,');
     // The project's name leads back to its list of merge requests.
     expect(html).toContain('<a href="/team/api/-/merge_requests" title="All merge requests of team/api">team/api</a>');
     // A back button to the project's merge requests, and the logo to all projects.
@@ -488,6 +510,10 @@ describe("diffmap service", () => {
     expect(st.merge).toMatchObject({ status: "conflict", hasConflicts: true, canMerge: true });
     expect(st.stack.map((s: { iid: number }) => s.iid)).toEqual([42, 43]);
     expect(st.reviewers[0].state).toBe("requested_changes");
+    // A page that came with its stack doesn't ask for it again.
+    const again = await (await get(`${api}/state?stack=0`, cookie)).json();
+    expect(again).not.toHaveProperty("stack");
+    expect(again.merge).toMatchObject({ status: "conflict" });
     // diffmap's copy of the code can't tell here (this fake has none): no file list, no error.
     expect(await (await get(`${api}/conflicts`, cookie)).json()).toEqual({ files: null });
 

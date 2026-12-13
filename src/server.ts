@@ -60,6 +60,7 @@ const app = createApp({
   }),
   workers: () => analyzer.load(),
   storage: () => repos.usage(),
+  removeCode: (name) => repos.remove(name),
   viewed: new FileViewedStore(`${config.dataDir}/viewed.json`),
   // The log is kept on the data volume, so the dashboard still has it after a restart.
   logStore: logFile,
