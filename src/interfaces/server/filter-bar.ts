@@ -220,11 +220,14 @@ export const FILTER_BAR_STYLE = `
       border-radius:0 4px 4px 0; background:var(--panel); color:var(--text); }
   .sortctl .sdir:hover { background:var(--hover); text-decoration:none; }
   .sortctl .sdir svg { width:16px; height:16px; fill:none; stroke:currentColor; stroke-width:1.6; stroke-linecap:round; stroke-linejoin:round; }
-  .needrev { flex:none; display:inline-flex; align-items:center; gap:6px; min-height:34px; padding:0 12px; border:1px solid var(--line-strong); border-radius:4px;
+  .myappr { flex:none; display:flex; align-items:stretch; margin:0; }
+  .myappr a { display:inline-flex; align-items:center; gap:6px; min-height:34px; padding:0 12px; border:1px solid var(--line-strong);
       background:var(--panel); color:var(--text); font:500 14px 'Inter', system-ui, sans-serif; white-space:nowrap; }
-  .needrev:hover { background:var(--hover); text-decoration:none; }
-  .needrev[aria-pressed="true"] { background:var(--accent-bg); border-color:var(--accent); color:var(--accent); }
-  .needrev svg { width:16px; height:16px; fill:none; stroke:currentColor; stroke-width:1.6; stroke-linecap:round; stroke-linejoin:round; }
+  .myappr a:first-child { border-radius:4px 0 0 4px; }
+  .myappr a + a { border-left:0; border-radius:0 4px 4px 0; }
+  .myappr a:hover { background:var(--hover); text-decoration:none; }
+  .myappr a[aria-pressed="true"] { background:var(--accent-bg); color:var(--accent); }
+  .myappr svg { width:16px; height:16px; fill:none; stroke:currentColor; stroke-width:1.6; stroke-linecap:round; stroke-linejoin:round; }
   .listfoot { display:flex; align-items:center; justify-content:center; gap:16px; flex-wrap:wrap; margin-top:-8px; }
   .listfoot .pager { margin-top:0; }
   .psize { display:flex; align-items:center; gap:8px; margin:0; font-size:14px; color:var(--muted); }

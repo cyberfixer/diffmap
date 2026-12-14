@@ -87,10 +87,10 @@ export interface MergeRequestFilters {
   /** Not (yet) approved by this person. */
   notApprovedBy?: string;
   /**
-   * The signed-in person is a reviewer and hasn't approved yet: what waits for their
-   * review. The list's own toggle; becomes reviewer + notApprovedBy before GitLab is asked.
+   * Whether the signed-in person approved it (yes) or not (no). The list's own buttons;
+   * becomes approvedBy / notApprovedBy before GitLab is asked.
    */
-  needsMyReview?: boolean;
+  myApproval?: "yes" | "no";
   /** Has all of these labels; or ["none"] / ["any"]. */
   labels?: string[];
   /** Has none of these labels. */
