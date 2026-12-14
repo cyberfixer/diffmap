@@ -758,8 +758,11 @@ describe("diffmap service", () => {
 
   it("lists the merge requests of a whole group, like GitLab's group list", async () => {
     const cookie = await signIn();
-    // The group page links to it.
-    expect(await (await get("/groups/team/backend", cookie)).text()).toContain('<a class="open" href="/groups/team/backend/-/merge_requests"');
+    // The group page links to it from its left sidebar, like GitLab's.
+    const page = await (await get("/groups/team/backend", cookie)).text();
+    expect(page).toContain('<aside class="sidenav" aria-label="Group">');
+    expect(page).toContain('<li><a href="/groups/team/backend/-/merge_requests">');
+    expect(page).toContain('<li><a href="/groups/team/backend" aria-current="page">');
 
     const r = await get("/groups/team/-/merge_requests?state=all&author_username=me", cookie);
     expect(r.status).toBe(200);
@@ -768,6 +771,7 @@ describe("diffmap service", () => {
     expect(html).toContain('<a href="/">Projects</a> / <a href="/groups/team"><bdi>Team</bdi></a> / <span><bdi>Merge requests</bdi></span>');
     expect(html).toContain('<a class="back" href="/groups/team" title="Back to Team">');
     expect(html).toContain("In every project of <bdi>Team</bdi> and its subgroups.");
+    expect(html).toContain('<li><a href="/groups/team/-/merge_requests" aria-current="page">');
     expect(html).toContain('href="https://gitlab.test/groups/team/-/merge_requests?state=all&amp;author_username=ali"');
     // Each one opens as a map in its own project, and says which project it is in.
     expect(html).toContain('href="/team/api/-/merge_requests/7"');
