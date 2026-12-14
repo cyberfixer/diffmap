@@ -17,6 +17,7 @@ import {
   type MergeRequestHostPort,
   type MergeRequestInfo,
   type NewComment,
+  type DraftNote,
 } from "../src/application/ports/merge-request.port.js";
 import { createFixtureRepo, type FixtureRepo } from "./fixtures/repo.js";
 import { inlineScripts, runPage, scriptSyntaxErrors } from "./fixtures/browser.js";
@@ -33,6 +34,9 @@ let server: Server;
 let base = "";
 let mr: MergeRequestInfo;
 const posted: NewComment[] = [];
+/** The signed-in user's pending comments on !42, as the fake GitLab keeps them. */
+let drafts: DraftNote[] = [];
+const reviews: unknown[] = [];
 let approved = false;
 const logs: string[] = [];
 const avatarFetches: string[] = [];
@@ -145,6 +149,12 @@ beforeAll(async () => {
           awards: [{ name: "thumbsup", users: [{ name: "Ali R", username: "ali" }] }],
         }],
       },
+      {
+        // Written on the first version: GitLab couldn't follow its line, so it keeps that version's commits.
+        id: "d2", resolved: false, resolvable: true,
+        position: { path: "src/auth.ts", oldLine: null, newLine: 2, headSha: mr.diffRefs.baseSha, baseSha: mr.diffRefs.baseSha },
+        notes: [{ id: 2, author: { name: "Sara K", username: "sara" }, body: "Return it as it is", createdAt: "2026-11-02T10:00:00Z" }],
+      },
     ],
     createDiscussion: async (_mr, c) => {
       if (c.position?.path === "src/checkout.ts") throw new PositionRejectedError("not in diff");
@@ -152,6 +162,20 @@ beforeAll(async () => {
       return { id: "d" + posted.length, resolved: false, position: c.position ?? null, notes: [{ id: 9, author: { name: "Ali R", username: "ali" }, body: c.body, createdAt: "t" }] };
     },
     reply: async (_p, _i, _d, body) => ({ id: 10, author: { name: "Ali R", username: "ali" }, body, createdAt: "t" }),
+    listDrafts: async () => drafts,
+    createDraft: async (_mr, d) => {
+      if (d.position?.path === "src/checkout.ts") throw new PositionRejectedError("not in diff");
+      const made = { id: 100 + drafts.length, body: d.body, position: d.position ?? null, discussionId: d.discussionId ?? null, resolve: !!d.resolve };
+      drafts.push(made);
+      return made;
+    },
+    editDraft: async (_p, _i, id, body) => Object.assign(drafts.find((d) => d.id === id)!, { body }),
+    deleteDraft: async (_p, _i, id) => void (drafts = drafts.filter((d) => d.id !== id)),
+    submitReview: async (_mr, r) => {
+      reviews.push({ ...r, drafts: drafts.map((d) => d.body) });
+      drafts = [];
+      return { applied: true };
+    },
     editNote: async (_p, _i, id, body) => {
       if (id === 1) throw new HostError("403 Forbidden", 403); // someone else's comment
       asked.notes.push({ edit: id, body });
@@ -236,6 +260,13 @@ beforeAll(async () => {
     review: new ReviewMergeRequestUseCase(
       {
         prepare: async () => repo.dir,
+        fileAt: async (_mr, _token, sha, path) => {
+          try {
+            return repo.git("show", `${sha}:${path}`);
+          } catch {
+            return null;
+          }
+        },
         blame: async (mr, side, path) => {
           const sha = side === "new" ? mr.diffRefs.headSha : mr.diffRefs.baseSha;
           try {
@@ -1147,6 +1178,195 @@ describe("diffmap service", () => {
     window.history.forward();
     await until(() => !doc.body.classList.contains("tab-ov"));
     expect(doc.body.classList.contains("tab-ov")).toBe(false);
+    window.close();
+  });
+
+  it("shows a thread written on an earlier version under its file, with the code it was about then", async () => {
+    const cookie = await signIn();
+    const { html } = await openMap(cookie);
+    const api = "/api/team/api/-/merge_requests/42";
+    // The code at that version, up to the line.
+    const code = await (await get(`${api}/code?sha=${mr.diffRefs.baseSha}&path=src/auth.ts&line=2`, cookie)).json();
+    expect(code).toEqual({ start: 1, lines: ["export function login(email: string) {", "  return email;"] });
+    expect((await get(`${api}/code?sha=nope&path=src/auth.ts&line=2`, cookie)).status).toBe(400);
+    expect((await postJson(`${api}/code`, cookie, {})).status).toBe(405);
+
+    const { errors, window } = await runPage(html, {
+      url: "http://map.test/team/api/-/merge_requests/42",
+      fetchJson: (u) => (u.includes("/code?") ? code : undefined),
+    });
+    expect(errors).toEqual([]);
+    const doc = window.document;
+    const card = doc.querySelector('.fsec[data-path="src/auth.ts"]')!;
+    // Not on today's line 2 (that is d1's), but under the file's name, marked outdated.
+    const old = card.querySelector('.fcs .thread[data-id="d2"]')!;
+    expect(old.classList.contains("outdated")).toBe(true);
+    expect(old.querySelector(".tout .toh")!.textContent).toContain("On line 2 of an earlier version");
+    expect([...old.querySelectorAll(".tout .tol")].map((r) => r.textContent)).toEqual(["1export function login(email: string) {", "2  return email;"]);
+    expect(old.querySelector(".tout .tol.here .ton")!.textContent).toBe("2");
+    const onLine = [...card.querySelectorAll(".dl.has-c + .thread")].map((t) => (t as HTMLElement).dataset.id);
+    expect(onLine).toEqual(["d1"]);
+    // In the Overview it names the file, not a line of today's code.
+    const ov = [...doc.querySelectorAll("#ovact .thread")].find((t) => (t as HTMLElement).dataset.id === "d2")!;
+    expect(ov.closest("li")!.querySelector(".ocl")).toBeNull();
+    expect(ov.querySelector(".ocb")).toBeNull();
+    // The Comments tab says so.
+    expect([...doc.querySelectorAll("#cpane .ref .rn")].map((r) => r.textContent)).toContain("src/auth.ts · outdated");
+    window.close();
+  });
+
+  it("keeps comments pending in a review, then submits them together", async () => {
+    const cookie = await signIn();
+    const api = "/api/team/api/-/merge_requests/42";
+    drafts = [];
+    // Pending comments: on a line, as a reply, and on a line GitLab refuses (it quotes the line instead).
+    const a = await postJson(`${api}/drafts`, cookie, { body: "Trim both ends?", position: { path: "src/auth.ts", oldLine: null, newLine: 2 } });
+    expect(a.status).toBe(201);
+    expect((await a.json()).fallback).toBe(false);
+    expect((await postJson(`${api}/drafts`, cookie, { body: "Agreed", discussionId: "d1", resolve: true })).status).toBe(201);
+    const c = await (await postJson(`${api}/drafts`, cookie, {
+      body: "Also here", code: "  return login(\"a\");", position: { path: "src/checkout.ts", oldLine: null, newLine: 3 }, outside: true,
+    })).json();
+    expect(c.fallback).toBe(true);
+    expect(c.draft.body).toContain("src/checkout.ts:3");
+    expect(c.draft.position).toBeNull();
+    expect((await postJson(`${api}/drafts`, cookie, { body: " " })).status).toBe(400);
+    expect((await postJson(`${api}/drafts`, cookie, { body: "x", discussionId: "../d1" })).status).toBe(400);
+    const list = await (await get(`${api}/drafts`, cookie)).json();
+    expect(list.drafts.map((d: DraftNote) => d.body)).toEqual(["Trim both ends?", "Agreed", c.draft.body]);
+    expect((await fetch(base + `${api}/drafts/102`, { method: "DELETE", headers: { cookie, "Content-Type": "application/json" }, body: "{}" })).status).toBe(200);
+    expect(drafts.length).toBe(2);
+
+    // The page shows them where they go, and a Submit review button with their count.
+    const { html } = await openMap(cookie);
+    const { errors, window } = await runPage(html, {
+      url: "http://map.test/team/api/-/merge_requests/42",
+      fetchJson: (u, init) => {
+        if (u.endsWith("/drafts") && init?.method === "POST") {
+          return { draft: { id: 200, body: JSON.parse(String(init.body)).body, position: { path: "src/auth.ts", oldLine: null, newLine: 1 }, discussionId: null, resolve: false }, fallback: false };
+        }
+        if (u.endsWith("/review")) {
+          return {
+            applied: true, reviewers: [],
+            approvals: { userHasApproved: false, userCanApprove: true, approvedBy: [] },
+            discussions: [
+              { id: "d1", resolved: true, resolvable: true, position: { path: "src/auth.ts", oldLine: null, newLine: 2 }, notes: [
+                { id: 1, author: { name: "Sara K", username: "sara" }, body: "Why trim here?", createdAt: "t" },
+                { id: 31, author: { name: "Ali R", username: "ali" }, body: "Agreed", createdAt: "t" },
+              ] },
+              { id: "d9", resolved: false, resolvable: true, position: { path: "src/auth.ts", oldLine: null, newLine: 2 }, notes: [
+                { id: 32, author: { name: "Ali R", username: "ali" }, body: "Trim both ends?", createdAt: "t" },
+              ] },
+            ],
+          };
+        }
+        return undefined;
+      },
+    });
+    expect(errors).toEqual([]);
+    const doc = window.document;
+    const btn = doc.getElementById("review")!;
+    expect(btn.hidden).toBe(false);
+    expect(btn.querySelector(".rvn")!.textContent).toBe("2");
+    const card = doc.querySelector('.fsec[data-path="src/auth.ts"]')!;
+    expect(card.querySelector(".thread.pending .nb")!.textContent).toBe("Trim both ends?");
+    const reply = card.querySelector('.thread[data-id="d1"] .note.pending')!;
+    expect(reply.textContent).toContain("Agreed");
+    expect(reply.textContent).toContain("Resolves the thread");
+
+    // A new comment on a line: with a review under way, "Add to review" is the main button.
+    const row = [...card.querySelectorAll(".code > .dl")].find((r) => r.querySelector(".ln")!.textContent === "1")!;
+    (row.querySelector(".ln") as HTMLElement).click();
+    const box = card.querySelector(".composer.new")!;
+    const add = box.querySelector<HTMLButtonElement>(".draftbtn")!;
+    expect(add.textContent).toBe("Add to review");
+    expect(add.classList.contains("primary")).toBe(true);
+    expect([...box.querySelectorAll(".hbtn")].map((b) => b.textContent)).toEqual(["Cancel", "Add to review", "Comment now"]);
+    box.querySelector("textarea")!.value = "And here";
+    add.click();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(card.querySelector(".composer.new")).toBeNull();
+    expect(btn.querySelector(".rvn")!.textContent).toBe("3");
+    expect([...card.querySelectorAll(".thread.pending .nb")].map((n) => n.textContent)).toContain("And here");
+
+    // Submit: the pending comments become comments, the thread they resolve is resolved.
+    btn.click();
+    const dlg = doc.querySelector(".rvdlg")!;
+    expect(dlg.querySelector("p")!.textContent).toContain("Your 3 pending comments are posted together");
+    expect([...dlg.querySelectorAll(".rvopt b")].map((b) => b.textContent)).toEqual(["Comment", "Approve", "Request changes"]);
+    (dlg.querySelector('input[value="approve"]') as HTMLInputElement).click();
+    dlg.querySelector("textarea")!.value = "Nearly there";
+    [...dlg.querySelectorAll<HTMLButtonElement>(".row button")].find((b) => b.textContent === "Submit review")!.click();
+    await new Promise((r) => setTimeout(r, 20));
+    expect(btn.hidden).toBe(true);
+    expect(doc.querySelectorAll(".note.pending").length).toBe(0);
+    expect(card.querySelector('.thread[data-id="d1"]')!.classList.contains("resolved")).toBe(true);
+    expect(card.querySelector('.thread[data-id="d1"]')!.textContent).toContain("Agreed");
+    expect(card.querySelector('.thread[data-id="d9"]')!.textContent).toContain("Trim both ends?");
+    window.close();
+
+    // And on the server: the verdict, the summary and the pending comments, all at once.
+    const r = await postJson(`${api}/review`, cookie, { verdict: "approve", body: "Nearly there" });
+    expect(r.status).toBe(200);
+    expect(reviews.at(-1)).toEqual({ verdict: "approve", body: "Nearly there", drafts: ["Trim both ends?", "Agreed"] });
+    expect((await r.json()).discussions.length).toBeGreaterThan(0);
+    expect((await postJson(`${api}/review`, cookie, { verdict: "comment" })).status).toBe(400); // nothing pending, no summary
+    expect((await postJson(`${api}/review`, cookie, { verdict: "lgtm" })).status).toBe(400);
+  });
+
+  it("counts the unresolved threads, goes through them, hides resolved ones, and resolves with a reply", async () => {
+    drafts = [];
+    const { html } = await openMap(await signIn());
+    const sent: { url: string; body: unknown }[] = [];
+    const { errors, window } = await runPage(html, {
+      url: "http://map.test/team/api/-/merge_requests/42#changes",
+      fetchJson: (u, init) => {
+        if (init?.method === "POST") sent.push({ url: u.replace(/^.*merge_requests\/42/, ""), body: JSON.parse(String(init.body)) });
+        if (u.endsWith("/d1/notes")) return { id: 77, author: { name: "Ali R", username: "ali" }, body: "Done in the next push", createdAt: "t" };
+        if (u.endsWith("/d1/resolve")) return { resolved: true };
+        return undefined;
+      },
+    });
+    expect(errors).toEqual([]);
+    const doc = window.document;
+    const unres = doc.getElementById("unres")!;
+    expect(unres.hidden).toBe(false);
+    expect(unres.textContent).toBe("2 unresolved threads ↓");
+    expect(doc.querySelector("#cpane .cbar .cbn")!.textContent).toBe("2 of 2 threads unresolved");
+
+    // U goes to the first, then the next, then round again.
+    const press = () => doc.dispatchEvent(new window.KeyboardEvent("keydown", { key: "u", bubbles: true }));
+    const flashed = () => [...doc.querySelectorAll(".thread.flash")].map((t) => (t as HTMLElement).dataset.id);
+    press();
+    expect(flashed()).toEqual(["d2"]); // under the file's name, above its code
+    press();
+    expect(flashed().sort()).toEqual(["d1", "d2"]); // then the one on line 2
+    doc.querySelectorAll(".thread.flash").forEach((x) => x.classList.remove("flash"));
+    press();
+    expect(flashed()).toEqual(["d2"]); // and round again
+
+    // Reply and resolve in one step.
+    const t = doc.querySelector('#ed .thread[data-id="d1"]')!;
+    (t.querySelector(".tfoot .link") as HTMLElement).click();
+    const box = t.querySelector(".composer")!;
+    box.querySelector("textarea")!.value = "Done in the next push";
+    (box.querySelector(".crsv input") as HTMLInputElement).click();
+    [...box.querySelectorAll<HTMLButtonElement>(".hbtn")].find((b) => b.textContent === "Reply")!.click();
+    await new Promise((r) => setTimeout(r, 30));
+    expect(sent.map((x) => x.url)).toEqual(["/discussions/d1/notes", "/discussions/d1/resolve"]);
+    expect(sent[1].body).toEqual({ resolved: true });
+    expect(t.classList.contains("resolved")).toBe(true);
+    expect(t.textContent).toContain("Done in the next push");
+    expect(unres.textContent).toBe("1 unresolved thread ↓");
+    expect(doc.querySelector("#cpane .cbar .cbn")!.textContent).toBe("1 of 2 threads unresolved");
+
+    // Hide resolved: the resolved thread goes out of the way, and that is remembered.
+    const hide = doc.querySelector<HTMLInputElement>("#cpane .cbar input[type=checkbox]")!;
+    hide.click();
+    expect(doc.body.classList.contains("hide-res")).toBe(true);
+    expect(window.localStorage.getItem("diffmap:hideResolved")).toBe("1");
+    hide.click();
+    expect(doc.body.classList.contains("hide-res")).toBe(false);
     window.close();
   });
 

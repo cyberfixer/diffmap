@@ -246,6 +246,15 @@ export interface LinePosition {
   path: string;
   oldLine: number | null; // line in the old file (removed or unchanged lines)
   newLine: number | null; // line in the new file (added or unchanged lines)
+  /**
+   * The version of the change the line numbers belong to, from the host (left out for a
+   * new comment: it is on the version shown). GitLab moves a comment to each new version
+   * while its line can be followed; one it can't follow keeps the commits it was written on.
+   */
+  headSha?: string;
+  baseSha?: string;
+  /** The file's name in the old version, when it was renamed. */
+  oldPath?: string;
 }
 
 /** One emoji reaction on a comment, with everyone who gave it. */
@@ -271,6 +280,24 @@ export interface ReviewDiscussion {
   resolvable?: boolean;
   position: LinePosition | null; // null for general MR comments
   notes: ReviewNote[];
+  /**
+   * Written on an earlier version of the change, on a line GitLab could not follow to this
+   * one: its line numbers are those of that version, not of the code shown now.
+   */
+  outdated?: boolean;
+}
+
+/**
+ * Mark the threads written on another version than `headSha` (the merge request's head
+ * now) as outdated. A thread whose position doesn't say its version is taken as current.
+ */
+export function markOutdated(discussions: ReviewDiscussion[], headSha: string): ReviewDiscussion[] {
+  for (const d of discussions) {
+    const at = d.position?.headSha;
+    if (at && headSha && at !== headSha) d.outdated = true;
+    else delete d.outdated;
+  }
+  return discussions;
 }
 
 export interface Approvals {
@@ -339,6 +366,34 @@ export interface StackEntry {
   targetBranch: string;
   webUrl: string;
 }
+
+/**
+ * A pending comment of the signed-in user's review: only they see it until the review is
+ * submitted, when all of them are posted at once (GitLab's draft notes).
+ */
+export interface DraftNote {
+  id: number;
+  body: string;
+  /** Where it goes: a line or a file (like a thread's position), or null for the whole merge request. */
+  position: LinePosition | null;
+  /** The thread it answers, for a pending reply. */
+  discussionId: string | null;
+  /** A reply that resolves its thread when the review is submitted. */
+  resolve: boolean;
+}
+
+/** A pending comment to add to the review. */
+export interface NewDraft {
+  body: string;
+  position?: LinePosition;
+  /** Answer this thread. */
+  discussionId?: string;
+  /** Resolve that thread when the review is submitted. */
+  resolve?: boolean;
+}
+
+/** How a review ends: comments only, an approval, or a request for changes. */
+export type ReviewVerdict = "comment" | "approve" | "request_changes";
 
 export interface NewComment {
   body: string;
@@ -482,6 +537,19 @@ export interface MergeRequestHostPort {
    * branch) first, this one included. Just this one when it isn't stacked.
    */
   listStack?(mr: MergeRequestInfo): Promise<StackEntry[]>;
+  /** The signed-in user's pending comments (their review so far). */
+  listDrafts?(projectPath: string, iid: number): Promise<DraftNote[]>;
+  /** Add a pending comment; a line the host can't attach one to raises PositionRejectedError. */
+  createDraft?(mr: MergeRequestInfo, draft: NewDraft): Promise<DraftNote>;
+  editDraft?(projectPath: string, iid: number, id: number, body: string): Promise<DraftNote>;
+  deleteDraft?(projectPath: string, iid: number, id: number): Promise<void>;
+  /**
+   * Post every pending comment at once, with `body` (when given) as a summary, and end the
+   * review: "comment" marks the user as having reviewed, "approve" approves too, and
+   * "request_changes" blocks merging. `applied`: whether the host took the verdict (older
+   * GitLab only posts the comments).
+   */
+  submitReview?(mr: MergeRequestInfo, review: { body?: string; verdict: ReviewVerdict }): Promise<{ applied: boolean }>;
   getApprovals(projectPath: string, iid: number): Promise<Approvals>;
   approve(mr: MergeRequestInfo): Promise<Approvals>;
   unapprove(mr: MergeRequestInfo): Promise<Approvals>;
@@ -515,6 +583,11 @@ export interface RepoCachePort {
    * can't be had any more.
    */
   changesSince?(mr: MergeRequestInfo, token: string, since: ViewedAt, path: string): Promise<ChangesSince | null>;
+  /**
+   * The text of a file at a commit of the project (asked for by id when it isn't here);
+   * null when the code isn't downloaded, or the commit or the file can't be had.
+   */
+  fileAt?(mr: MergeRequestInfo, token: string, sha: string, path: string): Promise<string | null>;
 }
 
 /** The commits a review was at when a file was marked as viewed. */

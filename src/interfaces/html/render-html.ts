@@ -22,6 +22,7 @@ import type {
   ReviewDiscussion,
   StackEntry,
   ViewedMarks,
+  DraftNote,
 } from "../../application/ports/merge-request.port.js";
 import type { PreparingStatus } from "../../application/use-cases/review-merge-request.js";
 
@@ -52,6 +53,8 @@ export interface MrPage {
   pending?: { statusUrl: string; status: PreparingStatus };
   /** The stack it is part of, bottom first, when known as the page is made (else the page asks for it). */
   stack?: StackEntry[] | null;
+  /** The signed-in user's pending comments (their review so far); null when the host can't keep them. */
+  drafts?: DraftNote[] | null;
 }
 
 /**
@@ -436,9 +439,9 @@ export function renderHtml(
   // Lines in changed files that must stay visible when folded (call sites, comments).
   const keepLines = new Map<string, Set<number>>();
   const keepOld = new Map<string, Set<number>>();
-  for (const d of mrPage?.discussions ?? []) {
+  for (const d of [...(mrPage?.discussions ?? []), ...(mrPage?.drafts ?? [])]) {
     const p = d.position;
-    if (!p) continue;
+    if (!p || ("outdated" in d && d.outdated)) continue; // an outdated comment's numbers are another version's lines
     if (p.newLine !== null) (keepLines.get(p.path) ?? keepLines.set(p.path, new Set()).get(p.path)!).add(p.newLine);
     else if (p.oldLine !== null) (keepOld.get(p.path) ?? keepOld.set(p.path, new Set()).get(p.path)!).add(p.oldLine);
   }
@@ -642,6 +645,7 @@ export function renderHtml(
           author: mrPage.mr.author,
           md: markdownLinks(mrPage),
           ...(mrPage.stack ? { stack: mrPage.stack } : {}),
+          drafts: mrPage.readOnly ? null : mrPage.drafts ?? null,
           ...(mrPage.pending ? { pending: mrPage.pending } : {}),
         }
       : null,
@@ -731,7 +735,8 @@ ${mrPage?.pending ? prepHtml(mrPage.pending.status) : ""}
     </section>
   <footer class="status">
     ${mrPage && !mrPage.readOnly ? `<span class="chint"><span class="plus" aria-hidden="true">+</span>Click a line number to comment on that line</span>` : ""}
-    <span class="keys" title="Keyboard shortcuts. The up and down arrows move through usages while a symbol is selected; otherwise they scroll."><span><kbd>←</kbd><kbd>→</kbd> back / forward</span><span><kbd>↑</kbd><kbd>↓</kbd> usages</span><span><kbd>N</kbd><kbd>P</kbd> next / previous file</span><span><kbd>/</kbd> search</span><span><kbd>V</kbd> viewed</span><span><kbd>C</kbd> collapse</span>${mrPage ? `<span><kbd>B</kbd> blame</span>` : ""}<span><kbd>Esc</kbd> close</span></span>
+    ${mrPage ? `<button class="mini unres" id="unres" type="button" hidden title="Go to the next unresolved thread (U)"></button>` : ""}
+    <span class="keys" title="Keyboard shortcuts. The up and down arrows move through usages while a symbol is selected; otherwise they scroll."><span><kbd>←</kbd><kbd>→</kbd> back / forward</span><span><kbd>↑</kbd><kbd>↓</kbd> usages</span><span><kbd>N</kbd><kbd>P</kbd> next / previous file</span><span><kbd>/</kbd> search</span><span><kbd>V</kbd> viewed</span><span><kbd>C</kbd> collapse</span>${mrPage ? `<span><kbd>B</kbd> blame</span><span><kbd>U</kbd> unresolved</span>` : ""}<span><kbd>Esc</kbd> close</span></span>
   </footer>
   </main>
 </div>
@@ -789,7 +794,7 @@ function mrActions(p: MrPage): string {
   const disabled = !a.userHasApproved && !a.userCanApprove ? " disabled title=\"You can't approve this merge request\"" : "";
   return `${approvedNote}
     <a class="hbtn" href="${esc(p.mr.webUrl)}">Open in ${esc(p.hostName ?? "GitLab")}</a>
-    ${p.readOnly ? `<span class="pill" title="This diffmap is view-only: comment and approve in ${esc(p.hostName ?? "GitLab")}">View only</span>` : `<button class="hbtn" id="reqchg" type="button" title="Post a comment that says what must change, and block merging until it does">Request changes</button><button class="hbtn ${a.userHasApproved ? "" : "primary"}" id="approve" type="button" aria-pressed="${a.userHasApproved}"${disabled}>${label}</button>`}`;
+    ${p.readOnly ? `<span class="pill" title="This diffmap is view-only: comment and approve in ${esc(p.hostName ?? "GitLab")}">View only</span>` : `<button class="hbtn" id="review" type="button" title="Post your pending comments together, as one review" hidden>Submit review</button><button class="hbtn" id="reqchg" type="button" title="Post a comment that says what must change, and block merging until it does">Request changes</button><button class="hbtn ${a.userHasApproved ? "" : "primary"}" id="approve" type="button" aria-pressed="${a.userHasApproved}"${disabled}>${label}</button>`}`;
 }
 
 /**

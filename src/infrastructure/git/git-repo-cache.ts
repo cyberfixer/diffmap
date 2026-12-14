@@ -181,6 +181,17 @@ export class GitRepoCache implements RepoCachePort {
     return { view: buildFileView(fc, before, after), ...extra };
   }
 
+  async fileAt(mr: MergeRequestInfo, token: string, sha: string, path: string): Promise<string | null> {
+    const gitDir = this.dirOf(mr);
+    if (!existsSync(join(gitDir, "HEAD"))) return null;
+    if (!hasCommit(gitDir, sha)) {
+      const auth = ["-c", `http.extraHeader=Authorization: Basic ${Buffer.from(`${mr.gitUser}:${token}`).toString("base64")}`];
+      await this.locked(gitDir, () => git([...auth, "fetch", "-q", "--no-tags", mr.cloneUrl, sha], gitDir)).catch(() => {});
+      if (!hasCommit(gitDir, sha)) return null;
+    }
+    return gitOut(["cat-file", "blob", `${sha}:${path}`], gitDir).catch(() => null);
+  }
+
   async prepare(mr: MergeRequestInfo, token: string, onProgress: (p: Progress) => void = () => {}): Promise<string> {
     const gitDir = this.dirOf(mr);
     onProgress({ step: "Waiting for another download of this project", percent: null, detail: "" });

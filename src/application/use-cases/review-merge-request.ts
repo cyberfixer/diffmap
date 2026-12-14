@@ -11,6 +11,8 @@ import {
   type MergeRequestInfo,
   type RepoCachePort,
   type ReviewDiscussion,
+  type DraftNote,
+  markOutdated,
 } from "../ports/merge-request.port.js";
 import type { AnalysisResult } from "../../domain/analysis-result.js";
 
@@ -176,7 +178,7 @@ export class ReviewMergeRequestUseCase {
       cached = await this.settle(key, job);
     } else this.totals.servedFromMemory++;
     const [discussions, approvals] = await Promise.all([
-      host.listDiscussions(mr.projectPath, iid),
+      this.discussions(host, mr),
       host.getApprovals(mr.projectPath, iid),
     ]);
     return { ready: true, mr, result: cached.result, discussions, approvals, indexState: cached.indexState };
@@ -354,6 +356,60 @@ export class ReviewMergeRequestUseCase {
     }
     const body = req.position ? quoteLine(req.position, req.code ?? "", req.body) : req.body;
     return { discussion: await host.createDiscussion(mr, { body }), fallback: Boolean(req.position) };
+  }
+
+  /**
+   * Add a pending comment to the user's review: on a line, a file, the whole merge request,
+   * or as a reply. Like a comment, a line the host can't attach it to becomes a pending
+   * general comment that quotes the line.
+   */
+  async draft(
+    host: MergeRequestHostPort,
+    projectPath: string,
+    iid: number,
+    req: CommentRequest & { discussionId?: string; resolve?: boolean },
+  ): Promise<{ draft: DraftNote; fallback: boolean }> {
+    if (!host.createDraft) throw new Error("Pending comments are not available.");
+    const mr = await host.getMergeRequest(projectPath, iid);
+    if (req.discussionId) {
+      return { draft: await host.createDraft(mr, { body: req.body, discussionId: req.discussionId, resolve: !!req.resolve }), fallback: false };
+    }
+    if (req.position && !req.general) {
+      try {
+        return { draft: await host.createDraft(mr, { body: req.body, position: req.position }), fallback: false };
+      } catch (err) {
+        if (!(err instanceof PositionRejectedError)) throw err;
+      }
+    }
+    const body = req.position ? quoteLine(req.position, req.code ?? "", req.body) : req.body;
+    return { draft: await host.createDraft(mr, { body }), fallback: Boolean(req.position) };
+  }
+
+  /** A merge request's comment threads, those written on an earlier version marked outdated. */
+  async discussions(host: MergeRequestHostPort, mr: MergeRequestInfo): Promise<ReviewDiscussion[]> {
+    return markOutdated(await host.listDiscussions(mr.projectPath, mr.iid), mr.diffRefs.headSha);
+  }
+
+  /**
+   * The lines of a file at an earlier version, up to `line`: the code an outdated comment
+   * was written on. Null when that version can't be had (the code isn't kept here).
+   */
+  async codeAt(
+    host: MergeRequestHostPort,
+    token: string,
+    projectPath: string,
+    iid: number,
+    at: { sha: string; path: string; line: number; above: number },
+  ): Promise<{ start: number; lines: string[] } | null> {
+    if (!this.repos.fileAt) return null;
+    const mr = await host.getMergeRequest(projectPath, iid); // also checks the user may see it
+    const text = await this.repos.fileAt(mr, token, at.sha, at.path);
+    if (text === null) return null;
+    const all = text.split("\n");
+    if (all.at(-1) === "") all.pop();
+    if (at.line < 1 || at.line > all.length) return null;
+    const start = Math.max(1, at.line - at.above);
+    return { start, lines: all.slice(start - 1, at.line) };
   }
 
   async setApproval(host: MergeRequestHostPort, projectPath: string, iid: number, approve: boolean): Promise<Approvals> {

@@ -10,6 +10,7 @@ import {
   PositionRejectedError,
   RepoTooBigError,
   formatBytes,
+  markOutdated,
   type MergeRequestHostPort,
   type MergeRequestInfo,
 } from "../src/application/ports/merge-request.port.js";
@@ -118,6 +119,32 @@ describe("GitLabClient", () => {
     expect(ds[0].position).toEqual({ path: "src/config.ts", oldLine: null, newLine: 2 });
     expect(ds[0].resolved).toBe(false);
     expect(ds[1].position).toBeNull();
+  });
+
+  it("keeps the version a comment was written on, and marks threads of an earlier one outdated", async () => {
+    const note = (id: number, head: string, extra: Record<string, unknown> = {}) => ({
+      id: String(id),
+      notes: [{
+        id, body: "x", system: false, resolvable: true, resolved: false, author: { name: "Ali", username: "ali" }, created_at: "t",
+        position: { new_path: "src/config.ts", old_path: "src/config.ts", new_line: 2, old_line: null, head_sha: head, base_sha: "b".repeat(40), ...extra },
+      }],
+    });
+    const f = fakeFetch({
+      [`GET ${MR_PATH}/discussions?per_page=100&page=1`]: () => [200, [
+        note(1, "h".repeat(40)),
+        note(2, "o".repeat(40), { old_path: "src/settings.ts", new_line: null, old_line: 7 }),
+      ]],
+    });
+    const ds = await new GitLabClient("https://gitlab.test", async () => "t", f.impl).listDiscussions("team/api", 42);
+    expect(ds[1].position).toEqual({
+      path: "src/config.ts", oldLine: 7, newLine: null, headSha: "o".repeat(40), baseSha: "b".repeat(40), oldPath: "src/settings.ts",
+    });
+    markOutdated(ds, "h".repeat(40));
+    expect(ds.map((d) => !!d.outdated)).toEqual([false, true]);
+    // A push that brings the head back (or a host that doesn't say the version): current again.
+    markOutdated(ds, "o".repeat(40));
+    expect(ds.map((d) => !!d.outdated)).toEqual([true, false]);
+    expect(markOutdated([{ id: "x", resolved: false, position: { path: "a", oldLine: null, newLine: 1 }, notes: [] }], "h")[0].outdated).toBeUndefined();
   });
 
   it("reads the reactions on comments in one GraphQL query", async () => {
@@ -312,6 +339,98 @@ describe("GitLabClient", () => {
     expect(await gl.requestChanges(mr, "Please add a test")).toEqual({ applied: false });
     expect(posted).toEqual({ body: "Please add a test" });
     expect(f.calls.some((c) => c.method === "PUT")).toBe(false); // already a reviewer
+  });
+
+  it("keeps pending comments as GitLab draft notes: on lines, files, the whole merge request, and replies", async () => {
+    const sent: { method: string; path: string; body: unknown }[] = [];
+    const log = (method: string, path: string, res: [number, unknown]) => (b: unknown) => (sent.push({ method, path, body: b }), res);
+    const blank = { base_sha: null, start_sha: null, head_sha: null, old_path: null, new_path: null, position_type: null, old_line: null, new_line: null };
+    const f = fakeFetch({
+      ...mrRoutes,
+      [`GET ${MR_PATH}/draft_notes?per_page=100`]: () => [200, [
+        { id: 1, note: "On a line", discussion_id: null, resolve_discussion: false,
+          position: { base_sha: "b".repeat(40), start_sha: "s".repeat(40), head_sha: "h".repeat(40), old_path: "a.ts", new_path: "a.ts", position_type: "text", old_line: null, new_line: 4 } },
+        { id: 2, note: "Overall", discussion_id: null, resolve_discussion: false, position: blank },
+        { id: 3, note: "Done", discussion_id: "abc123", resolve_discussion: true, position: blank },
+      ]],
+      [`POST ${MR_PATH}/draft_notes`]: (b) => {
+        sent.push({ method: "POST", path: "draft", body: b });
+        if ((b as { position?: { new_path: string } }).position?.new_path === "gone.ts") return [400, { message: "line_code is invalid" }];
+        return [201, { id: 9, note: (b as { note: string }).note, discussion_id: (b as { in_reply_to_discussion_id?: string }).in_reply_to_discussion_id ?? null, position: blank }];
+      },
+      [`PUT ${MR_PATH}/draft_notes/9`]: log("PUT", "draft 9", [200, { id: 9, note: "Edited", position: blank }]),
+      [`DELETE ${MR_PATH}/draft_notes/9`]: log("DELETE", "draft 9", [204, null]),
+    });
+    const gl = new GitLabClient("https://gitlab.test", async () => "t", f.impl);
+    const mr = await gl.getMergeRequest("team/api", 42);
+    expect(await gl.listDrafts("team/api", 42)).toEqual([
+      { id: 1, body: "On a line", position: { path: "a.ts", oldLine: null, newLine: 4, headSha: "h".repeat(40), baseSha: "b".repeat(40) }, discussionId: null, resolve: false },
+      { id: 2, body: "Overall", position: null, discussionId: null, resolve: false },
+      { id: 3, body: "Done", position: null, discussionId: "abc123", resolve: true },
+    ]);
+    await gl.createDraft(mr, { body: "Here", position: { path: "a.ts", oldLine: null, newLine: 4 } });
+    expect((await gl.createDraft(mr, { body: "Yes", discussionId: "abc123", resolve: true })).discussionId).toBe("abc123");
+    await expect(gl.createDraft(mr, { body: "x", position: { path: "gone.ts", oldLine: 1, newLine: null } })).rejects.toBeInstanceOf(PositionRejectedError);
+    expect((await gl.editDraft("team/api", 42, 9, "Edited")).body).toBe("Edited");
+    await gl.deleteDraft("team/api", 42, 9);
+    expect(sent.slice(0, 2)).toEqual([
+      { method: "POST", path: "draft", body: { note: "Here", position: {
+        position_type: "text", base_sha: "b".repeat(40), start_sha: "s".repeat(40), head_sha: "h".repeat(40), old_path: "a.ts", new_path: "a.ts", new_line: 4,
+      } } },
+      { method: "POST", path: "draft", body: { note: "Yes", in_reply_to_discussion_id: "abc123", resolve_discussion: true } },
+    ]);
+    expect(sent.slice(3)).toEqual([{ method: "PUT", path: "draft 9", body: { note: "Edited" } }, { method: "DELETE", path: "draft 9", body: null }]);
+  });
+
+  it("submits a review: the summary and pending comments at once, with a verdict", async () => {
+    let sent: { method: string; path: string; body: unknown }[] = [];
+    let reviewedRefused = false;
+    const f = fakeFetch({
+      ...mrRoutes,
+      "GET /api/v4/user": () => [200, { id: 3, name: "Ali", username: "ali" }],
+      [`POST ${MR_PATH}/draft_notes`]: (b) => (sent.push({ method: "POST", path: "draft", body: b }), [201, { id: 50 }]),
+      [`POST ${MR_PATH}/draft_notes/bulk_publish`]: (b) => {
+        sent.push({ method: "POST", path: "publish", body: b });
+        return reviewedRefused && (b as { reviewer_state?: string }).reviewer_state ? [400, { message: "reviewer_state is invalid" }] : [204, null];
+      },
+      [`POST ${MR_PATH}/approve`]: (b) => (sent.push({ method: "POST", path: "approve", body: b }), [201, {}]),
+      [`GET ${MR_PATH}/approvals`]: () => [200, { user_has_approved: true, user_can_approve: false, approved_by: [] }],
+      [`PUT ${MR_PATH}`]: (b) => (sent.push({ method: "PUT", path: "mr", body: b }), [200, MR_JSON]),
+      [`GET ${MR_PATH}/reviewers`]: () => [200, [{ user: { id: 3, name: "Ali", username: "ali" }, state: "requested_changes" }]],
+    });
+    const gl = new GitLabClient("https://gitlab.test", async () => "t", f.impl);
+    const mr = await gl.getMergeRequest("team/api", 42);
+
+    expect(await gl.submitReview(mr, { body: "Looks close", verdict: "comment" })).toEqual({ applied: true });
+    expect(sent).toEqual([
+      { method: "POST", path: "draft", body: { note: "Looks close" } },
+      { method: "POST", path: "publish", body: { reviewer_state: "reviewed" } },
+    ]);
+
+    // A GitLab that doesn't take the state (or a user who isn't a reviewer): posted all the same.
+    sent = [];
+    reviewedRefused = true;
+    expect(await gl.submitReview(mr, { verdict: "comment" })).toEqual({ applied: false });
+    expect(sent).toEqual([
+      { method: "POST", path: "publish", body: { reviewer_state: "reviewed" } },
+      { method: "POST", path: "publish", body: {} },
+    ]);
+
+    sent = [];
+    reviewedRefused = false;
+    await gl.submitReview(mr, { verdict: "approve" });
+    expect(sent).toEqual([
+      { method: "POST", path: "publish", body: {} },
+      { method: "POST", path: "approve", body: { sha: "h".repeat(40) } },
+    ]);
+
+    // Requesting changes with only pending comments: no empty comment is added.
+    sent = [];
+    expect(await gl.submitReview(mr, { verdict: "request_changes" })).toEqual({ applied: true });
+    expect(sent).toEqual([
+      { method: "PUT", path: "mr", body: { reviewer_ids: [3] } },
+      { method: "POST", path: "publish", body: { reviewer_state: "requested_changes" } },
+    ]);
   });
 
   it("finds the merge requests stacked below and above this one", async () => {
@@ -1026,6 +1145,18 @@ describe("GitRepoCache", () => {
     expect((await cache.changesSince(mr, "tok", { head: head3, base: base2 }, "a.ts"))!.view).toBeNull();
     // A commit that doesn't exist anywhere.
     expect(await cache.changesSince(mr, "tok", { head: "0".repeat(40) }, "a.ts")).toBeNull();
+
+    // The code an outdated comment was written on: a file at a commit that is no longer the head.
+    expect((await cache.fileAt(mr, "tok", viewedAt, "a.ts"))!.split("\n")[4]).toBe("first change");
+    expect(await cache.fileAt(mr, "tok", viewedAt, "missing.ts")).toBeNull();
+    expect(await cache.fileAt(mr, "tok", "0".repeat(40), "a.ts")).toBeNull();
+    const host = { getMergeRequest: async () => mr } as unknown as MergeRequestHostPort;
+    const review = new ReviewMergeRequestUseCase(cache, () => { throw new Error("not analysed here"); });
+    expect(await review.codeAt(host, "tok", "team/api", 5, { sha: viewedAt, path: "a.ts", line: 5, above: 3 }))
+      .toEqual({ start: 2, lines: ["line 2", "line 3", "line 4", "first change"] });
+    expect(await review.codeAt(host, "tok", "team/api", 5, { sha: viewedAt, path: "a.ts", line: 1, above: 3 }))
+      .toEqual({ start: 1, lines: ["line 1"] });
+    expect(await review.codeAt(host, "tok", "team/api", 5, { sha: viewedAt, path: "a.ts", line: 41, above: 3 })).toBeNull();
   });
 
   it("reads git merge-tree's answer", () => {

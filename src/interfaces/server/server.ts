@@ -72,9 +72,12 @@ export interface AppDeps {
 }
 
 const COOKIE = "diffmap_session";
-const MR_API = /^\/api\/(.+?)\/-\/merge_requests\/(\d+)\/(discussions|approve|unapprove|viewed|since|status|labels|members|milestones|details|discussions\/([^/]+)\/notes)$/;
+const MR_API = /^\/api\/(.+?)\/-\/merge_requests\/(\d+)\/(discussions|approve|unapprove|viewed|since|code|status|labels|members|milestones|details|discussions\/([^/]+)\/notes)$/;
 /** Merging, requesting changes, and what the Overview shows about them (the stack, reviewers, conflicts). */
-const REVIEW_API = /^\/api\/(.+?)\/-\/merge_requests\/(\d+)\/(merge|cancel_auto_merge|request_changes|state|conflicts|blame|subscribe|rereview)$/;
+const REVIEW_API = /^\/api\/(.+?)\/-\/merge_requests\/(\d+)\/(merge|cancel_auto_merge|request_changes|review|state|conflicts|blame|subscribe|rereview)$/;
+/** The signed-in user's pending comments: GET the list, POST one, PUT (edit) or DELETE one. */
+const DRAFT_API = /^\/api\/(.+?)\/-\/merge_requests\/(\d+)\/drafts(?:\/(\d+))?$/;
+const VERDICTS = ["comment", "approve", "request_changes"] as const;
 /** One comment (PUT: edit, DELETE: delete, POST …/award: react), or one thread (POST …/resolve). */
 const NOTE_API = /^\/api\/(.+?)\/-\/merge_requests\/(\d+)\/(?:notes\/(\d+)(\/award)?|discussions\/([^/]+)\/resolve)$/;
 /** GitLab's emoji names, e.g. "thumbsup", "+1", "white_check_mark". */
@@ -865,6 +868,19 @@ export function createApp(deps: AppDeps): Server {
         ...(since.rebased !== undefined ? { rebased: since.rebased } : {}),
       });
     }
+    if (api && method === "GET" && api[3] === "code") {
+      // The code an outdated comment was written on: a few lines of a file at an earlier version.
+      if (!session) return json(res, 401, { error: "Not signed in." });
+      const sha = url.searchParams.get("sha") ?? "";
+      const file = url.searchParams.get("path") ?? "";
+      const line = Number(url.searchParams.get("line"));
+      if (!SHA.test(sha) || !file || file.length > 4096 || file.includes("\0") || !Number.isInteger(line) || line < 1) {
+        throw new HttpError(400, "Expected sha, path and line.");
+      }
+      const token = tokenFor(session);
+      const code = await deps.review.codeAt(deps.hostFor(token), await token(), decodePath(api[1]), Number(api[2]), { sha, path: file, line, above: 3 });
+      return json(res, 200, code ?? { unavailable: true });
+    }
     if (api && method === "GET" && api[3] === "status") {
       if (!session) return json(res, 401, { error: "Not signed in." });
       const token = tokenFor(session);
@@ -920,7 +936,7 @@ export function createApp(deps: AppDeps): Server {
         log(`details: ${mr.projectPath}!${iid} by @${session.user.username}`);
         return json(res, 200, { ...people, labels: await withColors(session, mr.projectPath, people.labels) });
       }
-      if (api[3] === "labels" || api[3] === "members" || api[3] === "status") throw new HttpError(405, "Use GET.");
+      if (["labels", "members", "status", "since", "code"].includes(api[3])) throw new HttpError(405, "Use GET.");
       if (api[3] === "approve" || api[3] === "unapprove") {
         return json(res, 200, await deps.review.setApproval(host, projectPath, iid, api[3] === "approve"));
       }
@@ -1006,6 +1022,24 @@ export function createApp(deps: AppDeps): Server {
         log(`cancel auto-merge: ${who}`);
         return json(res, 200, { merge });
       }
+      if (what === "review") {
+        // Submit the review: every pending comment at once, with a summary and a verdict.
+        if (!client.submitReview) throw new HttpError(501, "Not available.");
+        const verdict = VERDICTS.find((v) => v === body.verdict);
+        if (!verdict) throw new HttpError(400, "Expected { verdict: comment | approve | request_changes }.");
+        if (body.body !== undefined && typeof body.body !== "string") throw new HttpError(400, "body must be text.");
+        const text = typeof body.body === "string" ? body.body.trim() : "";
+        const pending = client.listDrafts ? await client.listDrafts(mr.projectPath, iid) : [];
+        if (!pending.length && !text && verdict !== "approve") throw new HttpError(400, "There is nothing to submit: add a comment or a summary.");
+        const { applied } = await client.submitReview(mr, { ...(text ? { body: text } : {}), verdict });
+        log(`review (${verdict}, ${pending.length} pending): ${who}${applied ? "" : " (comments only)"}`);
+        const [discussions, approvals, reviewers] = await Promise.all([
+          deps.review.discussions(client, mr),
+          client.getApprovals(mr.projectPath, iid),
+          client.reviewerStates ? client.reviewerStates(mr.projectPath, iid).catch(() => null) : null,
+        ]);
+        return json(res, 200, { applied, discussions, approvals, reviewers });
+      }
       // request_changes
       if (!client.requestChanges) throw new HttpError(501, "Not available.");
       const text = typeof body.body === "string" ? body.body.trim() : "";
@@ -1013,13 +1047,52 @@ export function createApp(deps: AppDeps): Server {
       const { applied } = await client.requestChanges(mr, text);
       log(`request changes: ${who}${applied ? "" : " (comment only)"}`);
       const [discussions, approvals, reviewers] = await Promise.all([
-        client.listDiscussions(mr.projectPath, iid),
+        deps.review.discussions(client, mr),
         client.getApprovals(mr.projectPath, iid),
         client.reviewerStates ? client.reviewerStates(mr.projectPath, iid).catch(() => null) : null,
       ]);
       // The new comment: the latest of this user's with this text.
       const discussion = [...discussions].reverse().find((d) => d.notes.some((n) => n.author.username === session.user.username && n.body.trim() === text)) ?? null;
       return json(res, 200, { applied, discussion, approvals, reviewers });
+    }
+
+    const draftApi = path.match(DRAFT_API);
+    if (draftApi) {
+      if (!session) return json(res, 401, { error: "Not signed in." });
+      if (viewOnly) throw new HttpError(403, "View-only mode: comments and approvals are turned off.");
+      const projectPath = decodePath(draftApi[1]);
+      const iid = Number(draftApi[2]);
+      const client = deps.hostFor(tokenFor(session));
+      if (!client.listDrafts || !client.createDraft || !client.editDraft || !client.deleteDraft) throw new HttpError(501, "Not available.");
+      const id = draftApi[3] ? Number(draftApi[3]) : null;
+      if (id === null && method === "GET") return json(res, 200, { drafts: await client.listDrafts(projectPath, iid) });
+      const body = await readJson(req); // JSON only, so other sites can't send these from a form
+      const text = typeof body.body === "string" ? body.body.trim() : "";
+      if (id === null) {
+        if (method !== "POST") throw new HttpError(405, "Use GET or POST.");
+        if (!text) throw new HttpError(400, "The comment is empty.");
+        if (body.discussionId !== undefined && (typeof body.discussionId !== "string" || !/^[0-9a-f]{1,64}$/i.test(body.discussionId))) {
+          throw new HttpError(400, "discussionId must be a thread's id.");
+        }
+        const made = await deps.review.draft(client, projectPath, iid, {
+          body: text,
+          position: readPosition(body.position),
+          ...(typeof body.code === "string" ? { code: body.code.slice(0, 2000) } : {}),
+          general: body.outside === true,
+          ...(body.discussionId ? { discussionId: body.discussionId as string } : {}),
+          resolve: body.resolve === true,
+        });
+        return json(res, 201, made);
+      }
+      if (method === "PUT") {
+        if (!text) throw new HttpError(400, "The comment is empty.");
+        return json(res, 200, await client.editDraft(projectPath, iid, id, text));
+      }
+      if (method === "DELETE") {
+        await client.deleteDraft(projectPath, iid, id);
+        return json(res, 200, { deleted: true });
+      }
+      throw new HttpError(405, "Use PUT or DELETE.");
     }
 
     const noteApi = path.match(NOTE_API);
@@ -1224,13 +1297,15 @@ export function createApp(deps: AppDeps): Server {
       // merging. While the code is fetched and analysed, the Changes tab shows how far it
       // is, and the page loads the changes in the background once they are ready.
       // The stack comes with the page (one request to GitLab), so it shows with everything else.
-      const [discussions, approvals, viewed, participants, labels, stack] = await Promise.all([
-        review.ready ? review.discussions : client.listDiscussions(review.mr.projectPath, iid),
+      const [discussions, approvals, viewed, participants, labels, stack, drafts] = await Promise.all([
+        review.ready ? review.discussions : deps.review.discussions(client, review.mr),
         review.ready ? review.approvals : client.getApprovals(review.mr.projectPath, iid),
         deps.viewed.getViewed(session.user.username, review.mr.projectPath, iid),
         client.listParticipants ? client.listParticipants(review.mr.projectPath, iid).catch(() => []) : [],
         withColors(session, review.mr.projectPath, review.mr.labels ?? []),
         client.listStack ? client.listStack(review.mr).catch(() => null) : null,
+        // The signed-in user's review so far: pending comments are kept by GitLab until submitted.
+        client.listDrafts && !viewOnly ? client.listDrafts(review.mr.projectPath, iid).catch(() => null) : null,
       ]);
       // The others of the stack, nearest first, are got ready in the background: moving to one
       // of them (‹ ›, or the Stack card) then opens its changes at once.
@@ -1266,6 +1341,7 @@ export function createApp(deps: AppDeps): Server {
           labels,
           participants,
           stack,
+          drafts,
           ...(review.ready ? {} : { pending: { statusUrl: `${apiBase}/status`, status: review.status } }),
         },
       });

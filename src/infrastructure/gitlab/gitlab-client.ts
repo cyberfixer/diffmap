@@ -32,6 +32,10 @@ import {
   type MergeState,
   type ReviewerState,
   type StackEntry,
+  type DraftNote,
+  type LinePosition,
+  type NewDraft,
+  type ReviewVerdict,
 } from "../../application/ports/merge-request.port.js";
 
 type Fetch = typeof fetch;
@@ -48,9 +52,24 @@ interface GlNote {
   system: boolean;
   resolved?: boolean;
   resolvable?: boolean;
-  position?: { new_path?: string; old_path?: string; new_line?: number | null; old_line?: number | null } | null;
+  position?: {
+    new_path?: string;
+    old_path?: string;
+    new_line?: number | null;
+    old_line?: number | null;
+    head_sha?: string | null;
+    base_sha?: string | null;
+  } | null;
 }
 interface GlDiscussion { id: string; notes: GlNote[] }
+/** A pending comment (GitLab's draft note); `position` has every field null when it's on the whole merge request. */
+interface GlDraft {
+  id: number;
+  note: string;
+  discussion_id?: string | null;
+  resolve_discussion?: boolean;
+  position?: (NonNullable<GlNote["position"]> & { position_type?: string | null }) | null;
+}
 interface GlAward { id: number; name: string; user: GlUser }
 /** A page of a merge request's comments with their reactions, from GitLab's GraphQL API. */
 interface GqlNotes {
@@ -288,9 +307,52 @@ function toDiscussion(d: GlDiscussion): ReviewDiscussion | null {
     resolved: notes.some((n) => n.resolvable) && notes.filter((n) => n.resolvable).every((n) => n.resolved),
     resolvable: notes.some((n) => n.resolvable),
     position: p
-      ? { path: p.new_path ?? p.old_path ?? "", oldLine: p.old_line ?? null, newLine: p.new_line ?? null }
+      ? {
+          path: p.new_path ?? p.old_path ?? "",
+          oldLine: p.old_line ?? null,
+          newLine: p.new_line ?? null,
+          ...(p.head_sha ? { headSha: p.head_sha } : {}),
+          ...(p.base_sha ? { baseSha: p.base_sha } : {}),
+          ...(p.old_path && p.old_path !== p.new_path ? { oldPath: p.old_path } : {}),
+        }
       : null,
     notes: notes.map(toNote),
+  };
+}
+
+function toDraft(d: GlDraft): DraftNote {
+  const p = d.position;
+  const path = p?.new_path ?? p?.old_path ?? null;
+  return {
+    id: d.id,
+    body: d.note,
+    position: p && path
+      ? {
+          path,
+          oldLine: p.old_line ?? null,
+          newLine: p.new_line ?? null,
+          ...(p.head_sha ? { headSha: p.head_sha } : {}),
+          ...(p.base_sha ? { baseSha: p.base_sha } : {}),
+          ...(p.old_path && p.old_path !== p.new_path ? { oldPath: p.old_path } : {}),
+        }
+      : null,
+    discussionId: d.discussion_id || null,
+    resolve: !!d.resolve_discussion,
+  };
+}
+
+/** Where a new comment goes in GitLab's terms: a line, or (both lines null) a file as a whole. */
+function diffPosition(mr: MergeRequestInfo, p: LinePosition): Record<string, unknown> {
+  return {
+    // Both lines null: a comment on the file as a whole (GitLab 16.4 and newer; older ones answer 400).
+    position_type: p.oldLine === null && p.newLine === null ? "file" : "text",
+    base_sha: mr.diffRefs.baseSha,
+    start_sha: mr.diffRefs.startSha,
+    head_sha: mr.diffRefs.headSha,
+    old_path: p.path,
+    new_path: p.path,
+    ...(p.oldLine !== null ? { old_line: p.oldLine } : {}),
+    ...(p.newLine !== null ? { new_line: p.newLine } : {}),
   };
 }
 
@@ -964,19 +1026,7 @@ export class GitLabClient implements MergeRequestHostPort {
   async createDiscussion(mr: MergeRequestInfo, comment: NewComment): Promise<ReviewDiscussion> {
     const p = comment.position;
     const body: Record<string, unknown> = { body: comment.body };
-    if (p) {
-      body.position = {
-        // Both lines null: a comment on the file as a whole (GitLab 16.4 and newer; older ones answer 400).
-        position_type: p.oldLine === null && p.newLine === null ? "file" : "text",
-        base_sha: mr.diffRefs.baseSha,
-        start_sha: mr.diffRefs.startSha,
-        head_sha: mr.diffRefs.headSha,
-        old_path: p.path,
-        new_path: p.path,
-        ...(p.oldLine !== null ? { old_line: p.oldLine } : {}),
-        ...(p.newLine !== null ? { new_line: p.newLine } : {}),
-      };
-    }
+    if (p) body.position = diffPosition(mr, p);
     try {
       const d = await this.call<GlDiscussion>("POST", `${this.mrPath(mr.projectPath, mr.iid)}/discussions`, body);
       return toDiscussion(d)!;
@@ -1042,19 +1092,22 @@ export class GitLabClient implements MergeRequestHostPort {
     if (me.id && !reviewers.some((r) => r.username === me.username)) {
       await this.call("PUT", path, { reviewer_ids: [...reviewers.map((r) => r.id), me.id] });
     }
-    let draft: { id: number };
-    try {
-      draft = await this.call<{ id: number }>("POST", `${path}/draft_notes`, { note: body });
-    } catch (err) {
-      // A GitLab without draft notes: the comment still goes in, as a plain one.
-      if (!(err instanceof HostError && err.status === 404)) throw err;
-      await this.createDiscussion(mr, { body });
-      return { applied: false };
+    let draft: { id: number } | null = null;
+    if (body) {
+      try {
+        draft = await this.call<{ id: number }>("POST", `${path}/draft_notes`, { note: body });
+      } catch (err) {
+        // A GitLab without draft notes: the comment still goes in, as a plain one.
+        if (!(err instanceof HostError && err.status === 404)) throw err;
+        await this.createDiscussion(mr, { body });
+        return { applied: false };
+      }
     }
     try {
+      // Publishes the rest of the user's pending comments with it: they are this review's.
       await this.call("POST", `${path}/draft_notes/bulk_publish`, { reviewer_state: "requested_changes" });
     } catch (err) {
-      await this.call("DELETE", `${path}/draft_notes/${draft.id}`).catch(() => {});
+      if (draft) await this.call("DELETE", `${path}/draft_notes/${draft.id}`).catch(() => {});
       throw err;
     }
     const states = await this.reviewerStates(mr.projectPath, mr.iid).catch((): ReviewerState[] => []);
@@ -1118,6 +1171,61 @@ export class GitLabClient implements MergeRequestHostPort {
       required: a.approvals_required ?? 0,
       left: a.approvals_left ?? 0,
     };
+  }
+
+  async listDrafts(projectPath: string, iid: number): Promise<DraftNote[]> {
+    const list = await this.call<GlDraft[]>("GET", `${this.mrPath(projectPath, iid)}/draft_notes?per_page=100`);
+    return list.map(toDraft);
+  }
+
+  async createDraft(mr: MergeRequestInfo, d: NewDraft): Promise<DraftNote> {
+    const body: Record<string, unknown> = { note: d.body };
+    if (d.position) body.position = diffPosition(mr, d.position);
+    if (d.discussionId) body.in_reply_to_discussion_id = d.discussionId;
+    if (d.resolve) body.resolve_discussion = true;
+    try {
+      return toDraft(await this.call<GlDraft>("POST", `${this.mrPath(mr.projectPath, mr.iid)}/draft_notes`, body));
+    } catch (err) {
+      if (d.position && err instanceof HostError && err.status === 400) throw new PositionRejectedError(err.message);
+      throw err;
+    }
+  }
+
+  async editDraft(projectPath: string, iid: number, id: number, body: string): Promise<DraftNote> {
+    return toDraft(await this.call<GlDraft>("PUT", `${this.mrPath(projectPath, iid)}/draft_notes/${id}`, { note: body }));
+  }
+
+  async deleteDraft(projectPath: string, iid: number, id: number): Promise<void> {
+    await this.call("DELETE", `${this.mrPath(projectPath, iid)}/draft_notes/${id}`);
+  }
+
+  /**
+   * Submit the review: the summary goes in as one more pending comment, then GitLab posts
+   * them all. "comment" asks GitLab to show the user as having reviewed (only reviewers
+   * have that state; a GitLab without it just posts); "approve" approves after.
+   */
+  async submitReview(mr: MergeRequestInfo, review: { body?: string; verdict: ReviewVerdict }): Promise<{ applied: boolean }> {
+    if (review.verdict === "request_changes") return this.requestChanges(mr, review.body ?? "");
+    const path = this.mrPath(mr.projectPath, mr.iid);
+    const summary = review.body ? await this.call<{ id: number }>("POST", `${path}/draft_notes`, { note: review.body }) : null;
+    let applied = true;
+    try {
+      if (review.verdict === "comment") {
+        await this.call("POST", `${path}/draft_notes/bulk_publish`, { reviewer_state: "reviewed" }).catch(async (err: unknown) => {
+          // Not a reviewer, or a GitLab that doesn't know the state: post them all the same.
+          if (!(err instanceof HostError && (err.status === 400 || err.status === 422))) throw err;
+          applied = false;
+          await this.call("POST", `${path}/draft_notes/bulk_publish`, {});
+        });
+      } else {
+        await this.call("POST", `${path}/draft_notes/bulk_publish`, {});
+      }
+    } catch (err) {
+      if (summary) await this.call("DELETE", `${path}/draft_notes/${summary.id}`).catch(() => {});
+      throw err;
+    }
+    if (review.verdict === "approve") await this.approve(mr);
+    return { applied };
   }
 
   async approve(mr: MergeRequestInfo): Promise<Approvals> {

@@ -395,6 +395,7 @@ export const MR_CLIENT_SCRIPT = `
       t.title = d.resolved ? 'Resolved' : '';
     });
     rec.rsv.forEach(function (b) { b.textContent = d.resolved ? 'Reopen thread' : 'Resolve thread'; });
+    showUnresolved();
     var first = d.notes[0] && notesById[d.notes[0].id];
     if (first) redraw(first); // its ✓ icon
   }
@@ -417,13 +418,55 @@ export const MR_CLIENT_SCRIPT = `
     });
   }
 
+  /** Where an outdated thread was written: the commit, file and line of that earlier version. */
+  function thenAt(d) {
+    var p = d.position;
+    if (onFile(p)) return null;
+    return p.newLine !== null
+      ? { sha: p.headSha, path: p.path, line: p.newLine }
+      : { sha: p.baseSha, path: p.oldPath || p.path, line: p.oldLine };
+  }
+  var oldCode = {}; // thread id -> the request for its code then (a thread can show twice)
+  /** "Outdated", and the code the thread was written on, as it was then. */
+  function outdatedBox(d) {
+    var box = h('div', 'tout'), at = thenAt(d), hd = h('div', 'toh');
+    hd.appendChild(h('span', 'pill', 'Outdated'));
+    hd.appendChild(h('span', '', at
+      ? 'On line ' + at.line + ' of an earlier version. The code has changed since.'
+      : 'On this file in an earlier version. The file has changed since.'));
+    box.appendChild(hd);
+    if (!at || !at.sha) return box;
+    if (!oldCode[d.id]) {
+      oldCode[d.id] = fetch(M.apiBase + '/code?sha=' + encodeURIComponent(at.sha) + '&path=' + encodeURIComponent(at.path) + '&line=' + at.line,
+        { credentials: 'same-origin' }).then(function (r) { return r.ok ? r.json() : {}; }).catch(function () { return {}; });
+    }
+    oldCode[d.id].then(function (c) {
+      if (!c || !c.lines || !c.lines.length) {
+        box.appendChild(h('div', 'tom', 'The code of that version is not available here.'));
+        return;
+      }
+      var pre = h('div', 'toc');
+      c.lines.forEach(function (text, i) {
+        var n = c.start + i, row = h('div', 'tol' + (n === at.line ? ' here' : ''));
+        row.appendChild(h('span', 'ton', String(n)));
+        row.appendChild(h('span', 'tot', text || ' '));
+        pre.appendChild(row);
+      });
+      box.appendChild(pre);
+    });
+    return box;
+  }
+
   function threadEl(d) {
     var rec = threadsById[d.id];
     if (!rec) rec = threadsById[d.id] = { d: d, els: [], rsv: [] };
-    var t = h('div', 'thread');
+    var t = h('div', 'thread' + (d.outdated ? ' outdated' : ''));
     t.dataset.id = d.id;
+    if (d.outdated && d.position) t.appendChild(outdatedBox(d));
     rec.els.push(t);
     d.notes.forEach(function (n) { t.appendChild(noteEl(n, d)); });
+    // Your pending replies to it (shown in each copy of the thread).
+    if (draftsById) Object.keys(draftsById).forEach(function (k) { if (draftsById[k].dr.discussionId === d.id) t.appendChild(draftEl(draftsById[k].dr)); });
     if (!M.readOnly) { // view mode: read the thread, answer on the host
       var foot = h('div', 'tfoot');
       var rb = h('button', 'link', 'Reply…');
@@ -431,14 +474,29 @@ export const MR_CLIENT_SCRIPT = `
       rb.addEventListener('click', function () {
         var c = composer({
           label: 'Reply',
-          submit: function (body) { return post('/discussions/' + encodeURIComponent(d.id) + '/notes', { body: body }); },
+          resolve: d.resolvable && !d.resolved,
+          submit: function (body, andResolve) {
+            return post('/discussions/' + encodeURIComponent(d.id) + '/notes', { body: body }).then(function (note) {
+              if (!andResolve) return note;
+              // Answered and settled in one step: the reply is kept even if resolving fails.
+              return send('POST', '/discussions/' + encodeURIComponent(d.id) + '/resolve', { resolved: true }).then(function (r) {
+                d.resolved = r.resolved;
+                return note;
+              }, function (e) { toast(e.message); return note; });
+            });
+          },
           done: function (note) {
             d.notes.push(note);
             t.insertBefore(noteEl(note, d), c);
             addNote(d, note, t);
             c.replaceWith(foot);
+            paintResolved(d);
             indexThreads();
           },
+          draft: function (body, andResolve) {
+            return post('/drafts', { body: body, discussionId: d.id, resolve: andResolve });
+          },
+          drafted: function (r) { c.replaceWith(foot); addDraft(r.draft); },
           cancel: function () { c.replaceWith(foot); }
         });
         foot.replaceWith(c);
@@ -459,6 +517,14 @@ export const MR_CLIENT_SCRIPT = `
   }
 
   /** A comment box. opts: label, hint, value, submit(body) -> Promise, done(result), cancel(). */
+  // The signed-in user's pending comments (their review so far); null where they can't be kept.
+  var DRAFTS = M.readOnly ? null : M.drafts;
+  function reviewing() { return !!(DRAFTS && DRAFTS.length); }
+  /**
+   * A box to write a comment in. opts.submit posts it now; with opts.draft it can also be
+   * added to the review (pending until the review is submitted), which is what Ctrl+Enter
+   * does while a review is under way. opts.resolve offers "Resolve thread" with it.
+   */
   function composer(opts) {
     var c = h('div', 'composer');
     var ta = h('textarea');
@@ -470,25 +536,50 @@ export const MR_CLIENT_SCRIPT = `
     if (opts.hint) c.appendChild(h('div', 'hint', opts.hint));
     var row = h('div', 'row');
     var err = h('span', 'err');
-    var cancel = h('button', 'hbtn', 'Cancel');
+    var cancel = h('button', 'hbtn cbtn', 'Cancel');
     var send = h('button', 'hbtn primary', opts.label || 'Comment');
+    var later = null, rsv = null;
     cancel.type = send.type = 'button';
-    row.appendChild(err); row.appendChild(cancel); row.appendChild(send);
+    row.appendChild(err);
+    if (opts.resolve) {
+      var lab = h('label', 'crsv');
+      rsv = h('input');
+      rsv.type = 'checkbox';
+      lab.appendChild(rsv);
+      lab.appendChild(document.createTextNode(' Resolve thread'));
+      row.appendChild(lab);
+    }
+    row.appendChild(cancel);
+    if (opts.draft && DRAFTS) {
+      later = h('button', 'hbtn draftbtn', reviewing() ? 'Add to review' : 'Start a review');
+      later.type = 'button';
+      later.title = 'Keep it pending: only you see it until you submit your review, then it is posted with the rest';
+      if (reviewing()) { // a review is under way: adding to it is the usual step
+        later.className = 'hbtn primary draftbtn';
+        send.className = 'hbtn';
+        send.textContent = (opts.label || 'Comment') + ' now';
+      }
+      row.appendChild(later);
+    }
+    row.appendChild(send);
     c.appendChild(row);
-    function go() {
+    function go(asDraft) {
       var body = ta.value.trim();
       if (!body) { ta.focus(); return; }
       send.disabled = cancel.disabled = true;
+      if (later) later.disabled = true;
       err.textContent = '';
-      opts.submit(body).then(opts.done, function (e) {
+      (asDraft ? opts.draft : opts.submit)(body, !!(rsv && rsv.checked)).then(asDraft ? opts.drafted : opts.done, function (e) {
         err.textContent = e.message;
         send.disabled = cancel.disabled = false;
+        if (later) later.disabled = false;
       });
     }
-    send.addEventListener('click', go);
+    send.addEventListener('click', function () { go(false); });
+    if (later) later.addEventListener('click', function () { go(true); });
     cancel.addEventListener('click', opts.cancel);
     ta.addEventListener('keydown', function (e) {
-      if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) go();
+      if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) go(!!later && reviewing());
       if (e.key === 'Escape') { e.stopPropagation(); opts.cancel(); }
     });
     return c;
@@ -512,10 +603,29 @@ export const MR_CLIENT_SCRIPT = `
     how.appendChild(document.createTextNode('To comment on a line, point at it in the code and click the blue + or its line number. To comment on a whole file, click Comment next to its name. Click Reply under a thread to answer it; the buttons at the right of a comment react to it, or edit or delete your own.'));
   }
   pane.appendChild(how);
+  // How many threads are still open, the next one, and resolved ones out of the way.
+  var cbar = h('div', 'cbar'), cbn = h('span', 'cbn'), cbNext = h('button', 'hbtn', 'Next unresolved'), hideLab = h('label'), hideBox = h('input');
+  cbNext.type = 'button';
+  cbNext.title = 'Go to the next unresolved thread (U)';
+  cbNext.addEventListener('click', function () { nextUnresolved(); });
+  hideBox.type = 'checkbox';
+  hideLab.appendChild(hideBox);
+  hideLab.appendChild(document.createTextNode(' Hide resolved'));
+  cbar.appendChild(cbn); cbar.appendChild(cbNext); cbar.appendChild(hideLab);
+  pane.appendChild(cbar);
+  var HIDE_KEY = 'diffmap:hideResolved';
+  function hideResolved(on) {
+    hideBox.checked = on;
+    document.body.classList.toggle('hide-res', on);
+    try { if (on) localStorage.setItem(HIDE_KEY, '1'); else localStorage.removeItem(HIDE_KEY); } catch (e) { /* not kept */ }
+  }
+  hideBox.addEventListener('change', function () { hideResolved(hideBox.checked); });
+  try { if (localStorage.getItem(HIDE_KEY)) hideResolved(true); } catch (e) { /* not kept */ }
   var onLines = h('div');
   pane.appendChild(onLines);
   /** One line per thread that sits on a file or on a code line, in file order. */
   function indexThreads() {
+    showUnresolved();
     onLines.textContent = '';
     var n = 0;
     function entry(t, where, target) {
@@ -524,7 +634,7 @@ export const MR_CLIENT_SCRIPT = `
       if (!n++) onLines.appendChild(h('h3', '', 'On files and lines'));
       var b = h('button', 'ref' + (t.classList.contains('resolved') ? ' resolved' : ''));
       b.type = 'button';
-      b.appendChild(h('span', 'rn', where));
+      b.appendChild(h('span', 'rn', where + (t.classList.contains('outdated') ? ' · outdated' : '')));
       b.appendChild(h('span', 'rt', first.querySelector('.nh b').textContent + ': ' + first.querySelector('.nb').textContent));
       b.addEventListener('click', function () { G.setShut(target.closest('.fsec'), false); G.reveal(target); });
       onLines.appendChild(b);
@@ -550,6 +660,8 @@ export const MR_CLIENT_SCRIPT = `
     var c = composer({
       submit: function (body) { return post('/discussions', { body: body }); },
       done: function (r) { genList.appendChild(threadEl(r.discussion)); c.replaceWith(newGen); bump(); ovAdd(r.discussion); },
+      draft: function (body) { return post('/drafts', { body: body }); },
+      drafted: function (r) { c.replaceWith(newGen); addDraft(r.draft); },
       cancel: function () { c.replaceWith(newGen); }
     });
     newGen.replaceWith(c);
@@ -559,14 +671,176 @@ export const MR_CLIENT_SCRIPT = `
   pane.appendChild(gen);
 
   // ── place existing threads ──
-  M.discussions.forEach(function (d) {
-    var row = d.position ? rowFor(d.position) : null;
-    var card = d.position && onFile(d.position) ? cardByPath[d.position.path] : null;
+  /** Threads that can be resolved and aren't: their count is shown, and U goes through them. */
+  function openCount() {
+    var n = 0, all = 0;
+    Object.keys(threadsById).forEach(function (k) {
+      var d = threadsById[k].d;
+      if (!d.resolvable) return;
+      all++;
+      if (!d.resolved) n++;
+    });
+    return { open: n, all: all };
+  }
+  function showUnresolved() {
+    var c = openCount(), btn = byId('unres');
+    cbn.textContent = '';
+    if (!c.all) cbn.textContent = 'No threads to resolve.';
+    else if (!c.open) cbn.textContent = 'All ' + c.all + (c.all === 1 ? ' thread' : ' threads') + ' resolved.';
+    else {
+      cbn.appendChild(h('b', '', String(c.open)));
+      cbn.appendChild(document.createTextNode(' of ' + c.all + (c.all === 1 ? ' thread' : ' threads') + ' unresolved'));
+    }
+    cbNext.hidden = !c.open;
+    if (btn) {
+      btn.hidden = !c.open;
+      btn.textContent = c.open + ' unresolved ' + (c.open === 1 ? 'thread' : 'threads') + ' ↓';
+    }
+  }
+  var lastOpen = null; // the thread "next unresolved" went to last
+  /**
+   * Go to the next unresolved thread after the last one gone to: in the Overview, its
+   * activity; in Changes, the threads in the code (file order), then the general ones.
+   */
+  function nextUnresolved() {
+    var ov = document.body.classList.contains('tab-ov');
+    var seen = {}, list = qa(ov ? '#ovact .thread[data-id]' : '#ed .thread[data-id], #cpane .thread[data-id]').filter(function (t) {
+      var rec = threadsById[t.dataset.id];
+      if (!rec || seen[t.dataset.id] || !rec.d.resolvable || rec.d.resolved) return false;
+      return (seen[t.dataset.id] = true);
+    });
+    if (!list.length) { toast('No unresolved threads.'); return; }
+    var at = -1;
+    list.forEach(function (t, i) { if (t.dataset.id === lastOpen) at = i; });
+    var t = list[(at + 1) % list.length];
+    lastOpen = t.dataset.id;
+    if (!ov && t.closest('#cpane') && byId('cpane').hidden && byId('tabc')) byId('tabc').click();
+    if (!ov && t.closest('#ed')) G.reveal(t);
+    else if (t.scrollIntoView) t.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    t.classList.remove('flash'); void t.offsetWidth; t.classList.add('flash');
+    var first = t.querySelector('.tfoot .link');
+    if (first && first.focus) first.focus({ preventScroll: true });
+  }
+  var unresBtn = byId('unres');
+  if (unresBtn) unresBtn.addEventListener('click', function () { nextUnresolved(); });
+  document.addEventListener('keydown', function (e) {
+    if (e.key !== 'u' && e.key !== 'U') return;
+    if (/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName) || e.target.isContentEditable || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (document.querySelector('dialog[open]')) return;
+    nextUnresolved();
+  });
+
+  function placeThread(d) {
+    // An outdated thread's line numbers are another version's: it goes under its file's name.
+    var row = d.position && !d.outdated ? rowFor(d.position) : null;
+    var card = d.position && (d.outdated || onFile(d.position)) ? cardByPath[d.position.path] : null;
     if (row) { insertAfterRow(row, threadEl(d)); row.classList.add('has-c'); }
     else if (card) fileBox(card).appendChild(threadEl(d));
     else genList.appendChild(threadEl(d));
-  });
+  }
+  M.discussions.forEach(placeThread);
   indexThreads();
+
+  // ── your review: pending comments, posted together when you submit it ──
+  var draftsById = {}; // id -> { dr: pending comment, els: [elements] }
+  function draftEl(dr) {
+    var rec = draftsById[dr.id];
+    var el = h('div', 'note pending');
+    el.dataset.draft = dr.id;
+    rec.els.push(el);
+    fillDraft(el, rec);
+    return el;
+  }
+  function fillDraft(el, rec) {
+    var dr = rec.dr;
+    el.textContent = '';
+    var hd = h('div', 'nh'), who = h('span', 'who');
+    if (window.diffmapBadges && M.user) who.appendChild(window.diffmapBadges.avatar(M.user, 'sm'));
+    who.appendChild(h('b', '', M.user ? M.user.name : 'You'));
+    who.appendChild(document.createTextNode(' '));
+    who.appendChild(h('span', 'pill pend', 'Pending'));
+    if (dr.resolve) who.appendChild(h('span', 'pill pend', 'Resolves the thread'));
+    hd.appendChild(who);
+    var acts = h('span', 'nact');
+    var ed = iconBtn('', 'Edit pending comment', ICON.edit);
+    ed.addEventListener('click', function () {
+      if (el.classList.contains('editing')) return;
+      el.classList.add('editing');
+      body.hidden = true;
+      var c = composer({
+        value: dr.body,
+        label: 'Save',
+        submit: function (text) { return send('PUT', '/drafts/' + dr.id, { body: text }); },
+        done: function (saved) {
+          rec.dr.body = saved.body;
+          rec.els.forEach(function (x) { fillDraft(x, rec); });
+        },
+        cancel: function () { fillDraft(el, rec); }
+      });
+      el.appendChild(c);
+      c.querySelector('textarea').focus();
+    });
+    acts.appendChild(ed);
+    var del = h('button', 'link', 'Delete');
+    del.type = 'button';
+    del.addEventListener('click', function () {
+      confirmBox('Delete pending comment?', 'It has not been posted. It will be gone for good.', 'Delete').then(function (ok) {
+        if (!ok) return;
+        send('DELETE', '/drafts/' + dr.id, {}).then(function () { dropDraft(dr.id); }, function (e) { toast(e.message); });
+      });
+    });
+    acts.appendChild(del);
+    hd.appendChild(acts);
+    el.appendChild(hd);
+    var body = h('div', 'nb md');
+    body.innerHTML = markdownHtml(dr.body, M.md); // every character escaped; only its own markup is HTML
+    body.dir = 'auto';
+    el.appendChild(body);
+  }
+  /** Show a pending comment where it will go: in its thread, on its line or file, or with the general comments. */
+  function placeDraft(dr) {
+    draftsById[dr.id] = { dr: dr, els: [] };
+    var p = dr.position, rec = dr.discussionId && threadsById[dr.discussionId];
+    if (rec) {
+      rec.els.forEach(function (t) { t.insertBefore(draftEl(dr), t.querySelector(':scope > .tfoot, :scope > .composer')); });
+      return;
+    }
+    var box = h('div', 'thread pending');
+    box.appendChild(draftEl(dr));
+    var old = p && p.headSha && p.headSha !== M.headSha; // added before the latest push
+    var row = p && !old ? rowFor(p) : null, card = p && cardByPath[p.path];
+    if (row) insertAfterRow(row, box);
+    else if (card) fileBox(card).appendChild(box);
+    else genList.appendChild(box);
+  }
+  function addDraft(dr) {
+    DRAFTS.push(dr);
+    placeDraft(dr);
+    showReview();
+    toast(DRAFTS.length === 1 ? 'Review started: your comment is pending until you submit the review.' : 'Added to your review.');
+  }
+  function dropDraft(id) {
+    var rec = draftsById[id];
+    if (rec) rec.els.forEach(function (el) {
+      var box = el.parentNode;
+      el.remove();
+      if (box && box.classList.contains('pending') && !box.children.length) box.remove();
+    });
+    delete draftsById[id];
+    DRAFTS = DRAFTS.filter(function (x) { return x.id !== id; });
+    showReview();
+  }
+  var rvBtn = byId('review');
+  /** The header's "Submit review" says how many comments are pending, and only shows while some are. */
+  function showReview() {
+    if (!rvBtn) return;
+    var n = DRAFTS ? DRAFTS.length : 0;
+    rvBtn.hidden = !n;
+    rvBtn.textContent = 'Submit review';
+    if (n) rvBtn.appendChild(h('em', 'rvn', String(n)));
+    rvBtn.title = n === 1 ? '1 pending comment: post it as your review' : n + ' pending comments: post them together, as your review';
+  }
+  if (DRAFTS) { DRAFTS.forEach(placeDraft); showReview(); }
 
   // Collapsed large files say how many comments they hide.
   qa('.fsec.big').forEach(function (c) {
@@ -601,6 +875,14 @@ export const MR_CLIENT_SCRIPT = `
         ovAdd(r.discussion);
         if (r.fallback && !info.outside) toast(M.hostName + " can't attach a comment to this line, so it was posted as a general comment that quotes it.");
       },
+      draft: function (body) {
+        return post('/drafts', { body: body, code: info.code, position: { path: info.path, oldLine: info.oldLine, newLine: info.newLine }, outside: info.outside });
+      },
+      drafted: function (r) {
+        c.remove();
+        addDraft(r.draft);
+        if (r.fallback && !info.outside) toast(M.hostName + " can't attach a comment to this line, so it will be posted as a general comment that quotes it.");
+      },
       cancel: function () { c.remove(); }
     });
     c.classList.add('new');
@@ -625,6 +907,14 @@ export const MR_CLIENT_SCRIPT = `
         bump();
         ovAdd(r.discussion);
         if (r.fallback) toast(M.hostName + " can't attach a comment to a file here, so it was posted as a general comment that names the file.");
+      },
+      draft: function (body) {
+        return post('/drafts', { body: body, position: { path: card.dataset.path, oldLine: null, newLine: null } });
+      },
+      drafted: function (r) {
+        c.remove();
+        addDraft(r.draft);
+        if (r.fallback) toast(M.hostName + " can't attach a comment to a file here, so it will be posted as a general comment that names the file.");
       },
       cancel: function () { c.remove(); }
     });
@@ -1172,6 +1462,40 @@ export const MR_CLIENT_SCRIPT = `
     });
     codeWaiting = [];
   }
+  /**
+   * Bring the threads on the page up to date with list (from GitLab): new threads are
+   * placed, new replies added, edited comments, reactions and resolved states redrawn.
+   * Answers how many threads and replies are new.
+   */
+  function mergeDiscussions(list) {
+    var threads = 0, replies = 0;
+    list.forEach(function (d) {
+      var rec = threadsById[d.id];
+      if (!rec) {
+        placeThread(d);
+        ovAdd(d);
+        threads++;
+        return;
+      }
+      var known = rec.d;
+      d.notes.forEach(function (n) {
+        var nr = notesById[n.id];
+        if (!nr) {
+          known.notes.push(n);
+          addNote(known, n);
+          replies++;
+        } else if (nr.n.body !== n.body || JSON.stringify(nr.n.awards || []) !== JSON.stringify(n.awards || [])) {
+          if (nr.n.body !== n.body) nr.edited = true;
+          nr.n.body = n.body;
+          nr.n.awards = n.awards;
+          redraw(nr);
+        }
+      });
+      if (!!known.resolved !== !!d.resolved) { known.resolved = d.resolved; paintResolved(known); }
+    });
+    if (threads) bump(threads); else indexThreads();
+    return { threads: threads, replies: replies };
+  }
   /** One comment thread in the activity; one on code says where, shows it, and goes there. */
   function ovAdd(d) {
     if (!act) return;
@@ -1179,15 +1503,17 @@ export const MR_CLIENT_SCRIPT = `
     if (empty) empty.remove();
     var li = h('li'), t = threadEl(d);
     if (d.position) {
-      var p = d.position, line = onFile(p) ? null : p.newLine !== null ? p.newLine : p.oldLine;
+      // An outdated thread carries the code it was written on; its line isn't one of today's.
+      var p = d.position, line = onFile(p) || d.outdated ? null : p.newLine !== null ? p.newLine : p.oldLine;
       var box = h('div', 'ocode'), head = h('button', 'och');
       head.type = 'button';
       head.title = 'Open ' + (line === null ? 'this file' : 'this line') + ' in Changes';
       head.appendChild(h('span', 'ocp', G.lp(p.path)));
       if (line !== null) head.appendChild(h('span', 'ocl', 'line ' + line));
+      var to = d.outdated ? { path: p.path, oldLine: null, newLine: null } : p; // its file: the line is another version's
       var goThere = function () {
-        setTab('ch', p, 'push');
-        var target = rowFor(p) || cardByPath[p.path];
+        setTab('ch', to, 'push');
+        var target = rowFor(to) || cardByPath[p.path];
         if (!target) return;
         G.setShut(target.closest('.fsec'), false);
         G.reveal(target);
@@ -1235,6 +1561,8 @@ export const MR_CLIENT_SCRIPT = `
         ovAdd(r.discussion);
         c.replaceWith(ovBox());
       },
+      draft: function (body) { return post('/drafts', { body: body }); },
+      drafted: function (r) { addDraft(r.draft); c.replaceWith(ovBox()); },
       cancel: function () { c.querySelector('textarea').value = ''; }
     });
     return c;
@@ -1429,6 +1757,13 @@ export const MR_CLIENT_SCRIPT = `
     mbox.appendChild(ready
       ? mrow('ok', 'Ready to merge into ' + ms.targetBranch)
       : mrow(pipeline ? 'wait' : 'warn', 'Merge blocked', BLOCKED[ms.status] || (M.hostName + " says it can't be merged yet (" + ms.status.replace(/_/g, ' ') + ').')));
+    if (ms.status === 'discussions_not_resolved' && openCount().open) {
+      var gu = h('div', 'mact'), gb = h('button', 'hbtn', 'Show the unresolved threads');
+      gb.type = 'button';
+      gb.addEventListener('click', function () { nextUnresolved(); });
+      gu.appendChild(gb);
+      mbox.appendChild(gu);
+    }
     if (newer) {
       mbox.appendChild(h('p', 'mnote', 'New commits were pushed since this page loaded. Reload it and review them before merging.'));
       return;
@@ -1619,7 +1954,8 @@ export const MR_CLIENT_SCRIPT = `
     dlg.appendChild(h('h2', '', 'Request changes'));
     var body = h('div', 'dbody');
     body.appendChild(h('p', '', 'Say what needs to change. It is posted as a comment, and ' + M.hostName +
-      ' shows you as requesting changes, which blocks merging until you approve. You are added as a reviewer if you aren’t one.'));
+      ' shows you as requesting changes, which blocks merging until you approve. You are added as a reviewer if you aren’t one.' +
+      (reviewing() ? ' Your ' + (DRAFTS.length === 1 ? 'pending comment is' : DRAFTS.length + ' pending comments are') + ' posted with it.' : '')));
     var ta = h('textarea');
     ta.placeholder = 'What needs to change? (Markdown)';
     ta.setAttribute('aria-label', 'What needs to change');
@@ -1640,12 +1976,16 @@ export const MR_CLIENT_SCRIPT = `
       ok.disabled = no.disabled = true;
       ok.textContent = 'Sending…';
       err.textContent = '';
-      post('/request_changes', { body: text }).then(function (r) {
+      // With a review under way, its pending comments go with it (GitLab posts them all).
+      (reviewing() ? post('/review', { verdict: 'request_changes', body: text }) : post('/request_changes', { body: text })).then(function (r) {
         close();
-        if (r.discussion) { genList.appendChild(threadEl(r.discussion)); bump(); ovAdd(r.discussion); }
-        if (r.approvals) showApprovals(r.approvals);
-        setReviewers(r.reviewers);
-        loadState();
+        if (r.discussions) afterReview(r);
+        else {
+          if (r.discussion) { genList.appendChild(threadEl(r.discussion)); bump(); ovAdd(r.discussion); }
+          if (r.approvals) showApprovals(r.approvals);
+          setReviewers(r.reviewers);
+          loadState();
+        }
         toast(r.applied ? 'Changes requested.' : 'Your comment is posted, but this ' + M.hostName + " can't mark it as requesting changes (that needs a newer " + M.hostName + ').');
       }, function (e) {
         err.textContent = e.message;
@@ -1660,6 +2000,102 @@ export const MR_CLIENT_SCRIPT = `
     dlg.addEventListener('close', function () { dlg.remove(); });
     document.body.appendChild(dlg);
     dlg.showModal();
+    ta.focus();
+  });
+
+  // ── submit your review: the pending comments at once, with a summary and a verdict ──
+  /** Bring the page up to date after a review was posted: pending comments became comments. */
+  function afterReview(r) {
+    Object.keys(draftsById).forEach(function (id) { dropDraft(Number(id)); });
+    if (DRAFTS) DRAFTS = [];
+    showReview();
+    if (r.discussions) mergeDiscussions(r.discussions);
+    if (r.approvals) showApprovals(r.approvals);
+    setReviewers(r.reviewers);
+    loadState();
+  }
+  if (rvBtn) rvBtn.addEventListener('click', function () {
+    var n = DRAFTS ? DRAFTS.length : 0;
+    var dlg = h('dialog', 'cdlg rqdlg rvdlg');
+    dlg.setAttribute('aria-label', 'Submit your review');
+    dlg.appendChild(h('h2', '', 'Submit your review'));
+    var body = h('div', 'dbody');
+    body.appendChild(h('p', '', (n === 1 ? 'Your pending comment is' : 'Your ' + n + ' pending comments are') +
+      ' posted together, and ' + M.hostName + ' lets the author know once.'));
+    var ta = h('textarea');
+    ta.placeholder = 'Summary (optional, Markdown)';
+    ta.setAttribute('aria-label', 'Summary');
+    ta.dir = 'auto';
+    body.appendChild(ta);
+    var picks = h('div', 'rvpick');
+    picks.setAttribute('role', 'radiogroup');
+    picks.setAttribute('aria-label', 'Your verdict');
+    [
+      ['comment', 'Comment', 'Post the comments without approving.'],
+      ['approve', 'Approve', 'Post the comments and approve the changes.'],
+      ['request_changes', 'Request changes', 'Post the comments and block merging until you approve. You are added as a reviewer if you aren’t one.']
+    ].forEach(function (o, i) {
+      var lab = h('label', 'rvopt'), r = h('input');
+      r.type = 'radio'; r.name = 'verdict'; r.value = o[0]; r.checked = i === 0;
+      if (o[0] === 'approve' && ((M.approvals.userHasApproved) || !M.approvals.userCanApprove)) r.disabled = true;
+      lab.appendChild(r);
+      var txt = h('span');
+      txt.appendChild(h('b', '', o[1]));
+      txt.appendChild(h('span', 'rvwhy', o[2]));
+      lab.appendChild(txt);
+      picks.appendChild(lab);
+    });
+    body.appendChild(picks);
+    var err = h('div', 'err');
+    body.appendChild(err);
+    dlg.appendChild(body);
+    var row = h('div', 'row');
+    var drop = h('button', 'link danger rvdrop', 'Discard review');
+    var no = h('button', 'hbtn', 'Cancel'), ok = h('button', 'hbtn primary', 'Submit review');
+    drop.type = no.type = ok.type = 'button';
+    row.appendChild(drop); row.appendChild(no); row.appendChild(ok);
+    dlg.appendChild(row);
+    function close() { if (dlg.open && dlg.close) dlg.close(); else dlg.remove(); }
+    function busy(on) { ok.disabled = no.disabled = drop.disabled = on; }
+    function submit() {
+      var v = picks.querySelector('input:checked').value;
+      busy(true);
+      ok.textContent = 'Submitting…';
+      err.textContent = '';
+      post('/review', { verdict: v, body: ta.value.trim() }).then(function (r) {
+        close();
+        afterReview(r);
+        toast(v === 'request_changes' && !r.applied
+          ? 'Your comments are posted, but this ' + M.hostName + " can't mark them as requesting changes (that needs a newer " + M.hostName + ').'
+          : v === 'approve' ? 'Review submitted, and approved.' : v === 'request_changes' ? 'Review submitted: changes requested.' : 'Review submitted.');
+      }, function (e) {
+        err.textContent = e.message;
+        busy(false);
+        ok.textContent = 'Submit review';
+      });
+    }
+    function discard() {
+      confirmBox('Discard your review?', 'Your pending comments have not been posted. They will be gone for good.', 'Discard review').then(function (yes) {
+        if (!yes) return;
+        busy(true);
+        var ids = (DRAFTS || []).map(function (x) { return x.id; });
+        // One at a time: each deleted is gone from the page at once, so a failure leaves the rest to try again.
+        ids.reduce(function (p, id) {
+          return p.then(function () { return send('DELETE', '/drafts/' + id, {}).then(function () { dropDraft(id); }); });
+        }, Promise.resolve()).then(function () { close(); toast('Review discarded.'); }, function (e) {
+          err.textContent = e.message;
+          busy(false);
+        });
+      });
+    }
+    drop.addEventListener('click', discard);
+    no.addEventListener('click', close);
+    ok.addEventListener('click', submit);
+    ta.addEventListener('keydown', function (e) { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) submit(); });
+    dlg.addEventListener('keydown', function (e) { if (e.key === 'Escape') e.stopPropagation(); });
+    dlg.addEventListener('close', function () { dlg.remove(); });
+    document.body.appendChild(dlg);
+    if (dlg.showModal) dlg.showModal();
     ta.focus();
   });
 

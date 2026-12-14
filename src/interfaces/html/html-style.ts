@@ -167,7 +167,7 @@ export const STYLE = `
   body.mr-write .ocb .dl.del .lo:hover, body.mr-write .ocb .dl.del .ln:hover { background:var(--del-gut); color:var(--del-fg); }
   .ovact .nil { color:var(--muted); }
   #ovnew .composer { margin:0; max-width:none; }
-  #ovnew .composer .row .hbtn:not(.primary) { display:none; }
+  #ovnew .composer .row .hbtn.cbtn { display:none; }
   .ovsum { padding:14px 16px; display:flex; flex-direction:column; gap:10px; }
   .ovsum h3 { margin:0; font-size:14px; font-weight:600; color:var(--fg); }
   .ovsum .add, .ovsum .del { font-weight:600; }
@@ -541,6 +541,42 @@ export const STYLE = `
   .thread, .composer { margin:8px 16px 12px 116px; max-width:720px; border:1px solid var(--line); border-radius:4px; background:var(--panel);
                        font:14px/20px var(--sans); color:var(--fg); cursor:auto; }
   .thread.resolved { opacity:.65; }
+  /* Unresolved threads: how many, the next one, and resolved ones out of the way. */
+  .cbar { display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; font-size:13px; color:var(--muted); }
+  .cbar .cbn { margin-right:auto; } .cbar .cbn b { color:var(--fg); font-weight:600; }
+  .cbar label { display:inline-flex; align-items:center; gap:4px; cursor:pointer; }
+  body.hide-res .thread.resolved, body.hide-res .cpane .ref.resolved, body.hide-res #ovact li:has(> .thread.resolved) { display:none; }
+  footer.status .unres { color:var(--warn-fg, var(--fg)); }
+  .thread.flash { animation:tflash 1.2s ease-out; }
+  @keyframes tflash { from { box-shadow:0 0 0 3px var(--accent); } to { box-shadow:0 0 0 3px transparent; } }
+  @media (prefers-reduced-motion: reduce) { .thread.flash { animation:none; outline:2px solid var(--accent); } }
+  /* Your review: pending comments, and the dialog that submits them. */
+  .thread.pending, .note.pending { border-style:dashed; }
+  .note.pending { background:var(--side); }
+  .thread .note.pending { border-top:1px dashed var(--line-strong); }
+  .pill.pend { margin-left:4px; font-size:11px; vertical-align:1px; }
+  .note.pending .nact .link { font-size:13px; }
+  .composer .row .crsv { display:flex; align-items:center; gap:4px; margin-right:auto; font-size:13px; color:var(--muted); cursor:pointer; }
+  #review .rvn { margin-left:6px; padding:0 6px; border-radius:9px; background:var(--accent); color:#fff; font-style:normal; font-size:12px; }
+  .rvpick { display:flex; flex-direction:column; gap:8px; margin:12px 0 4px; }
+  .rvopt { display:flex; align-items:flex-start; gap:8px; cursor:pointer; }
+  .rvopt input { margin-top:3px; }
+  .rvopt b { display:block; font-weight:600; }
+  .rvopt .rvwhy { display:block; font-size:13px; color:var(--muted); }
+  .rvopt:has(input:disabled) { opacity:.5; cursor:default; }
+  .rvdlg .row .rvdrop { margin-right:auto; }
+  .link.danger { color:var(--del-fg); }
+  /* Written on an earlier version: says so, and shows the code it was about then. */
+  .tout { margin:12px 16px 0; border:1px solid var(--line); border-radius:4px; overflow:hidden; }
+  .tout .toh { display:flex; align-items:center; gap:8px; padding:4px 10px; font-size:13px; color:var(--muted); background:var(--side); }
+  .tout .toh .pill { flex:none; }
+  .tout .toc { margin:0; padding:2px 0; font:12px/18px var(--mono); border-top:1px solid var(--line); overflow-x:auto; }
+  .tout .tol { display:flex; white-space:pre; }
+  .tout .tol .ton { flex:none; width:44px; padding-right:8px; text-align:right; color:var(--faint); user-select:none; }
+  .tout .tol .tot { flex:1; padding-left:8px; unicode-bidi:plaintext; }
+  .tout .tol.here { background:var(--accent-bg); }
+  .tout .tol.here .ton { box-shadow:inset 3px 0 0 var(--accent); }
+  .tout .tom { padding:4px 10px; font-size:12px; color:var(--faint); border-top:1px solid var(--line); }
   /* Comments on a file as a whole: under its name, above its code. */
   .fcs { background:var(--side); border-bottom:1px solid var(--line); }
   .fcs:empty, .fsec.shut .fcs { display:none; }
