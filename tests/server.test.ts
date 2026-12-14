@@ -1071,6 +1071,58 @@ describe("diffmap service", () => {
     }
   });
 
+  it("shows each comment on code in the Overview with its lines, and goes back from Changes to the Overview", async () => {
+    const { html } = await openMap(await signIn());
+    const url = "http://map.test/team/api/-/merge_requests/42";
+    const { errors, window } = await runPage(html, { url, referrer: "http://map.test/groups/team/-/merge_requests?label_name[]=bug" });
+    expect(errors).toEqual([]);
+    const doc = window.document;
+    const until = async (ok: () => boolean) => {
+      for (let i = 0; i < 50 && !ok(); i++) await new Promise((r) => setTimeout(r, 10));
+    };
+
+    // The comment on src/auth.ts line 2: a small window on the file, with its line and the ones above it.
+    const win = doc.querySelector("#ovact .ocode")!;
+    expect(win.querySelector(".och")!.textContent).toBe("src/auth.ts" + "line 2");
+    const rows = [...win.querySelectorAll(".ocb .dl")];
+    expect(rows.length).toBeGreaterThan(1);
+    expect(rows.at(-1)!.classList.contains("here")).toBe(true);
+    expect(rows.at(-1)!.querySelector(".ln")!.textContent).toBe("2");
+    expect(win.querySelector("[id], .sym, .bl")).toBeNull(); // copies: no ids twice on the page, nothing to select
+
+    // On the Overview the way back goes to the list the reader came from.
+    const back = doc.querySelector<HTMLAnchorElement>(".hbtn.back")!;
+    expect(back.textContent).toBe("Merge requests");
+    expect(back.getAttribute("href")).toBe("/groups/team/-/merge_requests?label_name[]=bug");
+    // The code's keys do nothing while the code is hidden.
+    doc.dispatchEvent(new window.KeyboardEvent("keydown", { key: "v", bubbles: true }));
+    expect(doc.querySelector<HTMLInputElement>(".fv")!.checked).toBe(false);
+
+    // Clicking the window opens Changes, as a step the browser's Back returns from.
+    (win.querySelector(".ocb .dl.here .tx") as HTMLElement).click();
+    expect(doc.body.classList.contains("tab-ov")).toBe(false);
+    expect(window.location.hash).toBe("#changes");
+    expect(back.textContent).toBe("Overview");
+    expect(back.getAttribute("href")).toBe("/team/api/-/merge_requests/42");
+    window.history.back();
+    await until(() => doc.body.classList.contains("tab-ov"));
+    expect(doc.body.classList.contains("tab-ov")).toBe(true);
+    expect(back.textContent).toBe("Merge requests");
+
+    // In Changes, the button at the top left goes back to the Overview, not to the list.
+    doc.getElementById("tabch")!.click();
+    expect(doc.body.classList.contains("tab-ov")).toBe(false);
+    back.click();
+    await until(() => doc.body.classList.contains("tab-ov"));
+    expect(doc.body.classList.contains("tab-ov")).toBe(true);
+    expect(window.location.hash).toBe("");
+    // Forward is Changes again.
+    window.history.forward();
+    await until(() => !doc.body.classList.contains("tab-ov"));
+    expect(doc.body.classList.contains("tab-ov")).toBe(false);
+    window.close();
+  });
+
   it("signs out", async () => {
     const cookie = await signIn();
     const r = await fetch(base + "/auth/logout", { method: "POST", redirect: "manual", headers: { cookie } });

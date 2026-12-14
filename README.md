@@ -329,7 +329,8 @@ In full mode you can also:
   ("1 of 2 approvals").
 - **Overview and Changes:** a merge request opens on its **Overview** tab, like
   GitLab: the description, the activity (who approved, every comment; a comment
-  on code says where and goes there) and a box to comment on the whole merge
+  on code shows a small window on its file, its line and the lines above it, and
+  a click on it goes there in Changes) and a box to comment on the whole merge
   request. Under the description, one box like GitLab's merge widget: the pipeline,
   the approvals (how many more are needed, who approved), then merging. On the
   right: the stack, the changes in short with **Review changes**, then GitLab's
@@ -339,7 +340,12 @@ In full mode you can also:
   assignees, reviewers, labels or the milestone opens a list to pick from; **Apply**
   saves it in GitLab. The **Changes** tab is the map.
   A link to a line (`#…`) opens on Changes; the address ends in `#changes` while
-  Changes is open, so a reload or Back keeps it. The title goes to the Overview.
+  Changes is open, so a reload keeps it, and moving between the tabs is a step in
+  the browser's history: its Back goes from Changes to the Overview. The button at
+  the top left does the same: **‹ Overview** on Changes, **‹ Merge requests** on the
+  Overview, back to the list you came from (a group's, with its filters and page),
+  else the project's. The title goes to the Overview. While the Overview is shown,
+  the code's keys (N, P, V, C, ← →) do nothing.
   On Changes, the tabs, the title and the actions share one row, so the code gets
   the height of the window.
 - **Markdown:** the description and the comments are shown as GitLab shows them:

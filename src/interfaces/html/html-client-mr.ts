@@ -64,8 +64,9 @@ export const MR_CLIENT_SCRIPT = `
     return box;
   }
   function onFile(p) { return p.oldLine === null && p.newLine === null; }
-  function rowFor(p) {
-    var card = cardByPath[p.path];
+  /** The row of a comment's line: in this page, or in card (of a page loaded in the background). */
+  function rowFor(p, card) {
+    card = card || cardByPath[p.path];
     if (!card || onFile(p)) return null;
     var rows = qa('.code > .dl', card); // not the rows of "what changed since you viewed it"
     for (var i = 0; i < rows.length; i++) {
@@ -939,17 +940,63 @@ export const MR_CLIENT_SCRIPT = `
   /**
    * Show the Overview ("ov") or the code ("ch"). While the changes are still being got
    * ready, "ch" shows how far that is, and opens them (at pos, the line of a comment) once they are.
+   * The address says the tab, so a reload or a link someone is sent keeps it; moving to the
+   * other tab is a step in the browser's history ("push"), so its Back button returns to
+   * the tab before. "replace" only says where the page is; "none" is for a step the browser
+   * has taken already (Back or Forward).
    */
-  function setTab(which, pos) {
-    var ov = which === 'ov';
+  function setTab(which, pos, how) {
+    var ov = which === 'ov', was = document.body.classList.contains('tab-ov') ? 'ov' : 'ch';
     document.body.classList.toggle('tab-ov', ov);
     if (tov) tov.setAttribute('aria-selected', String(ov));
     if (tch) tch.setAttribute('aria-selected', String(!ov));
-    // The address says the tab, so a reload, Back, or a link someone is sent keeps it.
-    try { history.replaceState(history.state, '', location.pathname + location.search + (ov ? '' : '#changes')); } catch (e) { /* ignore */ }
+    var url = location.pathname + location.search + (ov ? '' : '#changes');
+    try {
+      if (how === 'push' && was !== which) history.pushState({ dmTab: which, dmFrom: was }, '', url);
+      else if (how !== 'none') history.replaceState(history.state && history.state.dmTab === which ? history.state : { dmTab: which }, '', url);
+    } catch (e) { /* ignore */ }
     retarget();
+    backLink();
     if (P) { if (ov) wantChanges = false; else openChanges(pos); }
   }
+  /** Back to the Overview: the browser's own Back when that is where the reader came from. */
+  function toOverview() {
+    if (history.state && history.state.dmTab === 'ch' && history.state.dmFrom === 'ov') history.back();
+    else setTab('ov', null, 'push');
+    var ovp = byId('ov');
+    if (ovp) ovp.scrollTop = 0;
+  }
+  window.addEventListener('popstate', function () {
+    // Only the tab's own steps: a link to a heading in the description changes the address too.
+    if (tov && tch && (!location.hash || location.hash === '#changes')) setTab(location.hash ? 'ch' : 'ov', null, 'none');
+  });
+
+  // ── the way back, at the top left: from Changes to the Overview, from the Overview to the list ──
+  // The list is the one the reader came from (a group's, or one with filters or on page 3),
+  // also through other merge requests opened from here (the stack); else the project's list.
+  var backA = document.querySelector('.hbtn.back'), BACK_KEY = 'diffmap:back:';
+  var listHref = backA ? backA.getAttribute('href') : '';
+  try {
+    var ref = document.referrer ? new URL(document.referrer) : null, keep = null, mr;
+    if (ref && ref.origin === location.origin) {
+      if (/\\/-\\/merge_requests\\/?$/.test(ref.pathname)) keep = ref.pathname + ref.search;
+      else if ((mr = /^(.*\\/-\\/merge_requests\\/[0-9]+)\\/?$/.exec(ref.pathname)) && '/api' + mr[1] !== M.apiBase) keep = sessionStorage.getItem(BACK_KEY + '/api' + mr[1]);
+    }
+    if (keep) sessionStorage.setItem(BACK_KEY + M.apiBase, keep);
+    listHref = keep || sessionStorage.getItem(BACK_KEY + M.apiBase) || listHref;
+  } catch (e) { /* keep the project's list */ }
+  function backLink() {
+    if (!backA) return;
+    var ov = document.body.classList.contains('tab-ov'), label = backA.lastChild;
+    backA.setAttribute('href', ov ? listHref : location.pathname + location.search);
+    backA.title = ov ? 'Back to the merge requests' : 'Back to the Overview of this merge request';
+    label.textContent = ov ? 'Merge requests' : 'Overview';
+  }
+  if (backA) backA.addEventListener('click', function (e) {
+    if (document.body.classList.contains('tab-ov') || e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+    e.preventDefault();
+    toOverview();
+  });
 
   // ── the changes, while they are got ready: the Overview works in the meantime ──
   // The page polls how far the download and analysis are. When they are done it loads the
@@ -1012,6 +1059,9 @@ export const MR_CLIENT_SCRIPT = `
       if (/<body class="[^"]*pending/.test(html)) { setTimeout(pollPrep, 900); return; }
       if (!/<body class="mr/.test(html)) throw new Error('the page could not be loaded. Reload the page.');
       prepared = { html: html, at: at, writes: w };
+      if (codeWaiting.length && window.DOMParser) {
+        try { fillCode(new DOMParser().parseFromString(html, 'text/html')); } catch (e) { /* the windows stay without code */ }
+      }
       var m = /aria-controls="work">Changes<em>([0-9]+)/.exec(html), n = byId('tabchn'), ovs = byId('ovstep');
       if (n) { n.className = ''; n.removeAttribute('title'); n.textContent = m ? m[1] : '✓'; }
       if (ovs) ovs.textContent = m ? 'Ready: ' + m[1] + (m[1] === '1' ? ' changed file' : ' changed files') : 'Ready';
@@ -1058,7 +1108,7 @@ export const MR_CLIENT_SCRIPT = `
     }
     if (!unsent.length) return go();
     confirmBox('Open the changes?', 'A reply or an edit you have not sent will be lost.', 'Open the changes').then(function (ok) {
-      if (ok) go(); else setTab('ov');
+      if (ok) go(); else if (history.state && history.state.dmFrom === 'ov') history.back(); else setTab('ov', null, 'replace');
     });
   }
   if (P) {
@@ -1070,19 +1120,18 @@ export const MR_CLIENT_SCRIPT = `
     if (retry) retry.addEventListener('click', function () { openChanges(); });
   }
   if (tov && tch) {
-    setTab(document.body.classList.contains('tab-ov') ? 'ov' : 'ch');
-    tov.addEventListener('click', function () { setTab('ov'); });
-    tch.addEventListener('click', function () { setTab('ch'); });
+    setTab(document.body.classList.contains('tab-ov') ? 'ov' : 'ch', null, 'replace');
+    tov.addEventListener('click', function () { if (!document.body.classList.contains('tab-ov')) toOverview(); });
+    tch.addEventListener('click', function () { setTab('ch', null, 'push'); });
     var go = byId('ovgo');
-    if (go) go.addEventListener('click', function () { setTab('ch'); });
+    if (go) go.addEventListener('click', function () { setTab('ch', null, 'push'); });
     // The title is the merge request's own page here: its Overview.
     var tt = byId('mrtitle');
     if (tt) tt.addEventListener('click', function (e) {
       if (e.button || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
       e.preventDefault();
-      setTab('ov');
-      var ovp = byId('ov');
-      if (ovp) ovp.scrollTop = 0;
+      if (document.body.classList.contains('tab-ov')) { var ovp = byId('ov'); if (ovp) ovp.scrollTop = 0; }
+      else toOverview();
     });
   }
   qa('#ov time[datetime]').forEach(function (t) { t.textContent = when(t.getAttribute('datetime')); });
@@ -1093,25 +1142,69 @@ export const MR_CLIENT_SCRIPT = `
   mirror();
 
   var act = byId('ovact');
-  /** One comment thread in the activity; one on code says where, and goes there. */
+  // ── a comment on code, in the activity: a small window on its line and the lines above it ──
+  var CODE_ABOVE = 3;
+  /** Copies of the line's row and the rows above it, without what makes rows of the code clickable. */
+  function codeWin(row) {
+    var rows = [row], at = row.previousElementSibling;
+    for (; at && rows.length <= CODE_ABOVE; at = at.previousElementSibling) {
+      if (at.classList.contains('dl')) rows.unshift(at); // not the gaps, threads and comment boxes between
+    }
+    var body = h('div', 'code ocb');
+    rows.forEach(function (r) {
+      var c = r.cloneNode(true);
+      ['id', 'title', 'data-sel', 'data-defs'].forEach(function (a) { c.removeAttribute(a); });
+      c.className = 'dl ' + (r.classList.contains('add') ? 'add' : r.classList.contains('del') ? 'del' : 'ctx') + (r === row ? ' here' : '');
+      qa('.bl', c).forEach(function (x) { x.remove(); });
+      qa('.sym', c).forEach(function (x) { x.classList.remove('sym', 'cur', 'land'); x.removeAttribute('data-k'); x.removeAttribute('data-def'); });
+      body.appendChild(c);
+    });
+    return body;
+  }
+  // While the changes are got ready the code isn't on the page: these windows wait for it.
+  var codeWaiting = [];
+  function fillCode(doc) {
+    var cards = {};
+    qa('.fsec', doc).forEach(function (c) { cards[c.getAttribute('data-path')] = c; });
+    codeWaiting.forEach(function (w) {
+      var row = cards[w.p.path] && rowFor(w.p, cards[w.p.path]);
+      if (row) w.box.appendChild(codeWin(row));
+    });
+    codeWaiting = [];
+  }
+  /** One comment thread in the activity; one on code says where, shows it, and goes there. */
   function ovAdd(d) {
     if (!act) return;
     var empty = act.querySelector('li.nil');
     if (empty) empty.remove();
     var li = h('li'), t = threadEl(d);
     if (d.position) {
-      var where = h('span', 'where', 'on ');
-      var b = h('button', '', G.lp(d.position.path) + (onFile(d.position) ? '' : ':' + (d.position.newLine !== null ? d.position.newLine : d.position.oldLine)));
-      b.type = 'button';
-      b.addEventListener('click', function () {
-        setTab('ch', d.position);
-        var target = rowFor(d.position) || cardByPath[d.position.path];
+      var p = d.position, line = onFile(p) ? null : p.newLine !== null ? p.newLine : p.oldLine;
+      var box = h('div', 'ocode'), head = h('button', 'och');
+      head.type = 'button';
+      head.title = 'Open ' + (line === null ? 'this file' : 'this line') + ' in Changes';
+      head.appendChild(h('span', 'ocp', G.lp(p.path)));
+      if (line !== null) head.appendChild(h('span', 'ocl', 'line ' + line));
+      var goThere = function () {
+        setTab('ch', p, 'push');
+        var target = rowFor(p) || cardByPath[p.path];
         if (!target) return;
         G.setShut(target.closest('.fsec'), false);
         G.reveal(target);
+      };
+      head.addEventListener('click', goThere);
+      box.appendChild(head);
+      if (line !== null) {
+        var row = rowFor(p);
+        if (row) box.appendChild(codeWin(row));
+        else if (P) codeWaiting.push({ box: box, p: p });
+      }
+      // A click on the code goes there too, unless it selects some of it to copy.
+      box.addEventListener('click', function (e) {
+        if (!e.target.closest('.ocb') || (window.getSelection && window.getSelection().toString())) return;
+        goThere();
       });
-      where.appendChild(b);
-      t.insertBefore(where, t.firstChild);
+      t.insertBefore(box, t.firstChild);
     }
     li.appendChild(t);
     act.appendChild(li);
@@ -1439,7 +1532,7 @@ export const MR_CLIENT_SCRIPT = `
           var b = h('button', 'mono', G.lp(f));
           b.type = 'button';
           b.title = 'Show its changes';
-          b.addEventListener('click', function () { setTab('ch'); G.setShut(card, false); G.reveal(card); });
+          b.addEventListener('click', function () { setTab('ch', null, 'push'); G.setShut(card, false); G.reveal(card); });
           li.appendChild(b);
         } else li.appendChild(h('span', 'mono', G.lp(f)));
         ul.appendChild(li);
@@ -1460,7 +1553,7 @@ export const MR_CLIENT_SCRIPT = `
       p = h('button', 'pill bad cfpill', 'Merge conflicts');
       p.type = 'button';
       p.title = 'Show the conflicts in the Overview';
-      p.addEventListener('click', function () { setTab('ov'); if (mbox) mbox.scrollIntoView({ block: 'center' }); });
+      p.addEventListener('click', function () { setTab('ov', null, 'push'); if (mbox) mbox.scrollIntoView({ block: 'center' }); });
       m.appendChild(p);
     } else if (!on && p) p.remove();
   }

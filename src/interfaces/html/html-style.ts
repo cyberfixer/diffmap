@@ -146,9 +146,25 @@ export const STYLE = `
   .ovact .ok { flex:none; width:24px; height:24px; border-radius:50%; display:inline-flex; align-items:center; justify-content:center; background:var(--ok-bg); color:var(--ok-fg); }
   .ovact .ok svg { width:14px; height:14px; fill:none; stroke:currentColor; stroke-width:2.6; stroke-linecap:round; stroke-linejoin:round; }
   .ovact .thread { margin:0; max-width:none; }
-  .ovact .where { display:block; padding:10px 16px 0; font-size:13px; color:var(--muted); }
-  .ovact .where button { border:0; background:none; padding:0; color:var(--accent); font:13px var(--mono); cursor:pointer; }
-  .ovact .where button:hover { text-decoration:underline; }
+  /* A comment on code: a small window on its file, its line and the lines above it. */
+  .ocode { margin:12px 16px 0; border:1px solid var(--line); border-radius:4px; overflow:hidden; background:var(--panel); }
+  .och { display:flex; align-items:center; gap:10px; width:100%; min-height:34px; padding:6px 12px; border:0; background:var(--side);
+         color:var(--fg); font:12.5px var(--mono); text-align:left; cursor:pointer; }
+  .ocode:has(.ocb) .och { border-bottom:1px solid var(--line); }
+  .och:hover .ocp { color:var(--accent); text-decoration:underline; }
+  .och .ocp { min-width:0; overflow-wrap:anywhere; }
+  .och .ocl { flex:none; margin-left:auto; color:var(--muted); font-family:var(--sans); }
+  .ocb { padding:2px 0; cursor:pointer; }
+  [data-style="xcode"] .ocb { background:var(--xc-bg); }
+  .ocb .dl .lo, .ocb .dl .ln { width:44px; }
+  .ocb .dl.here .lo { box-shadow:inset 3px 0 0 var(--accent); }
+  .ocb .dl.ctx.here { background:var(--accent-bg); }
+  /* Its line numbers go to the line, like the rest of it; they don't start a comment. */
+  body.mr-write .ocb .dl .lo, body.mr-write .ocb .dl .ln, body.mr-write .ocb .dl .sg { cursor:pointer; }
+  body.mr-write .ocb .dl:hover .sg::after { content:none; }
+  body.mr-write .ocb .dl.ctx .lo:hover, body.mr-write .ocb .dl.ctx .ln:hover { background:transparent; color:var(--faint); }
+  body.mr-write .ocb .dl.add .lo:hover, body.mr-write .ocb .dl.add .ln:hover { background:var(--add-gut); color:var(--add-fg); }
+  body.mr-write .ocb .dl.del .lo:hover, body.mr-write .ocb .dl.del .ln:hover { background:var(--del-gut); color:var(--del-fg); }
   .ovact .nil { color:var(--muted); }
   #ovnew .composer { margin:0; max-width:none; }
   #ovnew .composer .row .hbtn:not(.primary) { display:none; }
