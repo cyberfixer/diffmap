@@ -82,6 +82,15 @@ export interface MergeRequestFilters {
   notAssignee?: string;
   reviewer?: string | AnyOrNone;
   notReviewer?: string;
+  /** Approved by this person; or none (no approvals yet) / any (at least one). */
+  approvedBy?: string | AnyOrNone;
+  /** Not (yet) approved by this person. */
+  notApprovedBy?: string;
+  /**
+   * Whether the signed-in person approved it (yes) or not (no). The list's own buttons;
+   * becomes approvedBy / notApprovedBy before GitLab is asked.
+   */
+  myApproval?: "yes" | "no";
   /** Has all of these labels; or ["none"] / ["any"]. */
   labels?: string[];
   /** Has none of these labels. */

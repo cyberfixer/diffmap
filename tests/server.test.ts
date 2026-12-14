@@ -983,6 +983,33 @@ describe("diffmap service", () => {
     expect((await get(`${api}/counts`)).status).toBe(401);
   });
 
+  it("filters by whether I approved, with two buttons", async () => {
+    const cookie = await signIn();
+    const list = "/team/api/-/merge_requests";
+    const all = await (await get(`${list}?author_username=sara`, cookie)).text();
+    expect(all).toContain(`<a href="${list}?sort=updated&amp;author_username=sara&amp;my_approval=yes" role="button" aria-pressed="false"`);
+    expect(all).toContain(`<a href="${list}?sort=updated&amp;author_username=sara&amp;my_approval=no" role="button" aria-pressed="false"`);
+
+    // Not approved by me.
+    const no = await (await get(`${list}?author_username=sara&my_approval=no`, cookie)).text();
+    expect((asked.mergeRequests.at(-1) as { filters: unknown }).filters).toEqual({ author: "sara", notApprovedBy: "ali" });
+    // Pressed; a second click shows all again, and the other button swaps.
+    expect(no).toContain(`<a href="${list}?sort=updated&amp;author_username=sara" role="button" aria-pressed="true"`);
+    expect(no).toContain(`<a href="${list}?sort=updated&amp;author_username=sara&amp;my_approval=yes" role="button" aria-pressed="false"`);
+    // The search bar keeps it as it searches; in GitLab it is GitLab's own filter.
+    expect(no).toContain('<input type="hidden" name="my_approval" value="no">');
+    expect(no).toContain("not%5Bapproved_by_usernames%5D%5B%5D=ali");
+
+    // Approved by me.
+    const yes = await (await get(`${list}?my_approval=yes`, cookie)).text();
+    expect((asked.mergeRequests.at(-1) as { filters: unknown }).filters).toEqual({ approvedBy: "ali" });
+    expect(yes).toContain("approved_by_usernames%5B%5D=ali");
+
+    // The tabs' counts ask the same.
+    await get("/api/team/api/-/merge_requests/counts?my_approval=no", cookie);
+    expect(asked.notes.at(-1)).toEqual({ counts: { notApprovedBy: "ali" } });
+  });
+
   it("refuses projects bigger than 10 GB", async () => {
     const cookie = await signIn();
     // Their list says so, and sends the merge requests to GitLab instead.

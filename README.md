@@ -225,6 +225,12 @@ their colours, its milestones, branches as you type, reactions, or a day. Where 
 makes sense, *None* and *Any* are offered too. Each filter becomes a token in the
 bar; anything else you type is searched for in titles and descriptions.
 
+- **Approved by me** / **Not approved by me**, next to the bar, show only the merge
+  requests you approved, or only the ones you haven't; click again to show all.
+  GitLab's API can't filter by who *hasn't* approved, so for that diffmap asks for
+  the ones you approved and leaves them out. (On GitLab FOSS, which ignores approval
+  filters, it checks each merge request's approvals instead: slower, and the tabs
+  show no counts.)
 - The keyboard works throughout: ↑ ↓ and Enter pick, Esc goes back, Backspace in
   an empty bar takes the last token back to change it, and typing a filter's name
   with `:` (`author:`, `label:`) picks it. `/` jumps to the bar.

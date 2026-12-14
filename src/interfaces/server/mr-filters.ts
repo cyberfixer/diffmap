@@ -43,6 +43,8 @@ export function readFilters(params: URLSearchParams): MergeRequestFilters {
     const not = first(params, `not[${who}_username]`);
     if (!isSpecial(special(not))) put(who === "assignee" ? "notAssignee" : "notReviewer", not);
   }
+  const mine = (params.get("my_approval") ?? "").toLowerCase();
+  if (mine === "yes" || mine === "no") f.myApproval = mine;
   const labels = (...names: string[]) =>
     [...new Set(names.flatMap((n) => params.getAll(n)).map(clean).map(special).filter((l) => l && !l.includes(",")))].slice(0, 20);
   put("labels", labels("label_name[]", "label_name", "label"));
@@ -95,6 +97,9 @@ export function filterParams(f: MergeRequestFilters): [string, string][] {
     if (v) out.push(isSpecial(v) ? [`${who}_id`, gl(v)] : [`${who}_username`, v]);
     add(`not[${who}_username]`, who === "assignee" ? f.notAssignee : f.notReviewer);
   }
+  // Only in the link to GitLab: there "my approval" is one of these (see withMe).
+  add("approved_by_usernames[]", f.approvedBy);
+  add("not[approved_by_usernames][]", f.notApprovedBy);
   for (const l of f.labels ?? []) out.push(["label_name[]", gl(l)]);
   for (const l of f.notLabels ?? []) out.push(["not[label_name][]", l]);
   if (f.milestone) add("milestone_title", gl(f.milestone));
@@ -108,6 +113,7 @@ export function filterParams(f: MergeRequestFilters): [string, string][] {
   add("created_before", f.createdBefore);
   add("updated_after", f.updatedAfter);
   add("updated_before", f.updatedBefore);
+  add("my_approval", f.myApproval);
   return out;
 }
 
@@ -147,11 +153,16 @@ export function filterTokens(f: MergeRequestFilters): FilterToken[] {
   return t;
 }
 
-/** "me" turned into the signed-in person's username, for asking GitLab. */
+/**
+ * "me" turned into the signed-in person's username, for asking GitLab; and "my
+ * approval" into approved, or not approved, by them.
+ */
 export function withMe(f: MergeRequestFilters, username: string): MergeRequestFilters {
   const me = (v: string | undefined) => (v === "me" ? username : v);
-  const out = { ...f };
+  const { myApproval, ...out } = f;
   for (const k of ["author", "notAuthor", "assignee", "notAssignee", "reviewer", "notReviewer"] as const) if (out[k]) out[k] = me(out[k]);
+  if (myApproval === "yes") out.approvedBy = username;
+  if (myApproval === "no") out.notApprovedBy = username;
   return out;
 }
 

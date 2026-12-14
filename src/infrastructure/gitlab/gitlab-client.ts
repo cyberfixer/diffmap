@@ -181,6 +181,9 @@ const MR_ORDER: Record<MergeRequestOrder, [string, string]> = {
   title_desc: ["title", "desc"],
 };
 
+/** The most merge requests looked through for one page of a list GitLab can't filter itself ("not approved by"). */
+const MAX_SCAN = 1000;
+
 /** GitLab's spelling of "none" and "any" in filters. */
 const anyOrNone = (v: string): string | null => (v === "none" ? "None" : v === "any" ? "Any" : null);
 
@@ -198,6 +201,8 @@ export function mergeRequestFilterQuery(f: MergeRequestFilters): [string, string
   // "None" and "Any" go by id; GitLab takes a username only for a real person.
   if (f.assignee) q.push(anyOrNone(f.assignee) ? ["assignee_id", anyOrNone(f.assignee)!] : ["assignee_username", f.assignee]);
   if (f.reviewer) q.push(anyOrNone(f.reviewer) ? ["reviewer_id", anyOrNone(f.reviewer)!] : ["reviewer_username", f.reviewer]);
+  if (f.approvedBy) q.push(anyOrNone(f.approvedBy) ? ["approved_by_ids", anyOrNone(f.approvedBy)!] : ["approved_by_usernames[]", f.approvedBy]);
+  // notApprovedBy is not here: GitLab's REST API has no such filter, so the client applies it itself.
   if (f.labels?.length) {
     const special = f.labels.length === 1 ? anyOrNone(f.labels[0]) : null;
     q.push(["labels", special ?? f.labels.join(",")]);
@@ -376,6 +381,9 @@ export class GitLabClient implements MergeRequestHostPort {
     /** CI job that builds the index, and the artifact file it saves. */
     private readonly indexJob = { name: "diffmap-index", artifact: "index.scip" },
   ) {}
+
+  /** Per project or group list: whether GitLab filters by approver there (see filtersByApprover). */
+  private readonly approverFilter = new Map<string, boolean>();
 
   private mrPath(projectPath: string, iid: number): string {
     return `/projects/${encodeURIComponent(projectPath)}/merge_requests/${iid}`;
@@ -580,6 +588,7 @@ export class GitLabClient implements MergeRequestHostPort {
     at: string,
     opts: { state?: MergeRequestState; search?: string; page?: number; perPage?: number; order?: MergeRequestOrder; filters?: MergeRequestFilters },
   ): Promise<Page<MergeRequestSummary>> {
+    if (opts.filters?.notApprovedBy) return this.notApprovedAt(at, opts, opts.filters.notApprovedBy);
     const [orderBy, sort] = MR_ORDER[opts.order ?? "updated"];
     const q = new URLSearchParams({
       state: opts.state ?? "opened",
@@ -593,8 +602,95 @@ export class GitLabClient implements MergeRequestHostPort {
     return this.page<GlMergeRequest, MergeRequestSummary>(`${at}/merge_requests?${q}`, opts.page ?? 1, toMergeRequestSummary);
   }
 
+  /**
+   * The merge requests that `username` has not approved, a page of them. GitLab's
+   * REST API filters by who approved but not by who didn't, so: ask for the ones
+   * they approved (same filters), and leave those out of the list as it walks.
+   * A GitLab that can't filter by approver at all (GitLab FOSS ignores the filter)
+   * gets each merge request's approvals asked for instead.
+   */
+  private async notApprovedAt(
+    at: string,
+    opts: { state?: MergeRequestState; search?: string; page?: number; perPage?: number; order?: MergeRequestOrder; filters?: MergeRequestFilters },
+    username: string,
+  ): Promise<Page<MergeRequestSummary>> {
+    const { notApprovedBy: _, ...rest } = opts.filters ?? {};
+    const page = opts.page ?? 1;
+    const perPage = opts.perPage ?? 20;
+    const key = (m: MergeRequestSummary) => `${m.projectPath}!${m.iid}`;
+    const byGitLab = await this.filtersByApprover(at, username);
+    let approved: Set<string> | null = null;
+    if (byGitLab) {
+      approved = new Set();
+      for (let p = 1; p <= MAX_SCAN / 100; p++) {
+        const got = await this.mergeRequestsAt(at, { ...opts, filters: { ...rest, approvedBy: username }, page: p, perPage: 100 });
+        for (const m of got.items) approved.add(key(m));
+        if (!got.hasMore) break;
+      }
+    }
+    // Walk the list in big pages until this page, and one more, are known.
+    const step = byGitLab ? 100 : Math.max(perPage, 20);
+    const want = page * perPage + 1;
+    const kept: MergeRequestSummary[] = [];
+    let more = true;
+    for (let p = 1; more && kept.length < want && (p - 1) * step < MAX_SCAN; p++) {
+      const got = await this.mergeRequestsAt(at, { ...opts, filters: rest, page: p, perPage: step });
+      more = got.hasMore;
+      if (approved) kept.push(...got.items.filter((m) => !approved.has(key(m))));
+      else kept.push(...(await this.notApprovedOf(got.items, username)));
+    }
+    return { items: kept.slice((page - 1) * perPage, page * perPage), page, hasMore: kept.length > page * perPage };
+  }
+
+  /** Of these merge requests, the ones `username` has not approved, asked of each (a few at a time). */
+  private async notApprovedOf(items: MergeRequestSummary[], username: string): Promise<MergeRequestSummary[]> {
+    const who = username.toLowerCase();
+    const out: MergeRequestSummary[] = [];
+    for (let i = 0; i < items.length; i += 10) {
+      const batch = items.slice(i, i + 10);
+      const done = await Promise.all(
+        batch.map((m) =>
+          m.projectPath
+            ? this.getApprovals(m.projectPath, m.iid).then((a) => a.approvedBy.some((u) => u.username.toLowerCase() === who)).catch(() => false)
+            : Promise.resolve(false),
+        ),
+      );
+      out.push(...batch.filter((_, j) => !done[j]));
+    }
+    return out;
+  }
+
+  /**
+   * Whether this GitLab filters merge requests by who approved them: true when the
+   * first one it gives for `username` was approved by them (or it gives none). GitLab
+   * FOSS doesn't know the filter and gives every merge request instead.
+   */
+  private async filtersByApprover(at: string, username: string): Promise<boolean> {
+    const known = this.approverFilter.get(at);
+    if (known !== undefined) return known;
+    const q = new URLSearchParams({ state: "all", per_page: "1", "approved_by_usernames[]": username });
+    const [first] = (await this.call<GlMergeRequest[]>("GET", `${at}/merge_requests?${q}`)).map(toMergeRequestSummary);
+    const works =
+      !first?.projectPath ||
+      (await this.getApprovals(first.projectPath, first.iid)
+        .then((a) => a.approvedBy.some((u) => u.username.toLowerCase() === username.toLowerCase()))
+        .catch(() => true));
+    this.approverFilter.set(at, works);
+    return works;
+  }
+
   /** How many merge requests each state holds under `/projects/<id>` or `/groups/<id>`. */
   private async countAt(at: string, filters: MergeRequestFilters): Promise<MergeRequestCounts> {
+    if (filters.notApprovedBy) {
+      // All of them, less the ones they approved; unknown where GitLab can't tell who approved.
+      const { notApprovedBy: who, ...rest } = filters;
+      const unknown = { opened: null, merged: null, closed: null, all: null };
+      if (!(await this.filtersByApprover(at, who))) return unknown;
+      const [all, approved] = await Promise.all([this.countAt(at, rest), this.countAt(at, { ...rest, approvedBy: who })]);
+      return Object.fromEntries(
+        (Object.keys(all) as MergeRequestState[]).map((s) => [s, all[s] === null || approved[s] === null ? null : Math.max(0, all[s]! - approved[s]!)]),
+      ) as MergeRequestCounts;
+    }
     const states: MergeRequestState[] = ["opened", "merged", "closed", "all"];
     const counts = await Promise.all(
       states.map(async (state) => {
