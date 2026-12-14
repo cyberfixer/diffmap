@@ -6,7 +6,7 @@ import type { AnalysisResult } from "../src/domain/analysis-result.js";
 const mrOf = (iid: number, bytes: number | null = 1): MergeRequestInfo => ({
   projectPath: "team/api", iid, title: `MR ${iid}`, webUrl: "w", state: "opened", author: { name: "S", username: "s" },
   sourceBranch: `b${iid}`, targetBranch: "main", diffRefs: { baseSha: `base${iid}`, headSha: `head${iid}`, startSha: `base${iid}` },
-  cloneUrl: "", repositoryBytes: bytes,
+  cloneUrl: "", fetchRef: `refs/merge-requests/${iid}/head`, gitUser: "oauth2", repositoryBytes: bytes,
 });
 
 const until = async (ok: () => boolean) => {

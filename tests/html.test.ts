@@ -4,6 +4,7 @@ import { STYLE } from "../src/interfaces/html/html-style.js";
 import { XCODE_DARK, XCODE_LIGHT, XCODE_STYLE } from "../src/interfaces/html/xcode-style.js";
 import { TreeSitterEngine } from "../src/infrastructure/parsers/tree-sitter/engine.js";
 import { TreeSitterHighlighter } from "../src/infrastructure/parsers/tree-sitter/tree-sitter-highlighter.js";
+import { runPage, scriptSyntaxErrors } from "./fixtures/browser.js";
 import type { AnalysisResult } from "../src/domain/analysis-result.js";
 import type { GraphNode } from "../src/domain/graph.js";
 import type { DiffLine } from "../src/domain/symbol.js";
@@ -133,6 +134,16 @@ describe("renderHtml", () => {
     const none = renderHtml({ base: sha("a"), head: sha("b"), symbols: [], nodes: [], edges: [], files: [] });
     expect(none).not.toContain('id="tourbtn"');
     expect(none).not.toContain("diffmap:tour:v1");
+  });
+
+  it("has scripts that parse and run without errors, with or without changes", async () => {
+    const none = renderHtml({ base: sha("a"), head: sha("b"), symbols: [], nodes: [], edges: [], files: [] });
+    for (const html of [renderHtml(result), none]) {
+      expect(scriptSyntaxErrors(html)).toEqual([]);
+      const { errors, window } = await runPage(html, { url: "file:///tmp/report.html" });
+      expect(errors).toEqual([]);
+      window.close();
+    }
   });
 
   it("tracks 'viewed' per file, not 'approved'", () => {

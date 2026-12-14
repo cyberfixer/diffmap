@@ -63,7 +63,7 @@ export function markdownHtml(src: string, links: MarkdownLinks = {}): string {
       return t ? hold(anchor(t, esc(url))) : m;
     });
     // ![alt](src) and [text](href "title")
-    s = s.replace(/(!?)\[((?:[^\[\]\u0000]|\[[^\[\]]*\])*)\]\(\s*(<[^>]*>|[^\s()]*(?:\([^\s()]*\)[^\s()]*)*)(?:\s+"([^"]*)")?\s*\)/g,
+    s = s.replace(/(!?)\[((?:[^[\]\u0000]|\[[^[\]]*\])*)\]\(\s*(<[^>]*>|[^\s()]*(?:\([^\s()]*\)[^\s()]*)*)(?:\s+"([^"]*)")?\s*\)/g,
       (m, bang: string, label: string, url: string, title?: string) => {
         const t = target(url);
         if (!t) return m;
@@ -84,7 +84,7 @@ export function markdownHtml(src: string, links: MarkdownLinks = {}): string {
       .replace(/(^|[^\w])_(?=[^\s_])([\s\S]*?[^\s_])_(?!\w)/g, "$1<em>$2</em>")
       .replace(/~~(?=\S)([\s\S]*?\S)~~/g, "<del>$1</del>");
     // GitLab references within the project: !12 (in diffmap) and #12 (an issue, on GitLab).
-    s = s.replace(/(^|[\s(\[])([!#])(\d+)\b/g, (m, before: string, kind: string, n: string) => {
+    s = s.replace(/(^|[\s([])([!#])(\d+)\b/g, (m, before: string, kind: string, n: string) => {
       if (kind === "!" && mrBase) return before + hold(`<a href="${esc(mrBase)}/${n}" class="mdref">!${n}</a>`);
       if (kind === "#" && project) return before + hold(anchor({ href: `${project}/-/issues/${n}`, inside: false }, `#${n}`));
       return m;

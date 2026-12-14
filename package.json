@@ -15,7 +15,7 @@
   ],
   "type": "module",
   "engines": {
-    "node": ">=20"
+    "node": ">=22"
   },
   "bin": {
     "diffmap": "bin/diffmap.js"
@@ -24,7 +24,8 @@
   "scripts": {
     "build": "tsc",
     "test": "vitest run",
-    "typecheck": "tsc --noEmit",
+    "typecheck": "tsc -p tsconfig.eslint.json",
+    "lint": "eslint .",
     "start": "node dist/server.js"
   },
   "dependencies": {
@@ -32,12 +33,18 @@
     "@fontsource/jetbrains-mono": "^5.3.1",
     "parse-diff": "^0.11.1",
     "tree-sitter-wasms": "^0.1.13",
-    "ts-morph": "^24.0.0",
+    "ts-morph": "^28.0.0",
     "web-tree-sitter": "^0.25.10"
   },
   "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/jsdom": "^30.0.0",
     "@types/node": "^22.0.0",
+    "eslint": "^10.17.0",
+    "globals": "^17.15.0",
+    "jsdom": "^31.3.0",
     "typescript": "^5.7.0",
-    "vitest": "^3.0.0"
+    "typescript-eslint": "^8.75.0",
+    "vitest": "^5.1.2"
   }
 }

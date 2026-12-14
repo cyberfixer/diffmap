@@ -43,7 +43,7 @@ export const FONTS_LINK = `<link rel="stylesheet" href="/fonts/fonts.css">`;
  * when signed in, who you are), then the page. "center" is a small card in the
  * middle (sign-in, progress, errors); "top" a list page; "page" a wide page of its own.
  */
-export function shell(title: string, body: string, maxWidth = 520, align: "center" | "top" | "page" = "center", me = ""): string {
+export function shell(title: string, body: string, maxWidth = 520, align: "center" | "top" | "page" = "center", me = "", side = ""): string {
   return `<!doctype html>
 <html lang="en">
 <head>
@@ -98,10 +98,12 @@ ${FONTS_LINK}
   .info { padding:10px 12px; border-radius:4px; background:var(--accent-bg); color:var(--fg); }
   a { color:var(--accent); text-decoration:none; }
   a:hover { text-decoration:underline; }
-${align === "top" ? LIST_STYLE + BADGE_STYLE + FILTER_BAR_STYLE : ""}
+${align === "top" ? LIST_STYLE + BADGE_STYLE + FILTER_BAR_STYLE : ""}${side ? SIDE_STYLE : ""}
 </style>
 </head>
-<body><header class="topbar"><a class="home" href="/" title="All projects">${LOGO}<span>diffmap</span></a><span class="sp"></span>${THEME_BUTTON}${me}</header><main class="${align}">${body}</main></body>
+<body><header class="topbar"><a class="home" href="/" title="All projects">${LOGO}<span>diffmap</span></a><span class="sp"></span>${THEME_BUTTON}${me}</header>${
+    side ? `<div class="layout">${side}<main class="${align}">${body}</main></div>` : `<main class="${align}">${body}</main>`
+  }</body>
 </html>`;
 }
 
@@ -235,6 +237,76 @@ const LIST_STYLE = `
     .search { flex-direction:column; }
     .topbar .me .un { display:none; }
   }`;
+
+/** The left sidebar of a group or project, like GitLab's: what it is, then its pages. */
+const SIDE_STYLE = `
+  .layout { display:flex; align-items:flex-start; min-height:calc(100vh - 49px); }
+  .layout > main { flex:1; min-width:0; }
+  .sidenav { flex:none; width:256px; position:sticky; top:0; align-self:stretch; max-height:100vh; overflow-y:auto;
+             padding:8px; background:var(--side); border-right:1px solid var(--line); }
+  .sidenav .ctx { display:flex; align-items:center; gap:10px; padding:8px; margin-bottom:4px; border-radius:4px; color:var(--fg);
+                  font-weight:600; text-decoration:none; overflow-wrap:anywhere; }
+  .sidenav .ctx:hover { background:var(--hover); text-decoration:none; }
+  .sidenav .ctx .ic { flex:none; width:32px; height:32px; display:flex; align-items:center; justify-content:center; border-radius:4px;
+                      background:var(--av5b); color:var(--av5f); font-size:14px; font-weight:600; }
+  .sidenav .ctx .ic[data-t="0"] { background:var(--av0b); color:var(--av0f); } .sidenav .ctx .ic[data-t="1"] { background:var(--av1b); color:var(--av1f); }
+  .sidenav .ctx .ic[data-t="2"] { background:var(--av2b); color:var(--av2f); } .sidenav .ctx .ic[data-t="3"] { background:var(--av3b); color:var(--av3f); }
+  .sidenav .ctx .ic[data-t="4"] { background:var(--av4b); color:var(--av4f); }
+  .sidenav .ctx .k { display:block; font-size:12px; font-weight:400; color:var(--muted); line-height:16px; }
+  .sidenav ul { list-style:none; margin:0; padding:0; display:flex; flex-direction:column; gap:2px; }
+  .sidenav li.sep { height:1px; margin:6px 8px; background:var(--line); }
+  .sidenav ul a { position:relative; display:flex; align-items:center; gap:10px; min-height:32px; padding:6px 8px; border-radius:4px;
+                  color:var(--text); text-decoration:none; }
+  .sidenav ul a:hover { background:var(--hover); color:var(--fg); text-decoration:none; }
+  .sidenav ul a[aria-current="page"] { background:var(--hover); color:var(--fg); font-weight:600; }
+  .sidenav ul a[aria-current="page"]::before { content:""; position:absolute; left:0; top:6px; bottom:6px; width:3px; border-radius:2px; background:var(--confirm); }
+  .sidenav ul a:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
+  .sidenav ul svg { flex:none; width:16px; height:16px; color:var(--muted); }
+  .sidenav ul a[aria-current="page"] svg { color:var(--fg); }
+  .sidenav .lbl { flex:1; min-width:0; }
+  .sidenav .cnt:empty { display:none; }
+  .sidenav .cnt { padding:0 6px; border-radius:999px; background:var(--line); color:var(--text); font-size:12px; font-weight:500; line-height:18px; }
+  @media (max-width:860px) {
+    .layout { display:block; min-height:0; }
+    .sidenav { position:static; width:auto; max-height:none; display:flex; align-items:center; gap:4px 8px; flex-wrap:wrap;
+               border-right:0; border-bottom:1px solid var(--line); }
+    .sidenav .ctx { margin:0; }
+    .sidenav ul { flex-direction:row; flex-wrap:wrap; }
+    .sidenav li.sep { display:none; }
+    .sidenav ul a[aria-current="page"]::before { left:8px; right:8px; top:auto; bottom:0; width:auto; height:2px; }
+  }`;
+
+const OVERVIEW_ICON = `<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path></svg>`;
+
+/**
+ * The left sidebar of a group or a project, like GitLab's: the group or project at
+ * the top, then its pages (the group's overview, the merge requests), then GitLab.
+ */
+export function sideNav(
+  host: HostProfile,
+  at: { kind: "group" | "project"; path: string; name: string; webUrl: string },
+  current: "overview" | "mrs",
+): string {
+  const mrsHref = at.kind === "group" ? host.groupListPathFor(at.path) : host.projectPathFor(at.path);
+  const home = at.kind === "group" ? host.groupPathFor(at.path) : mrsHref;
+  const item = (href: string, icon: string, label: string, here: boolean, extra = "") =>
+    `<li><a href="${esc(href)}"${here ? ` aria-current="page"` : ""}>${icon}<span class="lbl">${label}</span>${extra}</a></li>`;
+  const items = [
+    at.kind === "group" ? item(host.groupPathFor(at.path), OVERVIEW_ICON, "Group overview", current === "overview") : "",
+    item(
+      mrsHref,
+      MR_ICON,
+      `${cap(host.reviewName)}s`,
+      current === "mrs",
+      current === "mrs" ? `<span class="cnt" data-count="opened" title="Open ${host.reviewName}s"></span>` : "",
+    ),
+    `<li class="sep" role="separator"></li>`,
+    item(at.webUrl, EXT_ICON, `Open in ${host.name}`, false),
+  ].join("");
+  return `<aside class="sidenav" aria-label="${at.kind === "group" ? "Group" : "Project"}"><a class="ctx" href="${esc(home)}">${letterIcon(at.name, at.path)}<span><span class="k">${
+    at.kind === "group" ? "Group" : "Project"
+  }</span><bdi>${esc(at.name)}</bdi></span></a><nav aria-label="${at.kind === "group" ? "Group" : "Project"} pages"><ul>${items}</ul></nav></aside>`;
+}
 
 /** "5 min ago", "3 days ago": how long ago a time was. */
 export function ago(iso: string, now = Date.now()): string {
@@ -400,7 +472,7 @@ export function projectsPage(v: ProjectsView): string {
   } else {
     const f = v.folder!;
     head = f.path
-      ? `${crumbs(host, f.parents, f.name)}<div class="head"><div class="proj">${letterIcon(f.name, f.path)}<h1><bdi>${esc(f.name)}</bdi></h1></div><div class="acts"><a class="open" href="${esc(host.groupListPathFor(f.path))}" title="The ${host.reviewName}s of every project in this group and its subgroups">${MR_ICON}${cap(host.reviewName)}s</a><a class="open" href="${esc(`${host.url}/${f.path}`)}">Open in ${host.name}${EXT_ICON}</a></div></div>`
+      ? `${crumbs(host, f.parents, f.name)}<div class="head"><div class="proj">${letterIcon(f.name, f.path)}<h1><bdi>${esc(f.name)}</bdi></h1></div><div class="acts"><a class="open" href="${esc(`${host.url}/${f.path}`)}">Open in ${host.name}${EXT_ICON}</a></div></div>`
       : `<h1>Projects</h1><p>Your groups and projects in ${host.name} at <code>${esc(host.url.replace(/^https?:\/\//, ""))}</code>. Open a group to see what is in it, and a project to see its ${host.reviewName}s.${limit}</p>`;
     sort = sortMenu("sort", PROJECT_ORDERS, v.order, {});
     // Folders first, then projects, FOLDER_PAGE_SIZE entries a page.
@@ -427,6 +499,7 @@ ${sizesScript(v.maxRepoBytes)}`,
     LIST_WIDTH,
     "top",
     userMenu(v.user, v.admin ?? false),
+    v.folder?.path ? sideNav(host, { kind: "group", path: v.folder.path, name: v.folder.name, webUrl: `${host.url}/${v.folder.path}` }, "overview") : "",
   );
 }
 
@@ -756,6 +829,9 @@ ${list}
     LIST_WIDTH,
     "top",
     userMenu(v.user, v.admin ?? false),
+    project
+      ? sideNav(host, { kind: "project", path: project.path, name: project.name.split(" / ").pop()!, webUrl: project.webUrl }, "mrs")
+      : sideNav(host, { kind: "group", path: group!.path, name: group!.name, webUrl: group!.webUrl }, "mrs"),
   );
 }
 

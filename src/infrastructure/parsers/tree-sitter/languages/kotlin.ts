@@ -44,7 +44,7 @@ const kotlinPrepare = (source: string): string =>
     .replace(/\} \+= /g, "} == ")
     .replace(/\.\.<(?=[\w(])/g, ".. ")
     .replace(/(?<=\.)where\b|\bwhere(?=[ \t]*[({])/g, "wher_")
-    .replace(/(?<=[\w)\]}"'] )e(?=\w* [\w("'{\[-])(?!(?:lse|num|xternal|xpect)\b)/g, KOTLIN_E)
+    .replace(/(?<=[\w)\]}"'] )e(?=\w* [\w("'{[-])(?!(?:lse|num|xternal|xpect)\b)/g, KOTLIN_E)
     .replace(KOTLIN_MODIFIER_AS_NAME, (m) => m.slice(0, -1) + "_");
 
 /** The names kotlinPrepare changed, as they are written in the file: `wher_` -> `where`, `interna_` -> `internal`. */
