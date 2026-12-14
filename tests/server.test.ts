@@ -1405,6 +1405,54 @@ describe("diffmap service", () => {
     window.close();
   });
 
+  it("shows what others write, and says when new commits come, while the page is open", async () => {
+    drafts = [];
+    const cookie = await signIn();
+    // What the page polls: the threads now (outdated marked), and the head.
+    const polled = await (await get("/api/team/api/-/merge_requests/42/discussions", cookie)).json();
+    expect(polled.headSha).toBe(mr.diffRefs.headSha);
+    expect(polled.discussions.map((d: { id: string; outdated?: boolean }) => [d.id, !!d.outdated])).toEqual([["d1", false], ["d2", true]]);
+
+    const { html } = await openMap(cookie);
+    const omar = { name: "Omar H", username: "omar" };
+    const now = {
+      headSha: "f".repeat(40),
+      discussions: [
+        { ...polled.discussions[0], resolved: true, notes: [...polled.discussions[0].notes, { id: 61, author: omar, body: "Fixed now", createdAt: "t" }] },
+        polled.discussions[1],
+        // Written on the new head: its line 1 is not this page's line 1.
+        { id: "d5", resolved: false, resolvable: true, position: { path: "src/auth.ts", oldLine: null, newLine: 1, headSha: "f".repeat(40) },
+          notes: [{ id: 62, author: omar, body: "One more thing", createdAt: "t" }] },
+      ],
+    };
+    const { errors, window } = await runPage(html, {
+      url: "http://map.test/team/api/-/merge_requests/42#changes",
+      fetchJson: (u, init) => (u.endsWith("/merge_requests/42/discussions") && !init?.method ? now : undefined),
+    });
+    expect(errors).toEqual([]);
+    const doc = window.document;
+    // Coming back into view asks at once (otherwise every 30 seconds).
+    doc.dispatchEvent(new window.Event("visibilitychange"));
+    await new Promise((r) => setTimeout(r, 30));
+    const card = doc.querySelector('.fsec[data-path="src/auth.ts"]')!;
+    const d1 = card.querySelector('.thread[data-id="d1"]')!;
+    expect(d1.textContent).toContain("Fixed now");
+    expect(d1.classList.contains("resolved")).toBe(true);
+    const d5 = card.querySelector('.fcs .thread[data-id="d5"]')!; // under the file's name, not on this page's line 1
+    expect(d5.querySelector(".tout .toh")!.textContent).toContain("newer version");
+    expect(doc.querySelector("#ovact")!.textContent).toContain("One more thing");
+    expect([...doc.querySelectorAll(".toast")].map((t) => t.textContent)).toContain("2 new comments came in.");
+    expect(doc.querySelector(".pushbar")!.textContent).toContain("New commits were pushed since this page loaded.");
+    expect(doc.getElementById("ccount")!.textContent).toBe("3");
+    // Asked again: nothing new, nothing said twice.
+    doc.dispatchEvent(new window.Event("visibilitychange"));
+    await new Promise((r) => setTimeout(r, 30));
+    expect(doc.querySelectorAll(".pushbar").length).toBe(1);
+    expect(card.querySelectorAll('.thread[data-id="d5"]').length).toBe(1);
+    expect(d1.querySelectorAll(".note").length).toBe(2);
+    window.close();
+  });
+
   it("signs out", async () => {
     const cookie = await signIn();
     const r = await fetch(base + "/auth/logout", { method: "POST", redirect: "manual", headers: { cookie } });

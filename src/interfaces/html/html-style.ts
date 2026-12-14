@@ -541,6 +541,10 @@ export const STYLE = `
   .thread, .composer { margin:8px 16px 12px 116px; max-width:720px; border:1px solid var(--line); border-radius:4px; background:var(--panel);
                        font:14px/20px var(--sans); color:var(--fg); cursor:auto; }
   .thread.resolved { opacity:.65; }
+  /* New commits since the page loaded. */
+  .pushbar { position:fixed; z-index:60; top:64px; left:50%; transform:translateX(-50%); display:flex; align-items:center; gap:12px;
+             max-width:min(640px, 92vw); padding:8px 8px 8px 14px; border:1px solid var(--accent); border-radius:6px; background:var(--panel);
+             box-shadow:0 4px 16px rgba(0,0,0,.18); font-size:14px; color:var(--fg); }
   /* Unresolved threads: how many, the next one, and resolved ones out of the way. */
   .cbar { display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; font-size:13px; color:var(--muted); }
   .cbar .cbn { margin-right:auto; } .cbar .cbn b { color:var(--fg); font-weight:600; }
@@ -551,7 +555,7 @@ export const STYLE = `
   @keyframes tflash { from { box-shadow:0 0 0 3px var(--accent); } to { box-shadow:0 0 0 3px transparent; } }
   @media (prefers-reduced-motion: reduce) { .thread.flash { animation:none; outline:2px solid var(--accent); } }
   /* Your review: pending comments, and the dialog that submits them. */
-  .thread.pending, .note.pending { border-style:dashed; }
+  .thread.pending { border-style:dashed; border-color:var(--line-strong); }
   .note.pending { background:var(--side); }
   .thread .note.pending { border-top:1px dashed var(--line-strong); }
   .pill.pend { margin-left:4px; font-size:11px; vertical-align:1px; }

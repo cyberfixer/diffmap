@@ -910,6 +910,13 @@ export function createApp(deps: AppDeps): Server {
         ...(since.rebased !== undefined ? { rebased: since.rebased } : {}),
       });
     }
+    if (api && method === "GET" && api[3] === "discussions") {
+      // What an open page polls for: the threads now, and the head, so it can say a push came.
+      if (!session) return json(res, 401, { error: "Not signed in." });
+      const client = deps.hostFor(tokenFor(session));
+      const mr = await client.getMergeRequest(decodePath(api[1]), Number(api[2]));
+      return json(res, 200, { headSha: mr.diffRefs.headSha, discussions: await deps.review.discussions(client, mr) });
+    }
     if (api && method === "GET" && api[3] === "code") {
       // The code an outdated comment was written on: a few lines of a file at an earlier version.
       if (!session) return json(res, 401, { error: "Not signed in." });

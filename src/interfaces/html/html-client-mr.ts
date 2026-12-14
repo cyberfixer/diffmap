@@ -431,9 +431,11 @@ export const MR_CLIENT_SCRIPT = `
   function outdatedBox(d) {
     var box = h('div', 'tout'), at = thenAt(d), hd = h('div', 'toh');
     hd.appendChild(h('span', 'pill', 'Outdated'));
-    hd.appendChild(h('span', '', at
-      ? 'On line ' + at.line + ' of an earlier version. The code has changed since.'
-      : 'On this file in an earlier version. The file has changed since.'));
+    hd.appendChild(h('span', '', d.newer
+      ? (at ? 'On line ' + at.line + ' of a newer version, pushed after this page loaded. Reload to see it.' : 'On this file in a newer version, pushed after this page loaded.')
+      : at
+        ? 'On line ' + at.line + ' of an earlier version. The code has changed since.'
+        : 'On this file in an earlier version. The file has changed since.'));
     box.appendChild(hd);
     if (!at || !at.sha) return box;
     if (!oldCode[d.id]) {
@@ -1468,13 +1470,14 @@ export const MR_CLIENT_SCRIPT = `
    * Answers how many threads and replies are new.
    */
   function mergeDiscussions(list) {
-    var threads = 0, replies = 0;
+    var threads = 0, replies = 0, others = 0;
     list.forEach(function (d) {
       var rec = threadsById[d.id];
       if (!rec) {
         placeThread(d);
         ovAdd(d);
         threads++;
+        others += d.notes.filter(function (n) { return !mine(n.author); }).length;
         return;
       }
       var known = rec.d;
@@ -1484,6 +1487,7 @@ export const MR_CLIENT_SCRIPT = `
           known.notes.push(n);
           addNote(known, n);
           replies++;
+          if (!mine(n.author)) others++;
         } else if (nr.n.body !== n.body || JSON.stringify(nr.n.awards || []) !== JSON.stringify(n.awards || [])) {
           if (nr.n.body !== n.body) nr.edited = true;
           nr.n.body = n.body;
@@ -1494,7 +1498,7 @@ export const MR_CLIENT_SCRIPT = `
       if (!!known.resolved !== !!d.resolved) { known.resolved = d.resolved; paintResolved(known); }
     });
     if (threads) bump(threads); else indexThreads();
-    return { threads: threads, replies: replies };
+    return { threads: threads, replies: replies, others: others };
   }
   /** One comment thread in the activity; one on code says where, shows it, and goes there. */
   function ovAdd(d) {
@@ -2098,6 +2102,58 @@ export const MR_CLIENT_SCRIPT = `
     if (dlg.showModal) dlg.showModal();
     ta.focus();
   });
+
+  // ── live: what others write, and new pushes, while the page is open ──
+  // Every 30 s while the page is in view (at once when it comes back into view), the threads
+  // are asked for again: new ones and new replies show where they belong, and edits,
+  // reactions and resolved states are redrawn. A push since the page loaded is said once.
+  var LIVE_MS = 30000, liveTimer = 0, liveFails = 0, pushShown = false;
+  function liveSoon() {
+    if (!liveTimer && !swapped) liveTimer = setTimeout(live, LIVE_MS * Math.min(4, 1 + liveFails));
+  }
+  function live() {
+    clearTimeout(liveTimer);
+    liveTimer = 0;
+    if (swapped || document.visibilityState === 'hidden') return; // picked up again when in view
+    fetch(M.apiBase + '/discussions', { credentials: 'same-origin' }).then(function (r) {
+      if (!r.ok) throw new Error('status ' + r.status);
+      return r.json();
+    }).then(function (j) {
+      if (swapped || !j || !j.discussions) return;
+      liveFails = 0;
+      var pushed = !!(j.headSha && M.headSha && j.headSha !== M.headSha);
+      // Lines of another version than the code shown here are not today's lines.
+      j.discussions.forEach(function (d) {
+        var at = d.position && d.position.headSha;
+        if (at && at !== M.headSha && !threadsById[d.id]) { d.outdated = true; if (at === j.headSha) d.newer = true; }
+      });
+      var got = mergeDiscussions(j.discussions);
+      if (got.others) toast(got.others === 1 ? 'A new comment came in.' : got.others + ' new comments came in.');
+      if (pushed && !pushShown) { pushShown = true; showPushed(); }
+      if (got.threads || got.replies || pushed) loadState();
+    }).catch(function () { liveFails++; }).then(liveSoon);
+  }
+  /** New commits came after the page loaded: say so, with a way to load them. */
+  function showPushed() {
+    var bar = h('div', 'pushbar');
+    bar.setAttribute('role', 'status');
+    bar.appendChild(h('span', '', 'New commits were pushed since this page loaded.'));
+    var go = h('button', 'hbtn primary', 'Reload to review them');
+    go.type = 'button';
+    go.addEventListener('click', function () {
+      var unsent = qa('textarea').filter(function (t) { return t.value.trim(); });
+      if (!unsent.length) { location.reload(); return; }
+      confirmBox('Reload the page?', 'A comment you have not sent will be lost.', 'Reload').then(function (ok) { if (ok) location.reload(); });
+    });
+    var x = h('button', 'link', 'Later');
+    x.type = 'button';
+    x.addEventListener('click', function () { bar.remove(); });
+    bar.appendChild(go);
+    bar.appendChild(x);
+    document.body.appendChild(bar);
+  }
+  document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible') live(); });
+  liveSoon();
 
   if (M.stack) renderStack(M.stack);
   loadState(); // answers after this script has run, so everything below is set up

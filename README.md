@@ -231,6 +231,12 @@ bar; anything else you type is searched for in titles and descriptions.
   the ones you approved and leaves them out. (On GitLab FOSS, which ignores approval
   filters, it checks each merge request's approvals instead: slower, and the tabs
   show no counts.)
+- **Waiting on me**, beside them, is the author's side: your own open merge
+  requests where a reviewer requested changes or threads that block merging are
+  unresolved. GitLab can't filter by either, so diffmap asks for your 100 most
+  recently updated open ones and picks these out (the tabs show no counts then).
+  In every list, an open merge request says **Changes requested** and
+  **Unresolved threads** when that is so.
 - The keyboard works throughout: ↑ ↓ and Enter pick, Esc goes back, Backspace in
   an empty bar takes the last token back to change it, and typing a filter's name
   with `:` (`author:`, `label:`) picks it. `/` jumps to the bar.
@@ -291,7 +297,28 @@ In full mode you can also:
   it back), the pencil edits your own comment, and **⋮** has **Copy link** and
   **Delete comment**. The ✓ on a thread's first comment resolves it (green once
   resolved; click again to reopen), like GitLab; **Resolve thread** beside the
-  reply box does the same. The same thread in the Overview and in the code changes together.
+  reply box does the same, and ticking **Resolve thread** while replying answers
+  and resolves in one step. The same thread in the Overview and in the code changes together.
+- **Review in one go:** next to **Comment**, **Start a review** keeps the comment
+  pending (only you see it, GitLab keeps it: GitLab's draft notes); after that,
+  **Add to review** is the main button and Ctrl+Enter adds to the review. Pending
+  comments show dashed where they will go, and can be edited or deleted.
+  **Submit review** in the top bar (with how many are pending) posts them all at
+  once, with an optional summary, as **Comment**, **Approve** or **Request
+  changes**; **Discard review** deletes them. Request changes while a review is
+  under way posts its pending comments with it.
+- **Unresolved threads:** the status bar and the **Comments** tab say how many are
+  left; **Next unresolved** (or **U**) goes to each in turn, and **Hide resolved**
+  (remembered) puts resolved ones out of the way. When unresolved threads block
+  merging, the merge box has a button to them.
+- **Outdated comments:** a comment GitLab couldn't carry to the latest push (its
+  line changed) is marked **Outdated** and shown under its file's name with the
+  code it was written on, read from diffmap's copy at that commit, instead of on
+  whatever line now has its number.
+- **Live:** while the page is in view it asks GitLab every 30 seconds (and at once
+  when you come back to it) for new comments and replies, edits, reactions and
+  resolved threads, and shows them where they belong. A push since the page loaded
+  is said once, with a button to reload.
 - **Request changes:** next to **Approve**. Say what must change; it's posted
   as a review that marks you as requesting changes, which blocks merging until
   you approve (you're added as a reviewer if you aren't one). Needs a GitLab with
