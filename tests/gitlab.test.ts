@@ -510,6 +510,65 @@ describe("GitLabClient lists", () => {
     ]);
   });
 
+  it("filters by who approved, and leaves out what someone approved, which GitLab's API can't", async () => {
+    expect(mergeRequestFilterQuery({ approvedBy: "sara" })).toEqual([["approved_by_usernames[]", "sara"]]);
+    expect(mergeRequestFilterQuery({ approvedBy: "none", notApprovedBy: "ali" })).toEqual([["approved_by_ids", "None"]]);
+    const list = "/api/v4/projects/team%2Fapi/merge_requests";
+    const mr = (iid: number) => ({ ...MR_JSON, iid, web_url: `https://gitlab.test/team/api/-/merge_requests/${iid}` });
+    const approvals = (...who: string[]) => () =>
+      [200, { user_has_approved: false, user_can_approve: true, approved_by: who.map((u) => ({ user: { name: u, username: u } })) }] as [number, unknown];
+    const f = fakeFetch({
+      // Does this GitLab filter by approver? The first one it gives was approved by ali: yes.
+      [`GET ${list}?state=all&per_page=1&approved_by_usernames%5B%5D=ali`]: () => [200, [mr(5)]],
+      [`GET ${list}/5/approvals`]: approvals("ali"),
+      // The ones ali approved, with the same filters...
+      [`GET ${list}?state=opened&order_by=updated_at&sort=desc&per_page=100&with_labels_details=true&reviewer_username=ali&approved_by_usernames%5B%5D=ali&page=1`]: () => [200, [mr(5), mr(3)]],
+      // ...are left out of the list.
+      [`GET ${list}?state=opened&order_by=updated_at&sort=desc&per_page=100&with_labels_details=true&reviewer_username=ali&page=1`]: () => [200, [mr(6), mr(5), mr(4), mr(3), mr(2)]],
+      [`GET ${list}?state=opened&per_page=1&reviewer_username=ali`]: () => [200, [], { "x-total": "5" }],
+      [`GET ${list}?state=merged&per_page=1&reviewer_username=ali`]: () => [200, [], { "x-total": "9" }],
+      [`GET ${list}?state=closed&per_page=1&reviewer_username=ali`]: () => [200, [], { "x-total": "0" }],
+      [`GET ${list}?state=all&per_page=1&reviewer_username=ali`]: () => [200, [], {}],
+      [`GET ${list}?state=opened&per_page=1&reviewer_username=ali&approved_by_usernames%5B%5D=ali`]: () => [200, [], { "x-total": "2" }],
+      [`GET ${list}?state=merged&per_page=1&reviewer_username=ali&approved_by_usernames%5B%5D=ali`]: () => [200, [], { "x-total": "9" }],
+      [`GET ${list}?state=closed&per_page=1&reviewer_username=ali&approved_by_usernames%5B%5D=ali`]: () => [200, [], { "x-total": "0" }],
+      [`GET ${list}?state=all&per_page=1&reviewer_username=ali&approved_by_usernames%5B%5D=ali`]: () => [200, [], { "x-total": "11" }],
+    });
+    const gl = new GitLabClient("https://gitlab.test", async () => "t", f.impl);
+    const filters = { reviewer: "ali", notApprovedBy: "ali" };
+    const first = await gl.listMergeRequests("team/api", { perPage: 2, filters });
+    expect(first.items.map((m) => m.iid)).toEqual([6, 4]);
+    expect(first.hasMore).toBe(true);
+    const second = await gl.listMergeRequests("team/api", { perPage: 2, page: 2, filters });
+    expect(second.items.map((m) => m.iid)).toEqual([2]);
+    expect(second.hasMore).toBe(false);
+    // Counts: all of them less the approved ones; unknown where GitLab doesn't say.
+    expect(await gl.countMergeRequests("team/api", filters)).toEqual({ opened: 3, merged: 0, closed: 0, all: null });
+    // GitLab was asked once whether it filters by approver.
+    expect(f.calls.filter((c) => c.url.includes("state=all&per_page=1&approved_by")).length).toBe(1);
+  });
+
+  it("asks each merge request's approvals where GitLab can't filter by approver (GitLab FOSS)", async () => {
+    const list = "/api/v4/projects/team%2Fapi/merge_requests";
+    const mr = (iid: number) => ({ ...MR_JSON, iid, web_url: `https://gitlab.test/team/api/-/merge_requests/${iid}` });
+    const approvals = (...who: string[]) => () =>
+      [200, { user_has_approved: false, user_can_approve: true, approved_by: who.map((u) => ({ user: { name: u, username: u } })) }] as [number, unknown];
+    const f = fakeFetch({
+      // The filter is ignored: the first one it gives wasn't approved by ali.
+      [`GET ${list}?state=all&per_page=1&approved_by_usernames%5B%5D=ali`]: () => [200, [mr(9)]],
+      [`GET ${list}/9/approvals`]: approvals("sara"),
+      [`GET ${list}?state=opened&order_by=updated_at&sort=desc&per_page=20&with_labels_details=true&page=1`]: () => [200, [mr(9), mr(8), mr(7)]],
+      [`GET ${list}/8/approvals`]: approvals("Ali", "sara"),
+      [`GET ${list}/7/approvals`]: approvals(),
+    });
+    const gl = new GitLabClient("https://gitlab.test", async () => "t", f.impl);
+    const page = await gl.listMergeRequests("team/api", { filters: { notApprovedBy: "ali" } });
+    expect(page.items.map((m) => m.iid)).toEqual([9, 7]);
+    expect(page.hasMore).toBe(false);
+    // Counts can't be had cheaply: unknown, not wrong.
+    expect(await gl.countMergeRequests("team/api", { notApprovedBy: "ali" })).toEqual({ opened: null, merged: null, closed: null, all: null });
+  });
+
   it("lists a whole group's merge requests, each with its project, and counts them", async () => {
     const list = "/api/v4/groups/team%2Fbackend/merge_requests";
     const f = fakeFetch({

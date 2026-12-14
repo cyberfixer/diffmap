@@ -978,6 +978,20 @@ describe("diffmap service", () => {
     expect((await get(`${api}/counts`)).status).toBe(401);
   });
 
+  it("filters by who approved: what is left for me to approve", async () => {
+    const cookie = await signIn();
+    const html = await (await get("/team/api/-/merge_requests?reviewer_username=me&not[approved_by_usernames][]=me", cookie)).text();
+    expect((asked.mergeRequests.at(-1) as { filters: unknown }).filters).toEqual({ reviewer: "ali", notApprovedBy: "ali" });
+    expect(html).toContain('<span class="tk-t">Approved by</span><span class="tk-o" title="is not">!=</span><span class="tk-v">');
+    expect(html).toContain("&amp;not%5Bapproved_by_usernames%5D%5B%5D=ali");
+    // Approved by someone, or by anyone at all; GitLab's other spellings too.
+    await get("/team/api/-/merge_requests?approved_by_usernames[]=sara", cookie);
+    expect((asked.mergeRequests.at(-1) as { filters: unknown }).filters).toEqual({ approvedBy: "sara" });
+    const any = await (await get("/team/api/-/merge_requests?approved_by_ids=Any", cookie)).text();
+    expect((asked.mergeRequests.at(-1) as { filters: unknown }).filters).toEqual({ approvedBy: "any" });
+    expect(any).toContain('<span class="tk-t">Approved by</span><span class="tk-o" title="is">=</span><span class="tk-v">Any');
+  });
+
   it("refuses projects bigger than 10 GB", async () => {
     const cookie = await signIn();
     // Their list says so, and sends the merge requests to GitLab instead.

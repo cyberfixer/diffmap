@@ -43,6 +43,11 @@ export function readFilters(params: URLSearchParams): MergeRequestFilters {
     const not = first(params, `not[${who}_username]`);
     if (!isSpecial(special(not))) put(who === "assignee" ? "notAssignee" : "notReviewer", not);
   }
+  // Approved by a person (GitLab writes a list, of which diffmap keeps one), or None / Any.
+  const approver = special(first(params, "approved_by_ids", "approved_by_usernames[]", "approved_by_usernames", "approved_by"));
+  put("approvedBy", approver);
+  const notApprover = special(first(params, "not[approved_by_usernames][]", "not[approved_by_usernames]", "not_approved_by"));
+  if (!isSpecial(notApprover)) put("notApprovedBy", notApprover);
   const labels = (...names: string[]) =>
     [...new Set(names.flatMap((n) => params.getAll(n)).map(clean).map(special).filter((l) => l && !l.includes(",")))].slice(0, 20);
   put("labels", labels("label_name[]", "label_name", "label"));
@@ -95,6 +100,8 @@ export function filterParams(f: MergeRequestFilters): [string, string][] {
     if (v) out.push(isSpecial(v) ? [`${who}_id`, gl(v)] : [`${who}_username`, v]);
     add(`not[${who}_username]`, who === "assignee" ? f.notAssignee : f.notReviewer);
   }
+  if (f.approvedBy) out.push(isSpecial(f.approvedBy) ? ["approved_by_ids", gl(f.approvedBy)] : ["approved_by_usernames[]", f.approvedBy]);
+  add("not[approved_by_usernames][]", f.notApprovedBy);
   for (const l of f.labels ?? []) out.push(["label_name[]", gl(l)]);
   for (const l of f.notLabels ?? []) out.push(["not[label_name][]", l]);
   if (f.milestone) add("milestone_title", gl(f.milestone));
@@ -124,6 +131,8 @@ export function filterTokens(f: MergeRequestFilters): FilterToken[] {
   const add = (type: string, op: "=" | "!=", value: string | undefined) => {
     if (value) t.push({ type, op, value });
   };
+  add("approved_by", "=", f.approvedBy);
+  add("approved_by", "!=", f.notApprovedBy);
   add("author", "=", f.author);
   add("author", "!=", f.notAuthor);
   add("assignee", "=", f.assignee);
@@ -151,7 +160,7 @@ export function filterTokens(f: MergeRequestFilters): FilterToken[] {
 export function withMe(f: MergeRequestFilters, username: string): MergeRequestFilters {
   const me = (v: string | undefined) => (v === "me" ? username : v);
   const out = { ...f };
-  for (const k of ["author", "notAuthor", "assignee", "notAssignee", "reviewer", "notReviewer"] as const) if (out[k]) out[k] = me(out[k]);
+  for (const k of ["author", "notAuthor", "assignee", "notAssignee", "reviewer", "notReviewer", "approvedBy", "notApprovedBy"] as const) if (out[k]) out[k] = me(out[k]);
   return out;
 }
 

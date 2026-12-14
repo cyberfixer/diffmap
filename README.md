@@ -217,7 +217,7 @@ activity, merge requests by created date, updated date or title, either way roun
 come in pages (50 entries in a folder, 20 merge requests, or 50 or 100 if you pick).
 
 **Filtering merge requests** works like GitLab's filtered search bar. Click the
-bar to list what to filter by: Assignee, Author, Created after / before, Draft,
+bar to list what to filter by: Approved by, Assignee, Author, Created after / before, Draft,
 Label, Milestone, My reaction, Reviewer, Search within, Source branch, Target
 branch, Updated after / before. Pick one, then `=` (is) or `!=` (is not), then a
 value: the project's members (you first, and more as you type), its labels in
@@ -225,6 +225,12 @@ their colours, its milestones, branches as you type, reactions, or a day. Where 
 makes sense, *None* and *Any* are offered too. Each filter becomes a token in the
 bar; anything else you type is searched for in titles and descriptions.
 
+- **What's left for you to approve:** *Approved by* `!=` you (with *Reviewer* `=`
+  you, the ones you were asked to review), or `reviewer_username=me&not[approved_by_usernames][]=me`
+  in the address. GitLab's API can only filter by who *did* approve, so diffmap
+  asks for the ones you approved and leaves them out. On GitLab FOSS, which ignores
+  approval filters, it checks each merge request's approvals instead (slower, and
+  the tabs show no counts).
 - The keyboard works throughout: ↑ ↓ and Enter pick, Esc goes back, Backspace in
   an empty bar takes the last token back to change it, and typing a filter's name
   with `:` (`author:`, `label:`) picks it. `/` jumps to the bar.
