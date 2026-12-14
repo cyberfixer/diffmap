@@ -225,6 +225,7 @@ export const FILTER_BAR_STYLE = `
       background:var(--panel); color:var(--text); font:500 14px 'Inter', system-ui, sans-serif; white-space:nowrap; }
   .myappr a:first-child { border-radius:4px 0 0 4px; }
   .myappr a + a { border-left:0; border-radius:0 4px 4px 0; }
+  .myappr a:only-child { border-radius:4px; }
   .myappr a:hover { background:var(--hover); text-decoration:none; }
   .myappr a[aria-pressed="true"] { background:var(--accent-bg); color:var(--accent); }
   .myappr svg { width:16px; height:16px; fill:none; stroke:currentColor; stroke-width:1.6; stroke-linecap:round; stroke-linejoin:round; }

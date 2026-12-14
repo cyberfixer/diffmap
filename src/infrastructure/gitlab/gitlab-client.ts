@@ -122,6 +122,8 @@ interface GlMergeRequest {
   target_project_id?: number;
   /** "team/api!42" in `full`. */
   references?: { full?: string };
+  /** False while threads that block merging are unresolved. */
+  blocking_discussions_resolved?: boolean;
 }
 interface GlGroup {
   full_path: string;
@@ -296,6 +298,7 @@ const toMergeRequestSummary = (m: GlMergeRequest): MergeRequestSummary => ({
   labels: (m.labels ?? []).map(toLabel),
   assignees: (m.assignees ?? []).map(userRef),
   reviewers: (m.reviewers ?? []).map(userRef),
+  ...(m.state === "opened" && m.blocking_discussions_resolved === false ? { unresolved: true } : {}),
 });
 
 function toDiscussion(d: GlDiscussion): ReviewDiscussion | null {

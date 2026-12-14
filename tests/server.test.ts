@@ -203,7 +203,7 @@ beforeAll(async () => {
       asked.notes.push({ merge: o });
       return { state: "merged", status: "not_open", hasConflicts: false, canMerge: true, draft: false, squash: o.squash, removeSourceBranch: o.removeSourceBranch, headSha: o.sha, targetBranch: "main", mergedBy: { name: "Ali R", username: "ali" } };
     },
-    reviewerStates: async () => [{ user: { id: 7, name: "Omar H", username: "omar", avatarUrl: null }, state: "requested_changes" }],
+    reviewerStates: async (_p, iid) => (iid === 43 ? [] : [{ user: { id: 7, name: "Omar H", username: "omar", avatarUrl: null }, state: "requested_changes" }]),
     listStack: async (m) => [
       { iid: m.iid, title: m.title, state: "opened", draft: false, sourceBranch: m.sourceBranch, targetBranch: m.targetBranch, webUrl: m.webUrl },
       { iid: 43, title: "Rate-limit logins", state: "opened", draft: false, sourceBranch: "feature/rate-limit", targetBranch: m.sourceBranch, webUrl: "w" },
@@ -808,7 +808,7 @@ describe("diffmap service", () => {
     expect(html).toContain('href="/team/api/-/merge_requests/7"');
     expect(html).toContain('href="/team/backend/auth/-/merge_requests/7"');
     expect(html).toContain('<span class="ref" title="team/backend/auth">backend/auth!7</span>');
-    expect(html).toContain('<span class="status" data-iid="7" data-project="team/backend/auth"></span>');
+    expect(html).toContain('<span class="status" data-iid="7" data-project="team/backend/auth" data-ask></span>');
     // A stack stays within a project.
     expect(html.match(/class="sgrp"/g)).toHaveLength(1);
     expect(html).toContain("On !7");
@@ -952,7 +952,8 @@ describe("diffmap service", () => {
     // Labels in their colours, a scoped one split in two.
     expect(html).toContain('<span class="gl-label scoped" style="--lb:#dc143c"><span class="k" style="background:#dc143c;color:#FFFFFF">priority</span><span class="v">high</span></span>');
     // Approvals and the pipeline are asked for after the page shows.
-    expect(html).toContain('<span class="status" data-iid="42" data-project="team/api"></span>');
+    // data-ask: open, so whether a reviewer requested changes is asked for too.
+    expect(html).toContain('<span class="status" data-iid="42" data-project="team/api" data-ask></span>');
     const sum = await (await get("/api/team/api/-/merge_requests/summary?iids=42,7,x", cookie)).json();
     expect(sum).toEqual({
       items: {
@@ -1039,6 +1040,40 @@ describe("diffmap service", () => {
     // The tabs' counts ask the same.
     await get("/api/team/api/-/merge_requests/counts?my_approval=no", cookie);
     expect(asked.notes.at(-1)).toEqual({ counts: { notApprovedBy: "ali" } });
+  });
+
+  it("lists what waits on me as an author: changes requested, or threads unresolved", async () => {
+    const cookie = await signIn();
+    const list = "/team/api/-/merge_requests";
+    const all = await (await get(list, cookie)).text();
+    expect(all).toContain(`<a href="${list}?sort=updated&amp;waiting=me" role="button" aria-pressed="false"`);
+
+    const mine = await (await get(`${list}?state=merged&waiting=me`, cookie)).text();
+    // GitLab is asked for the person's own open ones, a page of 100; diffmap picks out the rest.
+    expect(asked.mergeRequests.at(-1)).toMatchObject({ state: "opened", page: 1, perPage: 100, filters: { author: "ali" } });
+    expect(mine).toContain(`<a href="${list}?sort=updated" role="button" aria-pressed="true"`);
+    expect(mine).toContain('aria-current="page">Open<'); // on the Open tab, whatever was asked
+    // !42: Omar requested changes. !43: nobody did, and no threads are open, so it isn't listed.
+    expect(mine).toContain('<span class="pill chg" title="Changes requested by Omar H">Changes requested</span>');
+    expect(mine).toContain(">Trim emails on login<");
+    expect(mine).not.toContain(">Rate-limit logins<");
+    expect(mine).toContain('<input type="hidden" name="waiting" value="me">');
+    // GitLab can't count these, so the tabs say no numbers; in GitLab the link is the author filter.
+    expect(await (await get("/api/team/api/-/merge_requests/counts?waiting=me", cookie)).json()).toEqual({ counts: null });
+    expect(mine).toContain("author_username=ali");
+
+    // Any list: a reviewer's request for changes is asked for with the approvals and pipeline.
+    const summary = await (await get("/api/team/api/-/merge_requests/summary?iids=42,43&ask=42,43", cookie)).json();
+    expect(summary.items[42].changesRequestedBy).toEqual(["Omar H"]);
+    expect(summary.items[43].changesRequestedBy).toBeUndefined();
+    const { errors, window } = await runPage(all, {
+      url: `http://map.test${list}`,
+      fetchJson: (u) => (u.includes("/summary?") ? summary : undefined),
+    });
+    expect(errors).toEqual([]);
+    const pills = [...window.document.querySelectorAll(".row .name .pill.chg")].map((p) => p.getAttribute("title"));
+    expect(pills).toEqual(["Changes requested by Omar H"]);
+    window.close();
   });
 
   it("refuses projects bigger than 10 GB", async () => {

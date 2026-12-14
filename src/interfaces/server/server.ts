@@ -18,6 +18,8 @@ import {
   type MergeRequestHostPort,
   type ReviewProgressPort,
   type UserRef,
+  type MergeRequestFilters,
+  type Page,
 } from "../../application/ports/merge-request.port.js";
 import type { ReviewMergeRequestUseCase } from "../../application/use-cases/review-merge-request.js";
 import type { AnalysisResult } from "../../domain/analysis-result.js";
@@ -281,6 +283,31 @@ function readPosition(v: unknown): LinePosition | undefined {
   }
   return { path: p.path, oldLine, newLine };
 }
+
+/**
+ * Of a person's own open merge requests, the ones that wait on them: a reviewer requested
+ * changes, or threads that block merging are unresolved. GitLab's list can't be filtered by
+ * either, so each one's reviewers are asked for (a few at a time); the order is kept.
+ */
+async function narrowToWaiting(
+  client: MergeRequestHostPort,
+  list: Page<MergeRequestSummary>,
+  projectPath?: string,
+): Promise<Page<MergeRequestSummary> & { partial?: boolean }> {
+  const keep = new Set<MergeRequestSummary>();
+  await mapLimit(list.items, 6, async (m) => {
+    if (m.state !== "opened") return;
+    const states = client.reviewerStates ? await client.reviewerStates(m.projectPath ?? projectPath ?? "", m.iid).catch(() => []) : [];
+    const by = states.filter((r) => r.state === "requested_changes").map((r) => r.user.name);
+    m.changesRequestedBy = by;
+    if (by.length || m.unresolved) keep.add(m);
+  });
+  return { items: list.items.filter((m) => keep.has(m)), page: 1, hasMore: false, ...(list.hasMore ? { partial: true } : {}) };
+}
+
+/** What a list asks GitLab for: "waiting on me" looks through one page of the person's open ones. */
+const waitingAsk = <T extends { state: MergeRequestState; page: number; perPage?: number }>(ask: T, f: MergeRequestFilters): T =>
+  f.waitingOnMe ? { ...ask, state: "opened", page: 1, perPage: 100 } : ask;
 
 /** The diffmap web service: sign-in with the code host, review maps, comments and approvals. */
 export function createApp(deps: AppDeps): Server {
@@ -673,14 +700,14 @@ export function createApp(deps: AppDeps): Server {
       const { order, cookie: sortCookie } = sortOf(req, url, "mrs", MR_ORDERS);
       const filters = readFilters(url.searchParams);
       const perPage = readPerPage(url.searchParams);
-      const ask = {
+      const ask = waitingAsk({
         state,
         order,
         page: pageOf(url.searchParams.get("page")),
         ...(perPage !== PER_PAGE[0] ? { perPage } : {}),
         ...(hasFilters(filters) ? { filters: withMe(filters, session.user.username) } : {}),
-      };
-      const [g, mergeRequests, labels, milestones, members] = await Promise.all([
+      }, filters);
+      const [g, listed, labels, milestones, members] = await Promise.all([
         client.getGroup(groupList).catch((err: unknown) => {
           if (err instanceof HostError && err.status === 404) throw new HttpError(404, `There is no group ${groupList} that you can see.`);
           throw err;
@@ -695,13 +722,15 @@ export function createApp(deps: AppDeps): Server {
       ]);
       // GitLab also finds a group by other letter case; show the real one.
       if (g.path !== groupList) return redirect(res, host.groupListPathFor(g.path) + url.search);
+      const mergeRequests = filters.waitingOnMe && !("refused" in listed) ? await narrowToWaiting(client, listed) : listed;
       return send(
         res,
         200,
         mergeRequestsPage({
-          user: session.user, host, group: g, state, order, mergeRequests, maxRepoBytes: deps.review.sizeLimit, admin: isAdmin(session),
+          user: session.user, host, group: g, state: ask.state, order, mergeRequests, maxRepoBytes: deps.review.sizeLimit, admin: isAdmin(session),
           filters, perPage, choices: { labels, milestones, members }, canCreate: !viewOnly,
           ...("refused" in mergeRequests ? { refused: true } : {}),
+          ...("partial" in mergeRequests && mergeRequests.partial ? { partial: true } : {}),
         }),
         undefined,
         sortCookie ? { "Set-Cookie": sortCookie } : {},
@@ -789,7 +818,8 @@ export function createApp(deps: AppDeps): Server {
       const client = deps.hostFor(tokenFor(session));
       const q = (url.searchParams.get("q") ?? "").trim().slice(0, 100);
       if (groupApi[2] === "counts") {
-        if (!client.countGroupMergeRequests) return json(res, 200, { counts: null });
+        // "Waiting on me" is narrowed by diffmap after GitLab answers: GitLab can't count it.
+        if (!client.countGroupMergeRequests || readFilters(url.searchParams).waitingOnMe) return json(res, 200, { counts: null });
         const counts = await client.countGroupMergeRequests(groupPath, withMe(readFilters(url.searchParams), session.user.username)).catch(() => null);
         return json(res, 200, { counts });
       }
@@ -807,7 +837,7 @@ export function createApp(deps: AppDeps): Server {
       const client = deps.hostFor(tokenFor(session));
       const q = (url.searchParams.get("q") ?? "").trim().slice(0, 100);
       if (listApi[2] === "counts") {
-        if (!client.countMergeRequests) return json(res, 200, { counts: null });
+        if (!client.countMergeRequests || readFilters(url.searchParams).waitingOnMe) return json(res, 200, { counts: null });
         const counts = await client.countMergeRequests(projectPath, withMe(readFilters(url.searchParams), session.user.username)).catch(() => null);
         return json(res, 200, { counts });
       }
@@ -825,13 +855,25 @@ export function createApp(deps: AppDeps): Server {
       const projectPath = decodePath(summary[1]);
       const iids = [...new Set((url.searchParams.get("iids") ?? "").split(",").map(Number).filter((n) => Number.isInteger(n) && n > 0))].slice(0, 50);
       const client = deps.hostFor(tokenFor(session));
-      const items: Record<number, { approvals: { count: number; required: number; left: number } | null; pipeline: Pipeline | null }> = {};
+      // ?ask=: the open ones, whose reviewers' requests for changes are shown too.
+      const ask = new Set((url.searchParams.get("ask") ?? "").split(",").map(Number));
+      const items: Record<number, {
+        approvals: { count: number; required: number; left: number } | null;
+        pipeline: Pipeline | null;
+        changesRequestedBy?: string[];
+      }> = {};
       await mapLimit(iids, 6, async (iid) => {
-        const [a, pipeline] = await Promise.all([
+        const [a, pipeline, reviewers] = await Promise.all([
           client.getApprovals(projectPath, iid).catch(() => null),
           client.getPipeline ? client.getPipeline(projectPath, iid).catch(() => null) : null,
+          ask.has(iid) && client.reviewerStates ? client.reviewerStates(projectPath, iid).catch(() => null) : null,
         ]);
-        items[iid] = { approvals: a ? { count: a.approvedBy.length, required: a.required ?? 0, left: a.left ?? 0 } : null, pipeline };
+        const asking = reviewers?.filter((r) => r.state === "requested_changes").map((r) => r.user.name);
+        items[iid] = {
+          approvals: a ? { count: a.approvedBy.length, required: a.required ?? 0, left: a.left ?? 0 } : null,
+          pipeline,
+          ...(asking?.length ? { changesRequestedBy: asking } : {}),
+        };
       });
       return json(res, 200, { items });
     }
@@ -1250,15 +1292,15 @@ export function createApp(deps: AppDeps): Server {
       const client = deps.hostFor(tokenFor(session));
       const filters = readFilters(url.searchParams);
       const perPage = readPerPage(url.searchParams);
-      const ask = {
+      const ask = waitingAsk({
         state,
         order,
         page: pageOf(url.searchParams.get("page")),
         ...(perPage !== PER_PAGE[0] ? { perPage } : {}),
         ...(hasFilters(filters) ? { filters: withMe(filters, session.user.username) } : {}),
-      };
+      }, filters);
       // What the filters offer to pick from; a list that fails just offers less.
-      const [project, mergeRequests, labels, milestones, members] = await Promise.all([
+      const [project, listed, labels, milestones, members] = await Promise.all([
         client.getProject(listOf),
         client.listMergeRequests(listOf, ask).catch((err: unknown) => {
           // A filter GitLab refuses (an old GitLab, say) shouldn't lose the page.
@@ -1271,13 +1313,15 @@ export function createApp(deps: AppDeps): Server {
       ]);
       // GitLab also finds a project by an old path or other letter case; show the real one.
       if (project.path !== listOf) return redirect(res, host.projectPathFor(project.path) + url.search);
+      const mergeRequests = filters.waitingOnMe && !("refused" in listed) ? await narrowToWaiting(client, listed, project.path) : listed;
       return send(
         res,
         200,
         mergeRequestsPage({
-          user: session.user, host, project, state, order, mergeRequests, maxRepoBytes: deps.review.sizeLimit, admin: isAdmin(session),
+          user: session.user, host, project, state: ask.state, order, mergeRequests, maxRepoBytes: deps.review.sizeLimit, admin: isAdmin(session),
           filters, perPage, choices: { labels, milestones, members }, canCreate: !viewOnly,
           ...("refused" in mergeRequests ? { refused: true } : {}),
+          ...("partial" in mergeRequests && mergeRequests.partial ? { partial: true } : {}),
         }),
         undefined,
         sortCookie ? { "Set-Cookie": sortCookie } : {},

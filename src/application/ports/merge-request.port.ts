@@ -91,6 +91,12 @@ export interface MergeRequestFilters {
    * becomes approvedBy / notApprovedBy before GitLab is asked.
    */
   myApproval?: "yes" | "no";
+  /**
+   * The signed-in person's own open merge requests that wait on them: a reviewer requested
+   * changes, or threads are unresolved. The list's own button; GitLab can't filter by
+   * these, so diffmap narrows the list itself (see waitingOnMe in the server).
+   */
+  waitingOnMe?: boolean;
   /** Has all of these labels; or ["none"] / ["any"]. */
   labels?: string[];
   /** Has none of these labels. */
@@ -225,6 +231,10 @@ export interface MergeRequestSummary {
   labels: Label[];
   assignees?: UserRef[];
   reviewers?: UserRef[];
+  /** Threads that must be resolved before merging are still open (when GitLab says). */
+  unresolved?: boolean;
+  /** Reviewers who requested changes (only when diffmap asked: the "waiting on me" list). */
+  changesRequestedBy?: string[];
 }
 
 /** One page of a longer list. */

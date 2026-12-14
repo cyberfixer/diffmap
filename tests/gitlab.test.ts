@@ -572,8 +572,12 @@ describe("GitLabClient lists", () => {
         [{
           ...MR_JSON, state: "merged", draft: true, updated_at: "2026-12-01T09:00:00Z", user_notes_count: 3,
           labels: [{ name: "priority::high", color: "#dc143c", text_color: "#FFFFFF", description: "Soon" }],
+          blocking_discussions_resolved: false, // merged: no longer anything to answer
         }],
         { "x-next-page": "" },
+      ],
+      "GET /api/v4/projects/team%2Fapi/merge_requests?state=opened&order_by=updated_at&sort=desc&per_page=20&with_labels_details=true&page=1": () => [
+        200, [{ ...MR_JSON, blocking_discussions_resolved: false }, { ...MR_JSON, iid: 43, blocking_discussions_resolved: true }],
       ],
     });
     const page = await new GitLabClient("https://gitlab.test", async () => "tok", f.impl).listMergeRequests("team/api", { state: "merged", order: "created" });
@@ -587,6 +591,9 @@ describe("GitLabClient lists", () => {
         assignees: [], reviewers: [],
       },
     ]);
+    // Open ones say when threads that block merging are left unresolved.
+    const open = await new GitLabClient("https://gitlab.test", async () => "tok", f.impl).listMergeRequests("team/api", { state: "opened" });
+    expect(open.items.map((m) => m.unresolved)).toEqual([true, undefined]);
   });
 
   it("narrows the list of merge requests with GitLab's own filters", async () => {

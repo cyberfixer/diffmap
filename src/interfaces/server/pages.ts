@@ -219,6 +219,8 @@ const LIST_STYLE = `
   .sort select { min-height:32px; padding:0 8px; border:1px solid var(--line-strong); border-radius:4px; background:var(--panel); color:var(--text); font:500 14px 'Inter', system-ui, sans-serif; }
   .mrs .status, .mrs .meta > .facts { display:inline-flex; align-items:center; gap:14px; min-height:20px; }
   .appr { display:inline-flex; align-items:center; gap:3px; font-size:13px; color:var(--muted); }
+  .pill.chg { color:var(--pipe-bad, #c0392b); border-color:currentColor; }
+  .pill.unres { color:var(--pipe-wait, #b7791f); border-color:currentColor; }
   .appr.ok { color:var(--pipe-ok); }
   .appr svg, .cm svg { width:14px; height:14px; fill:none; stroke:currentColor; stroke-width:2.2; stroke-linecap:round; stroke-linejoin:round; }
   .cm { display:inline-flex; align-items:center; gap:4px; }
@@ -559,6 +561,8 @@ export interface MergeRequestsView {
   choices?: { labels: Label[]; milestones: Milestone[]; members: UserRef[] };
   /** GitLab refused the filters (an older GitLab may not know one). */
   refused?: boolean;
+  /** "Waiting on me" only looked through the most recently updated of the person's merge requests. */
+  partial?: boolean;
   /** Offer "New merge request" (not in view-only mode). */
   canCreate?: boolean;
 }
@@ -613,14 +617,18 @@ export function mergeRequestsPage(v: MergeRequestsView): string {
     const stacked = below
       ? `<span class="pill stk" title="Stacked: this one targets ${esc(host.refPrefix)}${below.iid}'s branch, ${esc(below.sourceBranch)}">${STACK_ICON}On ${esc(host.refPrefix)}${below.iid}</span>`
       : "";
-    const pills = `${stacked}${m.draft ? `<span class="pill">Draft</span>` : ""}${v.state === "all" && stateLabel(m.state) ? `<span class="pill">${stateLabel(m.state)}</span>` : ""}`;
+    // What the author has to answer: a reviewer's request for changes, threads left open.
+    const asks = `${m.changesRequestedBy?.length ? `<span class="pill chg" title="${esc(`Changes requested by ${m.changesRequestedBy.join(", ")}`)}">Changes requested</span>` : ""}${
+      m.unresolved ? `<span class="pill unres" title="Threads that must be resolved before merging are still open">Unresolved threads</span>` : ""
+    }`;
+    const pills = `${stacked}${m.draft ? `<span class="pill">Draft</span>` : ""}${v.state === "all" && stateLabel(m.state) ? `<span class="pill">${stateLabel(m.state)}</span>` : ""}${asks}`;
     const labels = m.labels?.length ? `<span class="labels">${m.labels.map(labelPill).join("")}</span>` : "";
     const comments = m.comments
       ? `<span class="cm" title="${m.comments} comment${m.comments === 1 ? "" : "s"}">${COMMENT_ICON}<span class="sr">${m.comments} comment${m.comments === 1 ? "" : "s"}</span><span aria-hidden="true">${m.comments}</span></span>`
       : "";
     const inner = `<span class="main"><span class="name"><bdi>${esc(m.title)}</bdi>${pills}</span>
 <span class="sub"><span class="ref"${project ? "" : ` title="${esc(projectOf(m))}"`}>${esc(ref(m))}</span> · ${avatarHtml(m.author, "sm")} by ${esc(m.author.name)} · <span class="mono">${esc(m.sourceBranch)}</span> → <span class="mono">${esc(m.targetBranch)}</span></span>${labels}</span>
-<span class="meta"><span class="facts"><span class="status" data-iid="${m.iid}" data-project="${esc(projectOf(m))}"></span>${people(m)}${comments}</span><span>Updated ${esc(ago(m.updatedAt))}</span></span>`;
+<span class="meta"><span class="facts"><span class="status" data-iid="${m.iid}" data-project="${esc(projectOf(m))}"${m.state === "opened" && !m.changesRequestedBy ? " data-ask" : ""}></span>${people(m)}${comments}</span><span>Updated ${esc(ago(m.updatedAt))}</span></span>`;
     // A project too big to download: the merge requests open in GitLab instead.
     return tooBig || !projectOf(m)
       ? `<a class="row" href="${esc(m.webUrl)}" title="Opens in ${host.name}">${inner}</a>`
@@ -685,6 +693,8 @@ export function mergeRequestsPage(v: MergeRequestsView): string {
     ? `<ul class="list mrs">${items.join("")}</ul>`
     : v.refused
       ? `<p class="empty">${host.name} refused these filters; an older ${host.name} may not know one of them. <a href="${esc(clearAll)}">Clear the filters</a></p>`
+      : filters.waitingOnMe && fparams.length === 1
+        ? `<p class="empty">Nothing waits on you: no reviewer requested changes on your open ${host.reviewName}s, and no threads are left unresolved.</p>`
       : filters.myApproval && fparams.length === 1
         ? `<p class="empty">No ${v.state === "all" ? "" : `${label} `}${host.reviewName}s ${filters.myApproval === "yes" ? "you approved" : "left that you haven't approved"}.</p>`
       : filtered
@@ -721,7 +731,8 @@ export function mergeRequestsPage(v: MergeRequestsView): string {
   }
   // Two buttons: only the ones I approved, or only the ones I haven't. Click again for all.
   const mine = filters.myApproval;
-  const { myApproval: _, ...barFilters } = filters;
+  const waiting = !!filters.waitingOnMe;
+  const { myApproval: _, waitingOnMe: _w, ...barFilters } = filters;
   const CHECK = `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3.2 3L13 4.5"></path></svg>`;
   const CIRCLE = `<svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="5.5"></circle></svg>`;
   const approvalButton = (value: "yes" | "no", icon: string, text: string) =>
@@ -729,10 +740,19 @@ export function mergeRequestsPage(v: MergeRequestsView): string {
       mine === value ? "Show all again" : `Only ${host.reviewName}s ${value === "yes" ? "you approved" : "you haven't approved"}`
     }">${icon}${text}</a>`;
   const approvalCtl = `<div class="myappr" role="group" aria-label="My approval">${approvalButton("yes", CHECK, "Approved by me")}${approvalButton("no", CIRCLE, "Not approved by me")}</div>`;
+  // The author's side: their own open ones where a reviewer asked for changes or threads are open.
+  const INBOX = `<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 9.5h3l1 2h3l1-2h3"></path><path d="M2.5 9.5l1.5-6h8l1.5 6v3.5h-11z"></path></svg>`;
+  const waitingCtl = `<div class="myappr" role="group" aria-label="Waiting on me"><a href="${esc(href({ state: "opened", params: filterParams({ ...filters, waitingOnMe: waiting ? undefined : true }) }))}" role="button" aria-pressed="${waiting}" title="${
+    waiting ? "Show all again" : `Your open ${host.reviewName}s where a reviewer requested changes or threads are unresolved`
+  }">${INBOX}Waiting on me</a></div>`;
   const bar = filterBarHtml({
     base,
     // The search bar's tokens don't hold these buttons: they are kept as they are, like the state.
-    keep: [...stateParam, ["sort", v.order], ...perPageParam, ...(mine ? ([["my_approval", mine]] as [string, string][]) : [])],
+    keep: [
+      ...stateParam, ["sort", v.order], ...perPageParam,
+      ...(mine ? ([["my_approval", mine]] as [string, string][]) : []),
+      ...(waiting ? ([["waiting", "me"]] as [string, string][]) : []),
+    ],
     filters: barFilters,
     people: [...suggested.values()],
     me: v.user,
@@ -775,7 +795,8 @@ ${
 }
 <div class="tabbar"><nav class="tabs" aria-label="${host.reviewName}s by state">${tabs}</nav></div>
 <script>${BADGE_SCRIPT}</script>
-<div class="listbar">${bar}${approvalCtl}${sortCtl}</div>
+<div class="listbar">${bar}${waitingCtl}${approvalCtl}${sortCtl}</div>
+${v.partial ? `<p class="notice">Only your 100 most recently updated open ${host.reviewName}s were looked through.</p>` : ""}
 ${list}
 <div class="listfoot">${pager(v.mergeRequests, (page) => query({ page: String(page) }))}${v.mergeRequests.items.length || v.mergeRequests.page > 1 ? pageSize : ""}</div>
 <script>
@@ -803,8 +824,9 @@ ${list}
   Object.keys(byProject).forEach(function (p) {
     var cells = byProject[p];
     var iids = cells.map(function (c) { return c.getAttribute('data-iid'); }).join(',');
+    var ask = cells.filter(function (c) { return c.hasAttribute('data-ask'); }).map(function (c) { return c.getAttribute('data-iid'); }).join(',');
     var at = '/api/' + p.split('/').map(encodeURIComponent).join('/') + '/-/merge_requests/summary?iids=';
-    fetch(at + iids, { credentials: 'same-origin' })
+    fetch(at + iids + (ask ? '&ask=' + ask : ''), { credentials: 'same-origin' })
     .then(function (r) { return r.ok ? r.json() : null; })
     .then(function (j) {
       if (!j) return;
@@ -812,6 +834,15 @@ ${list}
         var s = j.items[c.getAttribute('data-iid')];
         if (!s) return;
         if (s.pipeline) c.appendChild(window.diffmapBadges.pipeline(s.pipeline, true));
+        // A reviewer asked for changes: said by the title, like the list's other pills.
+        var name = c.closest('.row') && c.closest('.row').querySelector('.name');
+        if (name && c.hasAttribute('data-ask') && s.changesRequestedBy && s.changesRequestedBy.length) {
+          var p = document.createElement('span');
+          p.className = 'pill chg';
+          p.textContent = 'Changes requested';
+          p.title = 'Changes requested by ' + s.changesRequestedBy.join(', ');
+          name.appendChild(p);
+        }
         var a = s.approvals;
         if (a && (a.count || a.required)) {
           var e = document.createElement('span');
