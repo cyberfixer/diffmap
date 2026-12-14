@@ -13,7 +13,7 @@ function page(items: MergeRequestSummary[]): string {
     user: { name: "Ali R", username: "ali", avatarUrl: null },
     host: gitlabProfile("https://gitlab.test"),
     project: { path: "team/api", name: "Team / API", description: "", webUrl: "w", lastActivityAt: "", repositoryBytes: 1 },
-    state: "opened", order: "updated_desc", maxRepoBytes: null,
+    state: "opened", order: "updated", maxRepoBytes: null,
     mergeRequests: { items, page: 1, hasMore: false },
   });
 }

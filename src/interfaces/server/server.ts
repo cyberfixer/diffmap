@@ -410,7 +410,7 @@ export function createApp(deps: AppDeps): Server {
   /** Profile pictures fetched for the pages, kept for a day (failures for a few minutes). */
   const avatars = new Map<string, { at: number; ok: boolean; type?: string; body?: Buffer; pending?: Promise<void> }>();
   const fetchAvatar = (target: string) => {
-    let a = avatars.get(target);
+    const a = avatars.get(target);
     const ttl = a?.ok ? AVATAR_TTL_MS : AVATAR_FAIL_TTL_MS;
     if (a && (a.pending || Date.now() - a.at < ttl)) return a;
     const entry: { at: number; ok: boolean; type?: string; body?: Buffer; pending?: Promise<void> } = { at: Date.now(), ok: false };

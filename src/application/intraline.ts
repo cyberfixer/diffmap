@@ -73,8 +73,16 @@ export function diffLine(oldText: string, newText: string): { old: CharRange[]; 
     // One word turned into another: keep the letters they share at both ends. Not in
     // scripts that join their letters (Arabic): shading half a word would break it apart.
     if (!JOINED.test(oldText.slice(oa, ob)) && !JOINED.test(newText.slice(na, nb))) {
-      while (oa < ob && na < nb && oldText[oa] === newText[na]) (oa++, na++, kept++);
-      while (oa < ob && na < nb && oldText[ob - 1] === newText[nb - 1]) (ob--, nb--, kept++);
+      while (oa < ob && na < nb && oldText[oa] === newText[na]) {
+        oa++;
+        na++;
+        kept++;
+      }
+      while (oa < ob && na < nb && oldText[ob - 1] === newText[nb - 1]) {
+        ob--;
+        nb--;
+        kept++;
+      }
     }
     if (oa < ob) oldOut.push([oa, ob]);
     if (na < nb) newOut.push([na, nb]);

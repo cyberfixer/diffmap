@@ -1,7 +1,7 @@
 import { endOf, quotedEnd, type Paints } from "./paints.js";
 
 const NAME = /[A-Za-z_:][\w:.-]*/y;
-const ATTRIBUTE = /[^\s"'<>\/=]+/y;
+const ATTRIBUTE = /[^\s"'<>/=]+/y;
 const ENTITY = /&(?:#\d+|#[xX][0-9a-fA-F]+|[A-Za-z][\w]*);/y;
 
 /**

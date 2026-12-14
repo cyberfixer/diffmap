@@ -19,6 +19,7 @@ import {
   type NewComment,
 } from "../src/application/ports/merge-request.port.js";
 import { createFixtureRepo, type FixtureRepo } from "./fixtures/repo.js";
+import { inlineScripts, runPage, scriptSyntaxErrors } from "./fixtures/browser.js";
 import { parseBlame } from "../src/infrastructure/git/git-repo-cache.js";
 import { FileViewedStore } from "../src/infrastructure/storage/file-viewed-store.js";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -61,7 +62,7 @@ beforeAll(async () => {
   mr = {
     projectPath: "team/api", iid: 42, title: "Trim emails on login", webUrl: "https://gitlab.test/team/api/-/merge_requests/42",
     state: "opened", author: { name: "Sara K", username: "sara" }, sourceBranch: "feature/creds", targetBranch: "main",
-    diffRefs: { baseSha, headSha, startSha: baseSha }, cloneUrl: "",
+    diffRefs: { baseSha, headSha, startSha: baseSha }, cloneUrl: "", fetchRef: "refs/merge-requests/42/head", gitUser: "oauth2",
     labels: ["bug", "gone"], assignees: [{ id: 5, name: "Sara K", username: "sara", avatarUrl: null }], reviewers: [],
     pipeline: { id: 900, status: "failed", webUrl: "https://gitlab.test/team/api/-/pipelines/900" },
     description: "Logins **failed** with spaces, see !43 and https://gitlab.test/team/api/-/merge_requests/41.\n\n<img src=x onerror=alert(1)>",
@@ -1027,6 +1028,43 @@ describe("diffmap service", () => {
     // This code cache can't tell, so the page shows the whole change.
     expect(await (await get(`${since}?path=src/auth.ts&head=${head}&base=${base}`, cookie)).json()).toEqual({ unavailable: true });
     expect((await get(`${since}?path=src/auth.ts&head=${head}`)).status).toBe(401);
+  });
+
+  it("sends pages whose scripts parse, and run without errors", async () => {
+    const pages = [
+      "/team/api/-/merge_requests/42", // the Overview, while the code is fetched (pending)
+      "/",
+      "/?q=api",
+      "/groups/team",
+      "/groups/team/-/merge_requests",
+      "/groups/team/-/merge_requests/new",
+      "/team/api/-/merge_requests",
+      "/team/api/-/merge_requests?state=merged&label_name[]=bug",
+      "/team/api/-/merge_requests/new",
+      "/team/api/-/merge_requests/new?merge_request%5Bsource_branch%5D=feature%2Fnew&merge_request%5Btarget_branch%5D=main",
+    ];
+    const signIn200 = await get("/"); // signed out: the sign-in page
+    expect(signIn200.status).toBe(200);
+    expect(scriptSyntaxErrors(await signIn200.text())).toEqual([]);
+
+    const cookie = await signIn();
+    const sent: { path: string; html: string }[] = [];
+    for (const path of pages) {
+      const r = await get(path, cookie);
+      expect(r.status, path).toBe(200);
+      sent.push({ path, html: await r.text() });
+    }
+    sent.push({ path: "map", html: (await openMap(cookie)).html });
+
+    for (const { path, html } of sent) {
+      expect(inlineScripts(html).length, path).toBeGreaterThan(0);
+      expect(scriptSyntaxErrors(html), path).toEqual([]);
+    }
+    for (const { path, html } of sent) {
+      const { errors, window } = await runPage(html, { url: `http://map.test${path === "map" ? pages[0] : path}` });
+      expect(errors, path).toEqual([]);
+      window.close();
+    }
   });
 
   it("signs out", async () => {

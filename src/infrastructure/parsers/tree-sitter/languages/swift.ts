@@ -83,7 +83,7 @@ const swiftPrepare = (source: string): string =>
       .replace(/^[ \t]*#(?:if|elseif|else|endif)\b[^\n]*/gm, blank)
       .replace(/(\bas[?!]?\s[^\n?]*?)\?\?/g, "$1||")
       .replace(/^[ \t]*@available\([^)\n]*\)(?=\s*\n[ \t]*#[A-Za-z])/gm, blank)
-      .replace(/(?<=^|[\s=(,{:\[])unsafe(?=[ \t]+[A-Za-z_.(\[&"])(?![ \t]+(?:in|as|is)\b)/gm, blank)
+      .replace(/(?<=^|[\s=(,{:[])unsafe(?=[ \t]+[A-Za-z_.([&"])(?![ \t]+(?:in|as|is)\b)/gm, blank)
       .replace(/(\(\s*)self(?=\s*:\s*Self\b)/g, "$1this"),
   );
 

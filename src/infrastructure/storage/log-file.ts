@@ -24,7 +24,7 @@ export class LogFile {
   /** The newest `n` entries, oldest first (from the previous file too, when needed). */
   recent(n: number): LogEntry[] {
     const read = (p: string): LogEntry[] => {
-      let text = "";
+      let text: string;
       try {
         text = readFileSync(p, "utf8");
       } catch {

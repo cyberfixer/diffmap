@@ -21,7 +21,7 @@ stages: [diffmap]
 # Monorepos: add --yarn-workspaces or --pnpm-workspaces.
 diffmap-index:
   stage: diffmap
-  image: node:20
+  image: node:22 # the Node version your project builds with
   <<: *diffmap-rules
   script:
     - npm ci
