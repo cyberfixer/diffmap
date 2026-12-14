@@ -19,7 +19,6 @@ const scriptJson = (v: unknown): string =>
 
 /** Names of the token types, as the bar shows them. */
 export const TOKEN_NAMES: Record<string, string> = {
-  approved_by: "Approved by",
   assignee: "Assignee",
   author: "Author",
   created_after: "Created after",
@@ -65,7 +64,6 @@ function valueHtml(t: FilterToken, v: FilterBarView): string {
   const special = (x: string) => (x === "none" ? "None" : x === "any" ? "Any" : "");
   if (special(t.value) && t.type !== "draft") return esc(special(t.value));
   switch (t.type) {
-    case "approved_by":
     case "author":
     case "assignee":
     case "reviewer": {
@@ -152,7 +150,6 @@ export function applyToken(f: MergeRequestFilters, t: FilterToken): void {
     case "author": f[not ? "notAuthor" : "author"] = t.value; break;
     case "assignee": f[not ? "notAssignee" : "assignee"] = t.value; break;
     case "reviewer": f[not ? "notReviewer" : "reviewer"] = t.value; break;
-    case "approved_by": f[not ? "notApprovedBy" : "approvedBy"] = t.value; break;
     case "label": (not ? (f.notLabels ??= []) : (f.labels ??= [])).push(t.value); break;
     case "milestone": f[not ? "notMilestone" : "milestone"] = t.value; break;
     case "my_reaction": f[not ? "notMyReaction" : "myReaction"] = t.value; break;
@@ -223,6 +220,11 @@ export const FILTER_BAR_STYLE = `
       border-radius:0 4px 4px 0; background:var(--panel); color:var(--text); }
   .sortctl .sdir:hover { background:var(--hover); text-decoration:none; }
   .sortctl .sdir svg { width:16px; height:16px; fill:none; stroke:currentColor; stroke-width:1.6; stroke-linecap:round; stroke-linejoin:round; }
+  .needrev { flex:none; display:inline-flex; align-items:center; gap:6px; min-height:34px; padding:0 12px; border:1px solid var(--line-strong); border-radius:4px;
+      background:var(--panel); color:var(--text); font:500 14px 'Inter', system-ui, sans-serif; white-space:nowrap; }
+  .needrev:hover { background:var(--hover); text-decoration:none; }
+  .needrev[aria-pressed="true"] { background:var(--accent-bg); border-color:var(--accent); color:var(--accent); }
+  .needrev svg { width:16px; height:16px; fill:none; stroke:currentColor; stroke-width:1.6; stroke-linecap:round; stroke-linejoin:round; }
   .listfoot { display:flex; align-items:center; justify-content:center; gap:16px; flex-wrap:wrap; margin-top:-8px; }
   .listfoot .pager { margin-top:0; }
   .psize { display:flex; align-items:center; gap:8px; margin:0; font-size:14px; color:var(--muted); }
@@ -241,7 +243,6 @@ const FILTER_BAR_SCRIPT = String.raw`
   var X = '<svg aria-hidden="true" viewBox="0 0 16 16"><path d="M4.5 4.5l7 7M11.5 4.5l-7 7"></path></svg>';
   // What can be filtered by, GitLab's order (alphabetical). one: a single token per operator.
   var TYPES = [
-    { k: 'approved_by', kind: 'user', ops: ['=', '!='], special: true, one: true },
     { k: 'assignee', kind: 'user', ops: ['=', '!='], special: true, one: true },
     { k: 'author', kind: 'user', ops: ['=', '!='], one: true },
     { k: 'created_after', kind: 'date', ops: ['='], one: true },
@@ -530,11 +531,6 @@ const FILTER_BAR_SCRIPT = String.raw`
           if (not) p.push(['not[' + t.type + '_username]', v]);
           else if (v === 'none' || v === 'any') p.push([t.type + '_id', gl(v)]);
           else p.push([t.type + '_username', v]);
-          break;
-        case 'approved_by':
-          if (not) p.push(['not[approved_by_usernames][]', v]);
-          else if (v === 'none' || v === 'any') p.push(['approved_by_ids', gl(v)]);
-          else p.push(['approved_by_usernames[]', v]);
           break;
         case 'label': p.push([not ? 'not[label_name][]' : 'label_name[]', gl(v)]); break;
         case 'milestone': p.push([not ? 'not[milestone_title]' : 'milestone_title', gl(v)]); break;

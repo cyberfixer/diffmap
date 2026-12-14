@@ -612,6 +612,8 @@ export function mergeRequestsPage(v: MergeRequestsView): string {
     ? `<ul class="list mrs">${items.join("")}</ul>`
     : v.refused
       ? `<p class="empty">${host.name} refused these filters; an older ${host.name} may not know one of them. <a href="${esc(clearAll)}">Clear the filters</a></p>`
+      : filters.needsMyReview && fparams.length === 1
+        ? `<p class="empty">Nothing ${v.state === "opened" ? "open " : ""}is waiting for your review.</p>`
       : filtered
         ? `<p class="empty">No ${v.state === "all" ? "" : `${label} `}${host.reviewName}s match these filters. <a href="${esc(clearAll)}">Clear the filters</a></p>`
         : `<p class="empty">No ${v.state === "all" ? "" : `${label} `}${host.reviewName}s.</p>`;
@@ -644,10 +646,17 @@ export function mergeRequestsPage(v: MergeRequestsView): string {
     for (const u of [...(m.assignees ?? []), ...(m.reviewers ?? [])]) if (!suggested.has(u.username)) suggested.set(u.username, u);
     if (!suggested.has(m.author.username)) suggested.set(m.author.username, { id: 0, name: m.author.name, username: m.author.username, avatarUrl: m.author.avatarUrl ?? null });
   }
+  // One click for what waits for my review: I'm a reviewer and haven't approved yet.
+  const needsReview = !!filters.needsMyReview;
+  const { needsMyReview: _, ...barFilters } = filters;
+  const reviewToggle = `<a class="needrev" href="${esc(href({ params: filterParams({ ...filters, needsMyReview: !needsReview }) }))}" role="button" aria-pressed="${needsReview}" title="${
+    needsReview ? "Show all again" : `Only ${host.reviewName}s you are a reviewer of and haven't approved yet`
+  }"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M1.5 8s2.4-4.5 6.5-4.5S14.5 8 14.5 8 12.1 12.5 8 12.5 1.5 8 1.5 8z"></path><circle cx="8" cy="8" r="2"></circle></svg>Needs my review</a>`;
   const bar = filterBarHtml({
     base,
-    keep: [...stateParam, ["sort", v.order], ...perPageParam],
-    filters,
+    // The search bar's tokens don't hold the toggle: it is kept as it is, like the state.
+    keep: [...stateParam, ["sort", v.order], ...perPageParam, ...(needsReview ? ([["needs_review", "yes"]] as [string, string][]) : [])],
+    filters: barFilters,
     people: [...suggested.values()],
     me: v.user,
     labels: v.choices?.labels ?? [],
@@ -689,7 +698,7 @@ ${
 }
 <div class="tabbar"><nav class="tabs" aria-label="${host.reviewName}s by state">${tabs}</nav></div>
 <script>${BADGE_SCRIPT}</script>
-<div class="listbar">${bar}${sortCtl}</div>
+<div class="listbar">${bar}${reviewToggle}${sortCtl}</div>
 ${list}
 <div class="listfoot">${pager(v.mergeRequests, (page) => query({ page: String(page) }))}${v.mergeRequests.items.length || v.mergeRequests.page > 1 ? pageSize : ""}</div>
 <script>

@@ -978,18 +978,22 @@ describe("diffmap service", () => {
     expect((await get(`${api}/counts`)).status).toBe(401);
   });
 
-  it("filters by who approved: what is left for me to approve", async () => {
+  it("shows what waits for my review with one click", async () => {
     const cookie = await signIn();
-    const html = await (await get("/team/api/-/merge_requests?reviewer_username=me&not[approved_by_usernames][]=me", cookie)).text();
-    expect((asked.mergeRequests.at(-1) as { filters: unknown }).filters).toEqual({ reviewer: "ali", notApprovedBy: "ali" });
-    expect(html).toContain('<span class="tk-t">Approved by</span><span class="tk-o" title="is not">!=</span><span class="tk-v">');
-    expect(html).toContain("&amp;not%5Bapproved_by_usernames%5D%5B%5D=ali");
-    // Approved by someone, or by anyone at all; GitLab's other spellings too.
-    await get("/team/api/-/merge_requests?approved_by_usernames[]=sara", cookie);
-    expect((asked.mergeRequests.at(-1) as { filters: unknown }).filters).toEqual({ approvedBy: "sara" });
-    const any = await (await get("/team/api/-/merge_requests?approved_by_ids=Any", cookie)).text();
-    expect((asked.mergeRequests.at(-1) as { filters: unknown }).filters).toEqual({ approvedBy: "any" });
-    expect(any).toContain('<span class="tk-t">Approved by</span><span class="tk-o" title="is">=</span><span class="tk-v">Any');
+    const off = await (await get("/team/api/-/merge_requests?author_username=sara", cookie)).text();
+    expect(off).toContain('<a class="needrev" href="/team/api/-/merge_requests?sort=updated&amp;author_username=sara&amp;needs_review=yes" role="button" aria-pressed="false"');
+    const on = await (await get("/team/api/-/merge_requests?author_username=sara&needs_review=yes", cookie)).text();
+    // I am a reviewer and haven't approved yet.
+    expect((asked.mergeRequests.at(-1) as { filters: unknown }).filters).toEqual({ author: "sara", reviewer: "ali", notApprovedBy: "ali" });
+    expect(on).toContain('<a class="needrev" href="/team/api/-/merge_requests?sort=updated&amp;author_username=sara" role="button" aria-pressed="true"');
+    // The search bar keeps it as it searches; it isn't one of its tokens.
+    expect(on).toContain('<input type="hidden" name="needs_review" value="yes">');
+    expect(on).not.toContain('<span class="tk-t">Reviewer</span>');
+    // In GitLab it is the same two filters.
+    expect(on).toContain("reviewer_username=ali&amp;not%5Bapproved_by_usernames%5D%5B%5D=ali");
+    // The tabs' counts ask the same.
+    await get("/api/team/api/-/merge_requests/counts?needs_review=yes", cookie);
+    expect(asked.notes.at(-1)).toEqual({ counts: { reviewer: "ali", notApprovedBy: "ali" } });
   });
 
   it("refuses projects bigger than 10 GB", async () => {
