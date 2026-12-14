@@ -38,7 +38,7 @@ export function scriptSyntaxErrors(html: string): string[] {
  */
 export async function runPage(
   html: string,
-  options: { url?: string; fetchJson?: (url: string, init?: RequestInit) => unknown } = {},
+  options: { url?: string; referrer?: string; fetchJson?: (url: string, init?: RequestInit) => unknown } = {},
 ): Promise<{ errors: string[]; window: JSDOM["window"]; fetched: string[] }> {
   const errors: string[] = [];
   const fetched: string[] = [];
@@ -50,6 +50,7 @@ export async function runPage(
   });
   const dom = new JSDOM(html, {
     url: options.url ?? "http://map.test/",
+    ...(options.referrer ? { referrer: options.referrer } : {}),
     runScripts: "dangerously",
     pretendToBeVisual: true,
     virtualConsole,

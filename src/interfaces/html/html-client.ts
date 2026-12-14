@@ -353,6 +353,8 @@ export const CLIENT_SCRIPT = `
   }
   document.addEventListener('keydown', function (e) {
     var k = e.key;
+    // On a merge request's Overview the code is hidden: its keys would act on what can't be seen.
+    if (document.body.classList.contains('tab-ov')) return;
     if (k === 'F4' && sel !== null) { e.preventDefault(); step(e.shiftKey ? -1 : 1); return; }
     if (/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName) || e.ctrlKey || e.metaKey) return;
     if (k === 'Escape') { if (dock.classList.contains('open')) close(); return; }
