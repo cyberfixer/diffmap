@@ -652,7 +652,7 @@ export class GitLabClient implements MergeRequestHostPort {
         batch.map((m) =>
           m.projectPath
             ? this.getApprovals(m.projectPath, m.iid).then((a) => a.approvedBy.some((u) => u.username.toLowerCase() === who)).catch(() => false)
-            : false,
+            : Promise.resolve(false),
         ),
       );
       out.push(...batch.filter((_, j) => !done[j]));
