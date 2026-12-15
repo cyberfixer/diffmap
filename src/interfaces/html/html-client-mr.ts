@@ -1306,7 +1306,10 @@ export const MR_CLIENT_SCRIPT = `
   }
   if (ab) ab.addEventListener('click', function () {
     ab.disabled = true;
-    post(M.approvals.userHasApproved ? '/unapprove' : '/approve', {}).then(showApprovals, function (e) {
+    post(M.approvals.userHasApproved ? '/unapprove' : '/approve', {}).then(function (a) {
+      showApprovals(a);
+      live(); // its line in the activity, with its time
+    }, function (e) {
       toast(e.message);
       showApprovals(M.approvals);
     });
@@ -1893,22 +1896,162 @@ export const MR_CLIENT_SCRIPT = `
       t.insertBefore(box, t.firstChild);
     }
     li.appendChild(t);
-    act.appendChild(li);
+    li.setAttribute('data-at', (d.notes[0] && d.notes[0].createdAt) || '');
+    placeByTime(li);
   }
-  if (act) {
-    M.approvals.approvedBy.forEach(function (u) {
-      var li = h('li', 'ev'), ok = h('span', 'ok');
+
+  // ── the rest of the activity: commits pushed, labels, reviewers, approvals, merged... ──
+  // GitLab's system notes and its label, milestone and state events: each a line with an
+  // icon for its kind, who did it, what (in GitLab's words) and when, among the threads.
+  var EV_ICON = {
+    commit: '<circle cx="8" cy="8" r="2.5"></circle><path d="M1.5 8h4M10.5 8h4"></path>',
+    label: '<path d="M2.5 2.5h5.25l5.75 5.75-5.25 5.25L2.5 7.75z"></path><circle cx="5.5" cy="5.5" r=".75"></circle>',
+    milestone: '<path d="M8 14.5v-13"></path><path d="M8 3h4.25l1.5 2-1.5 2H8"></path>',
+    assignee: '<circle cx="8" cy="5.5" r="2.75"></circle><path d="M2.75 14c.6-2.9 2.7-4.5 5.25-4.5s4.65 1.6 5.25 4.5"></path>',
+    review: '<path d="M1.5 8s2.4-4.5 6.5-4.5S14.5 8 14.5 8s-2.4 4.5-6.5 4.5S1.5 8 1.5 8z"></path><circle cx="8" cy="8" r="2"></circle>',
+    draft: '<path d="M3.5 1.5h6l3 3v10h-9z"></path><path d="M9.5 1.5v3h3"></path>',
+    edit: '<path d="M10.5 2.5l3 3L6 13H3v-3z"></path><path d="M9 4l3 3"></path>',
+    approval: '<path d="M3.5 8.5l3 3 6-6.5"></path>',
+    unapproval: '<path d="M4.5 4.5l7 7M11.5 4.5l-7 7"></path>',
+    merge: '<circle cx="4.5" cy="3.5" r="1.75"></circle><circle cx="4.5" cy="12.5" r="1.75"></circle><circle cx="11.5" cy="8.5" r="1.75"></circle><path d="M4.5 5.25v5.5M4.5 5.5c0 2 2 3 5.25 3"></path>',
+    closed: '<circle cx="8" cy="8" r="6.25"></circle><path d="M5.75 5.75l4.5 4.5M10.25 5.75l-4.5 4.5"></path>',
+    reopened: '<circle cx="8" cy="8" r="6.25"></circle><circle cx="8" cy="8" r="1.5"></circle>',
+    branch: '<circle cx="4.5" cy="3.5" r="1.75"></circle><circle cx="4.5" cy="12.5" r="1.75"></circle><circle cx="11.5" cy="4.5" r="1.75"></circle><path d="M4.5 5.25v5.5M11.5 6.25c0 3-3 3.5-6.5 5"></path>',
+    mention: '<path d="M6.5 9.5l3-3"></path><path d="M7 4.5L8.5 3A2.5 2.5 0 0 1 12 6.5L10.5 8M9 11.5L7.5 13A2.5 2.5 0 0 1 4 9.5L5.5 8"></path>',
+    resolve: '<circle cx="8" cy="8" r="6.25"></circle><path d="M5.4 8.2l1.8 1.8 3.5-3.7"></path>',
+    other: '<circle cx="8" cy="8" r="2"></circle>'
+  };
+  var STATE_ICON = { merged: 'merge', closed: 'closed', reopened: 'reopened' };
+  var STATE_TEXT = { locked: 'locked this merge request', unlocked: 'unlocked this merge request' };
+  var eventsById = {}; // event id -> event, for the ones shown
+  /** When something happened, to place it; an unknown time goes last. */
+  function atOf(iso) { var t = Date.parse(iso || ''); return isNaN(t) ? Infinity : t; }
+  /** Put a line of the activity (a thread or an event) where its time says. */
+  function placeByTime(li) {
+    var at = atOf(li.getAttribute('data-at')), k = act.lastElementChild;
+    // From the end, as the newest come last; the lines without a time stay at the top.
+    while (k && k.hasAttribute('data-at') && atOf(k.getAttribute('data-at')) > at) k = k.previousElementSibling;
+    act.insertBefore(li, k ? k.nextSibling : act.firstChild);
+  }
+  function evIcon(e) {
+    if (e.kind === 'state') return STATE_ICON[e.state || (e.text || '').split(' ')[0]] || 'other';
+    return EV_ICON[e.kind] ? e.kind : 'other';
+  }
+  /** "added bug and removed wip labels", the labels in their colours. */
+  function labelText(box, l) {
+    [['added', l.added], ['removed', l.removed]].filter(function (p) { return p[1].length; }).forEach(function (p, i) {
+      box.appendChild(document.createTextNode((i ? ' and ' : '') + p[0] + ' '));
+      p[1].forEach(function (lab) {
+        box.appendChild(window.diffmapBadges ? window.diffmapBadges.label(lab) : h('b', '', lab.name));
+        box.appendChild(document.createTextNode(' '));
+      });
+      box.appendChild(document.createTextNode(p[1].length === 1 ? 'label' : 'labels'));
+    });
+  }
+  function milestoneText(box, m) {
+    box.appendChild(document.createTextNode(m.removed ? 'removed milestone ' : 'changed milestone to '));
+    var link = /^https?:/i.test(m.webUrl || '');
+    var a = h(link ? 'a' : 'b', 'evm', '%' + m.title);
+    if (link) { a.href = m.webUrl; a.target = '_blank'; a.rel = 'noopener'; }
+    box.appendChild(a);
+  }
+  /** One event: its icon, who, what and when; what GitLab lists under it (commits) below. */
+  function evEl(e) {
+    var li = h('li', 'ev sys'), ic = h('span', 'evi');
+    li.setAttribute('data-id', e.id);
+    li.setAttribute('data-kind', e.kind);
+    li.setAttribute('data-at', e.createdAt || '');
+    ic.innerHTML = svg(EV_ICON[evIcon(e)]);
+    li.appendChild(ic);
+    var body = h('div', 'evb'), head = h('div', 'evh'), x = h('span', 'evx'), more = null;
+    if (e.author && window.diffmapBadges) head.appendChild(window.diffmapBadges.avatar(e.author, 'sm'));
+    head.appendChild(h('b', '', e.author ? e.author.name : 'Someone'));
+    head.appendChild(document.createTextNode(' '));
+    head.appendChild(x);
+    if (e.labels) labelText(x, e.labels);
+    else if (e.milestone) milestoneText(x, e.milestone);
+    else if (e.text) {
+      more = h('div', 'evmore md');
+      more.innerHTML = markdownHtml(e.text, M.md); // every character escaped; only its own markup is HTML
+      var first = more.firstElementChild;
+      if (first && first.tagName === 'P') {
+        while (first.firstChild) x.appendChild(first.firstChild);
+        first.remove();
+      }
+      if (!more.children.length) more = null;
+    } else x.textContent = STATE_TEXT[e.state] || e.state || '';
+    if (e.createdAt) {
+      var t = h('time', 'evt', when(e.createdAt));
+      t.setAttribute('datetime', e.createdAt);
+      head.appendChild(document.createTextNode(' · '));
+      head.appendChild(t);
+    }
+    body.appendChild(head);
+    if (more) body.appendChild(more);
+    li.appendChild(body);
+    return li;
+  }
+  /** Add an event to the activity, once. Answers whether it is new. */
+  function evAdd(e) {
+    if (!act || !e || !e.id || eventsById[e.id]) return false;
+    var empty = act.querySelector('li.nil');
+    if (empty) empty.remove();
+    eventsById[e.id] = e;
+    placeByTime(evEl(e));
+    return true;
+  }
+  /** The events GitLab has now: the new ones (by id) go where their time says. Answers how many. */
+  function mergeActivity(list) {
+    var n = 0;
+    list.forEach(function (e) { if (evAdd(e)) n++; });
+    if (n) approvalLines();
+    return n;
+  }
+  /** Whether the activity says it with its time: an event of this kind (by this person). */
+  function inActivity(kind, user, re) {
+    return Object.keys(eventsById).some(function (id) {
+      var e = eventsById[id];
+      return e.kind === kind && (!user || (e.author && e.author.username === user.username)) && (!re || re.test(e.text || ''));
+    });
+  }
+  /**
+   * Approvals come from the activity, with their time. Where it has none (an older GitLab,
+   * or the activity couldn't be read), those who approved are listed at the top, as before.
+   */
+  function approvalLines() {
+    qa('li.ev.appr', act).forEach(function (li) { li.remove(); });
+    if (inActivity('approval')) return;
+    M.approvals.approvedBy.slice().reverse().forEach(function (u) {
+      var li = h('li', 'ev appr'), ok = h('span', 'ok');
       ok.innerHTML = '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"></path></svg>';
       li.appendChild(ok);
       var txt = h('span');
       txt.appendChild(h('b', '', u.name));
       txt.appendChild(document.createTextNode(' approved this merge request'));
       li.appendChild(txt);
-      act.appendChild(li);
+      act.insertBefore(li, act.firstChild);
     });
-    M.discussions.slice().sort(function (a, b) {
-      return String(a.notes[0] && a.notes[0].createdAt).localeCompare(String(b.notes[0] && b.notes[0].createdAt));
-    }).forEach(ovAdd);
+  }
+  // Which of it to show, as GitLab's filter has it: everything, the comments, or the history.
+  var ovFilter = byId('ovfilter'), SHOW_KEY = 'diffmap:activity';
+  function showActivity(v) {
+    if (v !== 'comments' && v !== 'history') v = 'all';
+    if (ovFilter) ovFilter.value = v;
+    if (act) act.setAttribute('data-show', v);
+  }
+  if (ovFilter) ovFilter.addEventListener('change', function () {
+    showActivity(ovFilter.value);
+    try { localStorage.setItem(SHOW_KEY, ovFilter.value); } catch (e) { /* not kept */ }
+  });
+  try { showActivity(localStorage.getItem(SHOW_KEY)); } catch (e) { showActivity('all'); }
+  if (act) {
+    // One timeline, oldest first like GitLab's: the threads and the events by time.
+    var acts = M.activity || [];
+    M.discussions.map(function (d) { return { at: atOf(d.notes[0] && d.notes[0].createdAt), d: d }; })
+      .concat(acts.map(function (e) { return { at: atOf(e.createdAt), e: e }; }))
+      .sort(function (a, b) { return (a.at - b.at) || 0; })
+      .forEach(function (it) { if (it.d) ovAdd(it.d); else evAdd(it.e); });
+    approvalLines();
     if (!act.children.length) act.appendChild(h('li', 'nil', 'No comments or approvals yet.'));
   }
   // A comment on the whole merge request, straight from the Overview.
@@ -1960,7 +2103,10 @@ export const MR_CLIENT_SCRIPT = `
   function reviewEvents(list) {
     if (!act) return;
     qa('li.ev.rc', act).forEach(function (li) { li.remove(); });
-    list.filter(function (r) { return r.state === 'requested_changes'; }).forEach(function (r) {
+    list.filter(function (r) {
+      // Said in the activity already, with its time.
+      return r.state === 'requested_changes' && !inActivity('review', r.user, /^requested changes/);
+    }).forEach(function (r) {
       var empty = act.querySelector('li.nil');
       if (empty) empty.remove();
       var li = h('li', 'ev rc'), ic = h('span', 'no');
@@ -2462,7 +2608,8 @@ export const MR_CLIENT_SCRIPT = `
   // ── live: what others write, and new pushes, while the page is open ──
   // Every 30 s while the page is in view (at once when it comes back into view), the threads
   // are asked for again: new ones and new replies show where they belong, and edits,
-  // reactions and resolved states are redrawn. A push since the page loaded is said once.
+  // reactions and resolved states are redrawn; so is the activity, whose new events are
+  // put where their time says. A push since the page loaded is said once.
   var LIVE_MS = 30000, liveTimer = 0, liveFails = 0, pushShown = false;
   function liveSoon() {
     if (!liveTimer && !swapped) liveTimer = setTimeout(live, LIVE_MS * Math.min(4, 1 + liveFails));
@@ -2484,9 +2631,10 @@ export const MR_CLIENT_SCRIPT = `
         if (at && at !== M.headSha && !threadsById[d.id]) { d.outdated = true; if (at === j.headSha) d.newer = true; }
       });
       var got = mergeDiscussions(j.discussions);
+      var events = j.activity ? mergeActivity(j.activity) : 0; // commits, labels, approvals... since
       if (got.others) toast(got.others === 1 ? 'A new comment came in.' : got.others + ' new comments came in.');
       if (pushed && !pushShown) { pushShown = true; showPushed(); }
-      if (got.threads || got.replies || pushed) loadState();
+      if (got.threads || got.replies || pushed || events) loadState();
     }).catch(function () { liveFails++; }).then(liveSoon);
   }
   /** New commits came after the page loaded: say so, with a way to load them. */

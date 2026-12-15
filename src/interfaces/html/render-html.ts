@@ -14,6 +14,7 @@ import { TOUR_BUTTON, TOUR_SCRIPT, TOUR_STYLE } from "./html-tour.js";
 import { BADGE_SCRIPT, BADGE_STYLE, avatarHtml, labelPill, pipelineBadge } from "./badges.js";
 import { EMOJI, markdownHtml, type MarkdownLinks } from "./markdown.js";
 import type {
+  ActivityEvent,
   Approvals,
   Label,
   MergeRequestInfo,
@@ -55,6 +56,8 @@ export interface MrPage {
   stack?: StackEntry[] | null;
   /** The signed-in user's pending comments (their review so far); null when the host can't keep them. */
   drafts?: DraftNote[] | null;
+  /** What happened besides comments (commits, labels, approvals...), oldest first. */
+  activity?: ActivityEvent[];
 }
 
 /**
@@ -633,6 +636,7 @@ export function renderHtml(
           user: mrPage.user,
           approvals: mrPage.approvals,
           discussions: mrPage.discussions,
+          activity: mrPage.activity ?? [],
           viewed: mrPage.viewed,
           readOnly: !!mrPage.readOnly,
           indexState: mrPage.indexState ?? "none",
@@ -817,7 +821,14 @@ function overviewHtml(p: MrPage, n: { files: number; add: number; del: number; s
         <div class="msec" id="ovappr"></div>
         <div class="msec mbox" id="ovmerge" aria-live="polite"><div class="mrow"><span class="mic wait" aria-hidden="true"></span><div class="mtx"><b>Checking whether it can be merged…</b></div></div></div>
       </section>
-      <h2 class="ovh">Activity</h2>
+      <div class="ovah">
+        <h2 class="ovh">Activity</h2>
+        <select class="ovfilter" id="ovfilter" aria-label="Activity to show">
+          <option value="all">Show all activity</option>
+          <option value="comments">Show comments only</option>
+          <option value="history">Show history only</option>
+        </select>
+      </div>
       <ol class="ovact" id="ovact"></ol>
       <div id="ovnew"></div>
     </div>

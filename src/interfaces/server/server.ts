@@ -911,11 +911,16 @@ export function createApp(deps: AppDeps): Server {
       });
     }
     if (api && method === "GET" && api[3] === "discussions") {
-      // What an open page polls for: the threads now, and the head, so it can say a push came.
+      // What an open page polls for: the threads and the activity now, and the head, so it can say a push came.
       if (!session) return json(res, 401, { error: "Not signed in." });
       const client = deps.hostFor(tokenFor(session));
       const mr = await client.getMergeRequest(decodePath(api[1]), Number(api[2]));
-      return json(res, 200, { headSha: mr.diffRefs.headSha, discussions: await deps.review.discussions(client, mr) });
+      const [discussions, activity] = await Promise.all([
+        deps.review.discussions(client, mr),
+        // null: not known (the page keeps what it has).
+        client.listActivity ? client.listActivity(mr.projectPath, mr.iid).catch(() => null) : null,
+      ]);
+      return json(res, 200, { headSha: mr.diffRefs.headSha, discussions, activity });
     }
     if (api && method === "GET" && api[3] === "code") {
       // The code an outdated comment was written on: a few lines of a file at an earlier version.
@@ -1348,7 +1353,7 @@ export function createApp(deps: AppDeps): Server {
       // merging. While the code is fetched and analysed, the Changes tab shows how far it
       // is, and the page loads the changes in the background once they are ready.
       // The stack comes with the page (one request to GitLab), so it shows with everything else.
-      const [discussions, approvals, viewed, participants, labels, stack, drafts] = await Promise.all([
+      const [discussions, approvals, viewed, participants, labels, stack, drafts, activity] = await Promise.all([
         review.ready ? review.discussions : deps.review.discussions(client, review.mr),
         review.ready ? review.approvals : client.getApprovals(review.mr.projectPath, iid),
         deps.viewed.getViewed(session.user.username, review.mr.projectPath, iid),
@@ -1357,6 +1362,8 @@ export function createApp(deps: AppDeps): Server {
         client.listStack ? client.listStack(review.mr).catch(() => null) : null,
         // The signed-in user's review so far: pending comments are kept by GitLab until submitted.
         client.listDrafts && !viewOnly ? client.listDrafts(review.mr.projectPath, iid).catch(() => null) : null,
+        // Commits pushed, labels, reviewers, approvals, merged...: the Overview's activity with the comments.
+        client.listActivity ? client.listActivity(review.mr.projectPath, iid).catch(() => []) : [],
       ]);
       // The others of the stack, nearest first, are got ready in the background: moving to one
       // of them (‹ ›, or the Stack card) then opens its changes at once.
@@ -1393,6 +1400,7 @@ export function createApp(deps: AppDeps): Server {
           participants,
           stack,
           drafts,
+          activity,
           ...(review.ready ? {} : { pending: { statusUrl: `${apiBase}/status`, status: review.status } }),
         },
       });

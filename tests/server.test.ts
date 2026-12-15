@@ -18,6 +18,7 @@ import {
   type MergeRequestInfo,
   type NewComment,
   type DraftNote,
+  type ActivityEvent,
 } from "../src/application/ports/merge-request.port.js";
 import { createFixtureRepo, type FixtureRepo } from "./fixtures/repo.js";
 import { inlineScripts, runPage, scriptSyntaxErrors } from "./fixtures/browser.js";
@@ -45,6 +46,12 @@ const asked: { projects: unknown[]; mergeRequests: unknown[]; groupMergeRequests
 const LABELS = [
   { name: "bug", color: "#d9534f", textColor: "#FFFFFF", description: "Something is broken" },
   { name: "priority::high", color: "#dc143c", textColor: "#FFFFFF", description: "" },
+];
+/** What happened to !42 besides comments, as the fake GitLab tells it (its threads are on Nov 1 and 2). */
+const ACTIVITY: ActivityEvent[] = [
+  { id: "note:500", kind: "commit", author: { name: "Sara K", username: "sara" }, createdAt: "2026-10-31T09:00:00Z", text: "added 1 commit\n\n- `abc12345` - Trim the <img src=x onerror=alert(1)> email" },
+  { id: "label:7", kind: "label", author: { name: "Sara K", username: "sara" }, createdAt: "2026-11-01T12:00:00Z", labels: { added: [LABELS[0]], removed: [] } },
+  { id: "note:501", kind: "approval", author: { name: "Ali R", username: "ali" }, createdAt: "2026-11-03T09:00:00Z", text: "approved this merge request" },
 ];
 const GB = 1024 ** 3;
 const project = (path: string, bytes: number | null) => ({
@@ -156,6 +163,7 @@ beforeAll(async () => {
         notes: [{ id: 2, author: { name: "Sara K", username: "sara" }, body: "Return it as it is", createdAt: "2026-11-02T10:00:00Z" }],
       },
     ],
+    listActivity: async () => ACTIVITY,
     createDiscussion: async (_mr, c) => {
       if (c.position?.path === "src/checkout.ts") throw new PositionRejectedError("not in diff");
       posted.push(c);
@@ -1450,6 +1458,67 @@ describe("diffmap service", () => {
     expect(doc.querySelectorAll(".pushbar").length).toBe(1);
     expect(card.querySelectorAll('.thread[data-id="d5"]').length).toBe(1);
     expect(d1.querySelectorAll(".note").length).toBe(2);
+    window.close();
+  });
+
+  it("shows the merge request's history among the comments by time, filters it, and adds what happens while open", async () => {
+    const cookie = await signIn();
+    // The page polls the activity with the threads.
+    const polled = await (await get("/api/team/api/-/merge_requests/42/discussions", cookie)).json();
+    expect(polled.activity.map((e: ActivityEvent) => e.id)).toEqual(["note:500", "label:7", "note:501"]);
+
+    const { html } = await openMap(cookie);
+    const omar = { name: "Omar H", username: "omar" };
+    const later: ActivityEvent = { id: "note:502", kind: "review", author: omar, createdAt: "2026-11-02T11:00:00Z", text: "requested review from @ali" };
+    const { errors, window } = await runPage(html, {
+      url: "http://map.test/team/api/-/merge_requests/42",
+      fetchJson: (u, init) =>
+        u.endsWith("/merge_requests/42/discussions") && !init?.method
+          ? { headSha: mr.diffRefs.headSha, discussions: polled.discussions, activity: [...polled.activity, later] }
+          : undefined,
+    });
+    expect(errors).toEqual([]);
+    const doc = window.document;
+    const act = doc.getElementById("ovact")!;
+    const order = () =>
+      [...act.children].map((li) => (li as HTMLElement).dataset.id ?? (li.querySelector(".thread") as HTMLElement | null)?.dataset.id ?? li.className);
+    // One timeline, oldest first: the commit, the first thread, the label, the second thread, the approval.
+    expect(order()).toEqual(["note:500", "d1", "label:7", "d2", "note:501"]);
+    const [commit, , label, , approval] = [...act.children] as HTMLElement[];
+    expect(commit.querySelector(".evh")!.textContent).toMatch(/^S?Sara K added 1 commit · \S/);
+    expect(commit.querySelector(".evmore li")!.textContent).toBe("abc12345 - Trim the <img src=x onerror=alert(1)> email");
+    expect(commit.querySelector(".evmore code")!.textContent).toBe("abc12345");
+    expect(act.querySelector("img:not(.av img)")).toBeNull(); // GitLab's text is text
+    expect(label.querySelector(".evx")!.textContent).toBe("added bug label");
+    expect((label.querySelector(".gl-label") as HTMLElement).style.background).toBeTruthy(); // in its colour
+    expect(approval.dataset.kind).toBe("approval");
+    expect(approval.querySelector("time")!.getAttribute("datetime")).toBe("2026-11-03T09:00:00Z");
+    expect(act.querySelector("li.ev.appr")).toBeNull(); // the approval is said once, with its time
+
+    // GitLab's filter: comments only, history only, all; remembered.
+    const filter = doc.getElementById("ovfilter") as HTMLSelectElement;
+    const shown = () => [...act.children].filter((li) => window.getComputedStyle(li).display !== "none").length;
+    expect(shown()).toBe(5);
+    filter.value = "comments";
+    filter.dispatchEvent(new window.Event("change"));
+    expect(act.dataset.show).toBe("comments");
+    expect(shown()).toBe(2);
+    expect(window.localStorage.getItem("diffmap:activity")).toBe("comments");
+    filter.value = "history";
+    filter.dispatchEvent(new window.Event("change"));
+    expect(shown()).toBe(3);
+    filter.value = "all";
+    filter.dispatchEvent(new window.Event("change"));
+    expect(shown()).toBe(5);
+
+    // While open: a new event goes where its time says, once.
+    doc.dispatchEvent(new window.Event("visibilitychange"));
+    await new Promise((r) => setTimeout(r, 30));
+    expect(order()).toEqual(["note:500", "d1", "label:7", "d2", "note:502", "note:501"]);
+    expect(act.querySelector('[data-id="note:502"] .evx')!.textContent).toBe("requested review from @ali");
+    doc.dispatchEvent(new window.Event("visibilitychange"));
+    await new Promise((r) => setTimeout(r, 30));
+    expect(act.querySelectorAll('[data-id="note:502"]').length).toBe(1);
     window.close();
   });
 

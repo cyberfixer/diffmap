@@ -146,6 +146,24 @@ export const STYLE = `
   .ovact .ok { flex:none; width:24px; height:24px; border-radius:50%; display:inline-flex; align-items:center; justify-content:center; background:var(--ok-bg); color:var(--ok-fg); }
   .ovact .ok svg { width:14px; height:14px; fill:none; stroke:currentColor; stroke-width:2.6; stroke-linecap:round; stroke-linejoin:round; }
   .ovact .thread { margin:0; max-width:none; }
+  /* The activity's filter, by its heading; and what it hides. */
+  .ovah { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-top:12px; }
+  .ovah .ovh { margin:0; }
+  .ovfilter { padding:3px 6px; border:1px solid var(--line); border-radius:4px; background:var(--panel); color:var(--fg); font:13px var(--sans); }
+  #ovact[data-show="comments"] > li.ev, #ovact[data-show="history"] > li:not(.ev) { display:none; }
+  /* Something that happened (commits pushed, labels, approvals...): a line, like GitLab's system notes. */
+  .ovact .sys { align-items:flex-start; font-size:13px; line-height:20px; }
+  .ovact .evi { flex:none; width:24px; height:24px; border:1px solid var(--line); border-radius:50%; display:inline-flex; align-items:center; justify-content:center; background:var(--panel); color:var(--muted); }
+  .ovact .evi svg { width:14px; height:14px; fill:none; stroke:currentColor; stroke-width:1.5; stroke-linecap:round; stroke-linejoin:round; }
+  .ovact .sys[data-kind="approval"] .evi { border-color:transparent; background:var(--ok-bg); color:var(--ok-fg); }
+  .ovact .sys[data-kind="unapproval"] .evi { border-color:transparent; background:var(--del-bg); color:var(--del-fg); }
+  .ovact .evb { flex:1; min-width:0; padding-top:2px; overflow-wrap:anywhere; }
+  .ovact .evh .av { margin-right:6px; vertical-align:-5px; }
+  .ovact .evx .gl-label { vertical-align:1px; }
+  .ovact .evx a, .ovact .evm { color:var(--accent); text-decoration:none; }
+  .ovact .evx code { padding:1px 4px; border-radius:4px; background:var(--hover); font:.9em var(--mono); }
+  .ovact .evmore { margin-top:4px; color:var(--fg2); }
+  .ovact .evmore ul { padding-left:18px; }
   /* A comment on code: a small window on its file, its line and the lines above it. */
   .ocode { margin:12px 16px 0; border:1px solid var(--line); border-radius:4px; overflow:hidden; background:var(--panel); }
   .och { display:flex; align-items:center; gap:10px; width:100%; min-height:34px; padding:6px 12px; border:0; background:var(--side);

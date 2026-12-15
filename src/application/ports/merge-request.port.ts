@@ -310,6 +310,50 @@ export function markOutdated(discussions: ReviewDiscussion[], headSha: string): 
   return discussions;
 }
 
+/**
+ * What an activity event is about, for its icon: commits pushed, labels, people
+ * (assignees), reviews asked for, draft or ready, approvals, the merge request
+ * opened, closed or merged, its milestone, its title or description edited, ...
+ */
+export type ActivityKind =
+  | "commit"
+  | "label"
+  | "milestone"
+  | "state"
+  | "merge"
+  | "approval"
+  | "unapproval"
+  | "review"
+  | "assignee"
+  | "draft"
+  | "edit"
+  | "branch"
+  | "mention"
+  | "resolve"
+  | "other";
+
+/**
+ * One thing that happened to a merge request, besides comments: GitLab's system notes
+ * ("added 2 commits", "approved this merge request"...) and its label, milestone and
+ * state events.
+ */
+export interface ActivityEvent {
+  /** Unique among all of a merge request's events, e.g. "note:12", "label:7". */
+  id: string;
+  kind: ActivityKind;
+  /** Who did it; null when GitLab doesn't say. */
+  author: Person | null;
+  createdAt: string;
+  /** What happened, in GitLab's words (Markdown), e.g. "requested review from @omar". */
+  text?: string;
+  /** Labels added and removed at once. */
+  labels?: { added: Label[]; removed: Label[] };
+  /** The milestone set (`removed`: taken off). */
+  milestone?: { title: string; webUrl: string; removed: boolean };
+  /** The state it was put in: closed, reopened, merged, locked. */
+  state?: string;
+}
+
 export interface Approvals {
   userHasApproved: boolean;
   userCanApprove: boolean;
@@ -519,6 +563,11 @@ export interface MergeRequestHostPort {
   updateMergeRequest?(mr: MergeRequestInfo, edit: MergeRequestEdit): Promise<MergeRequestPeople>;
   getMergeRequest(projectPath: string, iid: number): Promise<MergeRequestInfo>;
   listDiscussions(projectPath: string, iid: number): Promise<ReviewDiscussion[]>;
+  /**
+   * Everything that happened to the merge request besides comments (commits added, labels,
+   * reviewers, approvals, closed, merged...), oldest first.
+   */
+  listActivity?(projectPath: string, iid: number): Promise<ActivityEvent[]>;
   createDiscussion(mr: MergeRequestInfo, comment: NewComment): Promise<ReviewDiscussion>;
   reply(projectPath: string, iid: number, discussionId: string, body: string): Promise<ReviewNote>;
   /** Change the text of a comment (only its author may). */
