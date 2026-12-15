@@ -67,7 +67,7 @@ export function readHandlers(files: TsFiles, strings: StringValues, paths: strin
   const out: Handler[] = [];
   for (const path of paths) {
     for (const m of files.file(path)?.getDescendantsOfKind(SyntaxKind.MethodDeclaration) ?? []) {
-      const id = files.idOf.get(m);
+      const id = files.idFor(m);
       if (!id || (wanted && !wanted.has(id))) continue;
       for (const deco of m.getDecorators()) {
         const channel = CHANNELS.find((c) => c.decorator === deco.getName());

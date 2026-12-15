@@ -73,6 +73,8 @@ export class FrameworkGraph implements CallGraphPort {
 
   build(input: CallGraphInput): CallGraphResult {
     const { head, calls } = this.links(input);
+    // The symbols the walk may show: listed now, the rest of the repo's never are.
+    for (const id of near(calls, input.changedIds, input.depth)) head.files.listFor(id);
     return walkNeighbourhood({ meta: head.files.meta, linesOf: head.files.linesOf, calls, changedIds: input.changedIds, depth: input.depth });
   }
 
@@ -112,6 +114,22 @@ export class FrameworkGraph implements CallGraphPort {
     angularRoutes(ctx);
     return { head, calls: collector.calls };
   }
+}
+
+/** Every id the walk can reach from the changed symbols in `depth` hops, either way, and the callers of removed code. */
+function near(calls: Map<string, ResolvedCall>, changedIds: string[], depth: number): Set<string> {
+  const seen = new Set(changedIds);
+  let frontier = new Set(changedIds);
+  for (let hop = 0; hop < depth && frontier.size; hop++) {
+    const next = new Set<string>();
+    for (const e of calls.values()) {
+      for (const [a, b] of [[e.from, e.to], [e.to, e.from]]) if (frontier.has(a) && !seen.has(b)) next.add(b);
+    }
+    for (const id of next) seen.add(id);
+    frontier = next;
+  }
+  for (const e of calls.values()) if (e.kind === "calls-removed") seen.add(e.from).add(e.to);
+  return seen;
 }
 
 /**

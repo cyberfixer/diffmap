@@ -156,9 +156,8 @@ export class StringValues {
   private everywhere(name: string): Node[] {
     const known = this.topLevel.get(name);
     if (known) return known;
-    const re = new RegExp(`\\b(?:const|enum)\\s+${name.replace(/\$/g, "\\$")}\\b`);
     const out: Node[] = [];
-    for (const path of this.files.matching(re)) {
+    for (const path of this.files.declaring(name)) {
       const sf = this.files.file(path);
       const d = sf && declaredIn(sf, name);
       if (d) out.push(d);

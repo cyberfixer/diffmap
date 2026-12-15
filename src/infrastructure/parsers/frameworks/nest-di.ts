@@ -96,5 +96,5 @@ export function readInjections(files: TsFiles, strings: StringValues): { at: Nod
 /** Where a provided token's value is defined: its class or factory, else the module that writes it. */
 export function providerOf(p: Provided, names: Declarations, files: TsFiles): string | null {
   if (p.by) return names.resolve(p.by);
-  return files.idOf.get(p.module.cls) ?? null;
+  return files.idFor(p.module.cls) ?? null;
 }

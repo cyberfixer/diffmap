@@ -171,7 +171,7 @@ export function readRoutes(
       if (!ctrl || !bases) continue;
       const routerBases = routerPrefixes.get(cls.getName() ?? "") ?? [[]];
       for (const m of cls.getMethods()) {
-        const id = files.idOf.get(m);
+        const id = files.idFor(m);
         if (!id || (wanted && !wanted.has(id))) continue;
         const versions = ownVersions(m, ctrl, strings);
         if (versions === null) continue;

@@ -97,12 +97,12 @@ function lazyId(ctx: Linking, lazy: Lazy): string | null {
   if (!sf || !lazy.file) return null;
   if (lazy.name) {
     const id = `${lazy.file}#${lazy.name}`;
-    if (ctx.head.files.meta.has(id)) return id;
+    if (ctx.head.files.has(id)) return id;
     const decl = sf.getVariableDeclaration(lazy.name);
     return decl && Node.isSourceFile(decl.getVariableStatement()?.getParent()) ? ctx.head.files.constant(decl) : null;
   }
   const cls = sf.getClasses().find((c) => c.isDefaultExport());
-  return cls ? (ctx.head.files.idOf.get(cls) ?? null) : null;
+  return cls ? (ctx.head.files.idFor(cls) ?? null) : null;
 }
 
 /** A lazy route whose file or export the change removed: the removed symbol it still loads. */

@@ -20,12 +20,11 @@ export class Declarations {
     const text = name.getText();
     const path = this.files.pathOf(name);
     const own = `${path}#${text}`;
-    if (this.files.meta.has(own)) return own;
+    if (this.files.has(own)) return own;
     const imported = this.importOf(name);
     if (imported?.file) {
-      this.files.file(imported.file);
       const id = `${imported.file}#${imported.name}`;
-      if (this.files.meta.has(id)) return id;
+      if (this.files.has(id)) return id;
     }
     const all = this.everywhere(imported?.name ?? text);
     return all.length === 1 ? all[0] : null;
@@ -67,12 +66,7 @@ export class Declarations {
   private everywhere(name: string): string[] {
     const known = this.byName.get(name);
     if (known) return known;
-    if (!/^[A-Za-z_$][\w$]*$/.test(name)) return [];
-    const re = new RegExp(`\\b(class|function|interface|enum|const|type)\\s+${name.replace(/\$/g, "\\$")}\\b`);
-    const out = this.files.matching(re).filter((p) => {
-      this.files.file(p);
-      return this.files.meta.has(`${p}#${name}`);
-    });
+    const out = this.files.declaring(name).filter((p) => this.files.has(`${p}#${name}`));
     const ids = out.map((p) => `${p}#${name}`);
     this.byName.set(name, ids);
     return ids;
