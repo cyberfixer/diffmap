@@ -14,6 +14,7 @@ import { extname } from "node:path";
 import { listSymbolNodes } from "./parsers/typescript/symbols.js";
 import { ScipCallGraph, type ListedSymbol } from "./scip/scip-call-graph.js";
 import { AngularGraph, AngularTemplateParser } from "./parsers/angular/angular-graph.js";
+import { FrameworkGraph } from "./parsers/frameworks/framework-graph.js";
 import type { ScipIndex } from "./scip/scip-index.js";
 
 export interface LanguageSupport {
@@ -37,7 +38,7 @@ export function loadLanguageSupport(): Promise<LanguageSupport> {
     const code = [new TsHighlighter(), new TreeSitterHighlighter(engine)];
     return {
       parsers: [new TsMorphAdapter(), new TreeSitterSymbolParser(engine), new AngularTemplateParser()],
-      graphs: [new TsMorphCallGraph(), new TreeSitterCallGraph(engine), new AngularGraph()],
+      graphs: [new TsMorphCallGraph(), new TreeSitterCallGraph(engine), new AngularGraph(), new FrameworkGraph()],
       // HTML, XML, JSON, YAML and Prisma are only coloured; a page's scripts by the code highlighters.
       highlighters: [...code, new MarkupHighlighter(code)],
       treeSitter: engine,
@@ -64,7 +65,7 @@ export function loadLanguageSupport(): Promise<LanguageSupport> {
 /** The same languages, with calls resolved from a SCIP index where it covers a file. */
 export function withIndex(langs: LanguageSupport, index: ScipIndex | null): LanguageSupport {
   if (!index || index.documents.length === 0) return langs;
-  // Graphs that add their own kind of links (Angular templates) keep running next to the index.
+  // Graphs that add their own kind of links (Angular templates, HTTP routes) keep running next to the index.
   const alongside = langs.graphs.filter((g) => (g as { alongsideIndex?: boolean }).alongsideIndex);
   const replaced = langs.graphs.filter((g) => !alongside.includes(g));
   return { ...langs, graphs: [new ScipCallGraph(index, replaced, langs.listSymbols), ...alongside] };

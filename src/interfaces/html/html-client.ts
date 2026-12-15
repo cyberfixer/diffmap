@@ -410,6 +410,9 @@ export const CLIENT_SCRIPT = `
   if (byId('tabb')) byId('tabb').onclick = function () { showTab(tab === 'b' ? 'u' : 'b'); };
   if (byId('brokenpill')) byId('brokenpill').onclick = function () { showTab('b'); };
 
+  /** The words for how a framework links a usage (GraphEdge.via). */
+  function viaTag(via) { return via === 'http' ? 'HTTP' : via; }
+
   // ── calls that still point at code this change removes: one list of all of them ──
   (function () {
     var list = byId('blist');
@@ -429,6 +432,7 @@ export const CLIENT_SCRIPT = `
         b.title = 'Show this call, and the removed code it points at';
         b.appendChild(h('span', 'rp', lp(r.file) + ':' + r.line));
         b.appendChild(h('span', 'rt', r.text.trim()));
+        if (r.via) b.appendChild(h('span', 'tag', viaTag(r.via)));
         if (r.out) b.appendChild(h('span', 'tag', 'outside the diff'));
         // The code goes to what was removed; the Usages tab shows this call.
         b.addEventListener('click', function () { select(k, true, i); });
@@ -500,7 +504,9 @@ export const CLIENT_SCRIPT = `
       b.appendChild(h('span', 'rn', String(r.line)));
       b.appendChild(h('span', 'rt', r.text.trim()));
       if (r.impl) b.appendChild(h('span', 'tag', 'implements'));
-      if (r.type) b.appendChild(h('span', 'tag', 'type'));
+      // A link a framework makes (an HTTP request, a message, a module list) says which, instead of "type".
+      if (r.via) b.appendChild(h('span', 'tag', viaTag(r.via)));
+      else if (r.type) b.appendChild(h('span', 'tag', 'type'));
       b.addEventListener('click', function () { refAt = i; renderDock(); });
       if (!D.report) { ulist.appendChild(b); return; }
       // A flag to say this is not a real usage of it (only the case's shape is sent, no code).

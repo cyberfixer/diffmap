@@ -8,6 +8,7 @@ import type { GraphEdge, GraphNode } from "../../domain/graph.js";
 import type { ChangedSymbol } from "../../domain/symbol.js";
 import type { FileView } from "../../domain/file-view.js";
 import { buildFileView } from "../file-view.js";
+import { edgeKey } from "../call-graph-walk.js";
 
 export interface AnalyzeOptions {
   /** Hops of callers/callees to include around changed symbols (default 1). */
@@ -56,7 +57,8 @@ export class AnalyzeRangeUseCase {
       });
     });
 
-    const { nodes, edges, defined } = this.buildGraph(symbols, resolvedHead, options.depth ?? 1);
+    const changedBase = [...baseSources].flatMap(([path, source]) => (source === null || source.includes("\0") ? [] : [{ path, source }]));
+    const { nodes, edges, defined } = this.buildGraph(symbols, resolvedHead, options.depth ?? 1, changedBase);
     const names = shownNames(defined, files, nodes);
 
     const range = this.diffReader.describeRange?.(base, head, mergeBase);
@@ -82,6 +84,7 @@ export class AnalyzeRangeUseCase {
     symbols: ChangedSymbol[],
     headRev: string,
     depth: number,
+    changedBase: { path: string; source: string }[],
   ): { nodes: GraphNode[]; edges: GraphEdge[]; defined: Set<string> } {
     const named = symbols.filter((s) => s.kind !== "top-level");
     const nodes = new Map<string, GraphNode>();
@@ -107,9 +110,10 @@ export class AnalyzeRangeUseCase {
           ? [...this.readSources(headRev, wanted)].flatMap(([path, source]) => (source === null ? [] : [{ path, source }]))
           : undefined;
 
-        const result = builder.build({ files, changedIds, removed, depth, ...(configs ? { configs } : {}) });
+        const baseFiles = changedBase.filter((f) => builder.supportedExtensions.includes(extname(f.path).toLowerCase()));
+        const result = builder.build({ files, changedIds, removed, depth, ...(configs ? { configs } : {}), ...(baseFiles.length ? { baseFiles } : {}) });
         for (const n of result.nodes) if (!nodes.has(n.id)) nodes.set(n.id, n);
-        for (const e of result.edges) edges.set(`${e.from}>${e.to}>${e.kind}`, e);
+        for (const e of result.edges) edges.set(edgeKey(e), e);
         for (const name of result.names ?? []) defined.add(name);
       }
     }

@@ -9,6 +9,11 @@ export interface CallGraphInput {
   removed: { id: string; name: string; objcNames?: string[] }[];
   /** How many hops of callers and callees to include around changed symbols. */
   depth: number;
+  /**
+   * The changed files of this language as they were at base, before the change: what a removed
+   * symbol looked like there (Nest: the route of a deleted endpoint, which only the old file has).
+   */
+  baseFiles?: { path: string; source: string }[];
   /** Other files the builder asked for (see CallGraphPort.wantsConfig), e.g. tsconfig.json. */
   configs?: { path: string; source: string }[];
 }

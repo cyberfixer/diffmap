@@ -253,6 +253,32 @@ describe("renderHtml", () => {
     expect(syms[1].refs[0].bad).toBe(true);
   });
 
+  it("lists a request to an endpoint like a call, tagged HTTP, also when the endpoint is removed", async () => {
+    const http: AnalysisResult = {
+      ...result,
+      nodes: [...result.nodes, node("web/users.api.ts#UsersApi.count", { kind: "method", line: 3, endLine: 5, code: ["  count() {", "    return this.http.get('/api/users/count');", "  }"] })],
+      edges: [
+        ...result.edges,
+        { from: "web/users.api.ts#UsersApi.count", to: "svc.ts#Svc.update", kind: "calls", via: "http", sites: [{ line: 4, text: "    return this.http.get('/api/users/count');" }] },
+        { from: "web/users.api.ts#UsersApi.count", to: "svc.ts#Svc.zap", kind: "calls-removed", via: "http", sites: [{ line: 4, text: "    return this.http.get('/api/users/zap');" }] },
+      ],
+    };
+    const html = renderHtml(http);
+    const { syms } = pageData(html);
+    expect(syms[0].refs).toContainEqual({ file: "web/users.api.ts", line: 4, text: "    return this.http.get('/api/users/count');", el: "U1-4", out: true, bad: false, impl: false, via: "http" });
+    expect(syms[1].refs.filter((r: { via?: string; bad: boolean }) => r.via === "http" && r.bad)).toHaveLength(1);
+    expect(html).toContain("2 calls still point at removed code");
+
+    const { errors, window } = await runPage(html, { url: "file:///tmp/report.html" });
+    expect(errors).toEqual([]);
+    (window.document.querySelector('.sf-sym[data-sel="0"]') as HTMLElement).click();
+    const tags = [...window.document.querySelectorAll("#ulist .ref .tag")].map((t) => t.textContent);
+    expect(tags).toEqual(["HTTP"]);
+    const removed = [...window.document.querySelectorAll("#blist .ref .tag")].map((t) => t.textContent);
+    expect(removed).toContain("HTTP");
+    window.close();
+  });
+
   it("warns about calls into removed code, with a list of them", () => {
     const html = renderHtml(result);
     expect(html).toContain("1 call still points at removed code");
