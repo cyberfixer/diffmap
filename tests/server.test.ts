@@ -162,6 +162,15 @@ beforeAll(async () => {
       return { id: "d" + posted.length, resolved: false, position: c.position ?? null, notes: [{ id: 9, author: { name: "Ali R", username: "ali" }, body: c.body, createdAt: "t" }] };
     },
     reply: async (_p, _i, _d, body) => ({ id: 10, author: { name: "Ali R", username: "ali" }, body, createdAt: "t" }),
+    // GitLab's notes API: quick actions only keep no comment, and GitLab says what they did.
+    postNote: async (_p, _i, body) => {
+      asked.notes.push({ postNote: body });
+      if (body === "/label ~bug") return { noteId: null, actions: { summary: ["Added ~bug label."], changes: { add_label_ids: [1] } } };
+      return { noteId: 2, actions: null }; // kept: the comment of thread d2
+    },
+    searchIssues: async (_p, q) =>
+      [{ iid: 12, title: "Login fails with spaces", state: "opened", webUrl: "https://gitlab.test/team/api/-/issues/12" }]
+        .filter((i) => !q || String(i.iid) === q || i.title.toLowerCase().includes(q.toLowerCase())),
     listDrafts: async () => drafts,
     createDraft: async (_mr, d) => {
       if (d.position?.path === "src/checkout.ts") throw new PositionRejectedError("not in diff");
@@ -712,6 +721,37 @@ describe("diffmap service", () => {
     const api = "/api/team/api/-/merge_requests/42";
     expect((await (await postJson(`${api}/approve`, cookie, {})).json()).userHasApproved).toBe(true);
     expect((await (await postJson(`${api}/unapprove`, cookie, {})).json()).userHasApproved).toBe(false);
+  });
+
+  it("runs quick actions: a general comment through GitLab's notes API, then what they changed", async () => {
+    const cookie = await signIn();
+    const api = "/api/team/api/-/merge_requests/42";
+    const only = await postJson(`${api}/discussions`, cookie, { body: "/label ~bug" });
+    expect(only.status).toBe(201);
+    expect(await only.json()).toEqual({ discussion: null, fallback: false, actions: { summary: ["Added ~bug label."], changes: { add_label_ids: [1] } } });
+    // With text, the comment is kept: its thread comes back, found by the comment's id.
+    const kept = await (await postJson(`${api}/discussions`, cookie, { body: "Ready now\n/ready" })).json();
+    expect(kept).toMatchObject({ discussion: { id: "d2" }, actions: { summary: [] } });
+    expect(asked.notes).toEqual(expect.arrayContaining([{ postNote: "/label ~bug" }, { postNote: "Ready now\n/ready" }]));
+    // A reply with quick actions: the reply, and that it held some.
+    expect(await (await postJson(`${api}/discussions/d1/notes`, cookie, { body: "Done\n/approve" })).json()).toMatchObject({ id: 10, actions: { summary: [] } });
+    expect(await (await postJson(`${api}/discussions/d1/notes`, cookie, { body: "Done" })).json()).not.toHaveProperty("actions");
+
+    // What the comment box suggests: merge requests (the one of that number first) and issues.
+    expect(await (await get(`${api}/merge_requests?q=42`, cookie)).json()).toEqual({ mergeRequests: [
+      { iid: 42, title: "Trim emails on login", state: "opened", draft: false },
+      { iid: 43, title: "Rate-limit logins", state: "opened", draft: false },
+    ] });
+    expect(asked.mergeRequests.at(-1)).toEqual({ state: "all", perPage: 10, search: "42" });
+    expect((await (await get(`${api}/issues?q=login`, cookie)).json()).issues.map((i: { iid: number }) => i.iid)).toEqual([12]);
+    expect((await postJson(`${api}/issues`, cookie, {})).status).toBe(405);
+    expect((await get(`${api}/issues?q=x`)).status).toBe(401);
+    // What quick actions may have changed, for the page to show again.
+    const d = await (await get(`${api}/details`, cookie)).json();
+    expect(d).toMatchObject({ title: "Trim emails on login", draft: false, state: "opened", targetBranch: "main", milestone: null });
+    expect(d.labels.map((l: { name: string; color: string }) => [l.name, l.color])).toEqual([["bug", "#d9534f"], ["gone", "#737278"]]);
+    expect(d.assignees.map((u: { username: string }) => u.username)).toEqual(["sara"]);
+    expect(d.approvals).toMatchObject({ required: 2 });
   });
 
   it("rejects API calls without a session or without JSON", async () => {
@@ -1584,6 +1624,109 @@ describe("diffmap service", () => {
     key("Escape");
     expect(menu.hidden).toBe(true);
     expect(card.querySelector(".composer.new")).not.toBeNull();
+    window.close();
+  });
+
+  it("offers GitLab's quick actions, merge requests, issues and milestones as you type, and shows what quick actions did", async () => {
+    drafts = [];
+    const { html } = await openMap(await signIn());
+    const posts: unknown[] = [];
+    const { errors, window, fetched } = await runPage(html, {
+      url: "http://map.test/team/api/-/merge_requests/42",
+      fetchJson: (u, init) => {
+        if (init?.method === "POST" && u.endsWith("/merge_requests/42/discussions")) {
+          posts.push(JSON.parse(String(init.body)));
+          return { discussion: null, fallback: false, actions: { summary: ["Added ~bug label.", "Marked as draft."], changes: {} } };
+        }
+        if (u.endsWith("/milestones")) return { milestones: [{ id: 3, title: "v2.0", dueDate: "2027-01-31" }, { id: 4, title: "Q1", dueDate: null }] };
+        if (u.includes("/merge_requests/42/merge_requests?q=")) return { mergeRequests: [{ iid: 43, title: "Rate-limit logins", state: "opened", draft: true }] };
+        if (u.includes("/merge_requests/42/issues?q=")) return { issues: [{ iid: 12, title: "Login fails", state: "closed" }] };
+        if (u.endsWith("/merge_requests/42/details")) {
+          return {
+            title: "Draft: Trim emails on login", draft: true, state: "opened", targetBranch: "main", milestone: null,
+            labels: [{ name: "bug", color: "#d9534f", textColor: "#FFFFFF", description: "" }, { name: "needs review", color: "#123456", textColor: "#FFFFFF", description: "" }],
+            assignees: [], reviewers: [],
+            approvals: { userHasApproved: false, userCanApprove: true, approvedBy: [], required: 2, left: 2 },
+          };
+        }
+        return undefined;
+      },
+    });
+    expect(errors).toEqual([]);
+    const doc = window.document;
+    const box = doc.querySelector("#ovnew .composer")!;
+    const ta = box.querySelector("textarea")!;
+    const menu = box.querySelector(".acmenu") as HTMLElement;
+    const key = (k: string) => ta.dispatchEvent(new window.KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true }));
+    const type = (v: string) => { ta.value = v; ta.setSelectionRange(v.length, v.length); ta.dispatchEvent(new window.Event("input", { bubbles: true })); };
+    const shown = () => [...menu.querySelectorAll(".acitem b")].map((b) => b.textContent);
+    const wait = () => new Promise((r) => setTimeout(r, 20));
+    expect(box.querySelector(".mdhint")!.textContent).toContain("/ for a quick action");
+
+    // / at the start of a line: GitLab's quick actions, with what they take and do.
+    type("/");
+    expect(menu.hidden).toBe(false);
+    expect(shown().length).toBeGreaterThan(20);
+    expect(shown().slice(0, 3)).toEqual(["/approve", "/unapprove", "/assign"]);
+    type("Thanks\n/ass");
+    expect(shown()).toEqual(["/assign", "/assign_reviewer", "/unassign", "/unassign_reviewer"]);
+    expect(menu.querySelector(".achint")!.textContent).toBe("@user");
+    expect(menu.querySelector(".acsub")!.textContent).toBe("Assign people");
+    // Picking one writes its sign, and the people come up at once.
+    key("Enter");
+    expect(ta.value).toBe("Thanks\n/assign @");
+    expect(menu.hidden).toBe(false);
+    expect(shown()).toContain("Sara K");
+    // /unassign offers who is assigned now.
+    type("/unassign @");
+    expect(shown()).toEqual(["Sara K"]);
+    type("/wip");
+    expect(shown()).toEqual(["/draft"]);
+    type("not /approve"); // not at the start of a line
+    expect(menu.hidden).toBe(true);
+    type("```\n/");
+    expect(menu.hidden).toBe(true);
+
+    // % milestones, quoted when the title is more than a word.
+    type("/milestone %");
+    await wait();
+    expect(shown()).toEqual(["v2.0", "Q1"]);
+    key("Enter");
+    expect(ta.value).toBe('/milestone %"v2.0" ');
+    type("%q");
+    await wait();
+    key("Enter");
+    expect(ta.value).toBe("%Q1 ");
+    // ! merge requests and # issues, from GitLab.
+    type("after !4");
+    await wait();
+    expect(fetched).toContain("/api/team/api/-/merge_requests/42/merge_requests?q=4");
+    expect(shown()).toEqual(["!43"]);
+    expect(menu.querySelector(".acsub")!.textContent).toBe("Rate-limit logins · draft");
+    key("Tab");
+    expect(ta.value).toBe("after !43 ");
+    type("fixes #");
+    await wait();
+    expect(menu.querySelector(".acsub")!.textContent).toBe("Login fails · closed");
+    key("Enter");
+    expect(ta.value).toBe("fixes #12 ");
+
+    // Posting quick actions only: GitLab's summary, and the page shows what changed.
+    type("/label ~bug\n/draft");
+    key("Escape");
+    const sendBtn = [...box.querySelectorAll("button")].find((b) => b.textContent === "Comment") as HTMLButtonElement;
+    sendBtn.click();
+    await wait();
+    await wait();
+    expect(posts).toEqual([{ body: "/label ~bug\n/draft" }]);
+    expect([...doc.querySelectorAll(".toast")].map((t) => t.textContent)).toContain("Added ~bug label. Marked as draft.");
+    expect(fetched).toContain("/api/team/api/-/merge_requests/42/details");
+    expect(doc.querySelector("#mrtitle bdi")!.textContent).toBe("Draft: Trim emails on login");
+    expect(doc.querySelector("#mrmeta .labels")!.textContent).toContain("needs review");
+    // No comment was kept: the box is empty again, ready for the next one.
+    const again = doc.querySelector("#ovnew textarea") as HTMLTextAreaElement;
+    expect(again.value).toBe("");
+    expect(sendBtn.disabled).toBe(false);
     window.close();
   });
 

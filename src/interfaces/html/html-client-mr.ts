@@ -8,6 +8,7 @@
  * Kept free of template-literal syntax so it can live in a TS string.
  */
 import { EMOJI, markdownHtml } from "./markdown.js";
+import { QUICK_ACTIONS } from "../../application/quick-actions.js";
 
 export const MR_CLIENT_SCRIPT = `
 (function () {
@@ -496,7 +497,7 @@ export const MR_CLIENT_SCRIPT = `
             return post('/drafts', { body: body, discussionId: d.id, resolve: andResolve });
           },
           drafted: function (r) { c.replaceWith(foot); addDraft(r.draft); },
-          cancel: function () { c.replaceWith(foot); }
+          cancel: function () { c.replaceWith(foot); paintResolved(d); } // quick actions only may still have resolved it
         });
         foot.replaceWith(c);
         c.querySelector('textarea').focus();
@@ -667,6 +668,39 @@ export const MR_CLIENT_SCRIPT = `
     }
     return labelAsk;
   }
+  var milestoneAsk = null, refAsks = {};
+  function askMilestones() {
+    if (!milestoneAsk) {
+      milestoneAsk = fetch(M.apiBase + '/milestones', { credentials: 'same-origin' })
+        .then(function (r) { return r.ok ? r.json() : {}; }).then(function (j) { return j.milestones || []; }, function () { return []; });
+    }
+    return milestoneAsk;
+  }
+  /** The project's merge requests ('merge_requests', for !) or issues ('issues', for #) matching q. */
+  function askRefs(what, q) {
+    var k = what + ' ' + q;
+    if (!refAsks[k]) {
+      refAsks[k] = fetch(M.apiBase + '/' + what + '?q=' + encodeURIComponent(q), { credentials: 'same-origin' })
+        .then(function (r) { return r.ok ? r.json() : {}; })
+        .then(function (j) { return j.mergeRequests || j.issues || []; }, function () { return []; });
+    }
+    return refAsks[k];
+  }
+  /** %title, or %"title" when it holds more than letters, digits, _ and - (or only digits, which GitLab reads as a number). */
+  function milestoneRef(t) { return '%' + (/^[\\w-]+$/.test(t) && !/^\\d+$/.test(t) ? t : '"' + t + '"'); }
+  // GitLab's quick actions for merge requests: { name, hint, text, aliases }.
+  var QUICK_ACTIONS = ${JSON.stringify(QUICK_ACTIONS).replace(/</g, "\\u003c")};
+  /** The quick actions in a comment, e.g. ['label', 'assign']: lines that start with one, outside code blocks. */
+  function actionNames(body) {
+    var known = {}, out = [], fence = false;
+    QUICK_ACTIONS.forEach(function (a) { [a.name].concat(a.aliases || []).forEach(function (n) { known[n] = a.name; }); });
+    String(body || '').split('\\n').forEach(function (l) {
+      if (/^ {0,3}(\\u0060{3,}|~{3,})/.test(l)) { fence = !fence; return; }
+      var m = !fence && /^\\/([a-z_]+)(\\s|$)/.exec(l);
+      if (m && known[m[1]]) out.push(known[m[1]]);
+    });
+    return out;
+  }
   /** Where the cursor is in a textarea, in pixels from its top left (for the list of suggestions). */
   function caretAt(ta) {
     var cs = window.getComputedStyle(ta), m = h('div');
@@ -692,15 +726,25 @@ export const MR_CLIENT_SCRIPT = `
     function close() { menu.hidden = true; items = []; tok = null; }
     function tokenAt() {
       if (ta.selectionStart !== ta.selectionEnd) return null;
-      var a = ta.selectionStart, m = /(^|[\\s(\\[])([@:~])([\\w.+-]*)$/.exec(ta.value.slice(0, a));
+      var a = ta.selectionStart, before = ta.value.slice(0, a), ls = before.lastIndexOf('\\n') + 1;
+      // A quick action: / at the start of a line, outside a code block.
+      var c = /^\\/(\\w*)$/.exec(before.slice(ls));
+      if (c) {
+        if ((before.slice(0, ls).match(/^ {0,3}(\\u0060{3,}|~{3,})/gm) || []).length % 2) return null;
+        return { kind: '/', q: c[1], start: ls, end: a };
+      }
+      var m = /(^|[\\s(\\[])([@:~%!#])([\\w.+-]*)$/.exec(before);
       if (!m || (m[2] === ':' && m[3].length < 2)) return null;
-      return { kind: m[2], q: m[3], start: a - m[3].length - 1, end: a };
+      // The quick action of the line, if any: /unassign @ offers the assignees there are.
+      var cmd = /^\\/([a-z_]+)\\s/.exec(before.slice(ls));
+      return { kind: m[2], q: m[3], start: a - m[3].length - 1, end: a, cmd: cmd ? cmd[1] : '' };
     }
-    function show(list) {
-      items = list.slice(0, 8);
+    function show(list, max) {
+      items = list.slice(0, max || 8);
       if (!items.length) { menu.hidden = true; return; }
       at = 0;
       menu.textContent = '';
+      menu.classList.toggle('cmds', !!(tok && tok.kind === '/'));
       items.forEach(function (it, i) {
         var li = h('li', 'acitem');
         li.setAttribute('role', 'option');
@@ -708,6 +752,7 @@ export const MR_CLIENT_SCRIPT = `
         if (it.emoji) li.appendChild(h('span', 'acemoji', it.emoji));
         if (it.color) { var sw = h('span', 'acsw'); sw.style.background = it.color; li.appendChild(sw); }
         li.appendChild(h('b', '', it.main));
+        if (it.hint) li.appendChild(h('span', 'achint', it.hint));
         if (it.sub) li.appendChild(h('span', 'acsub', it.sub));
         li.addEventListener('mousedown', function (e) { e.preventDefault(); pick(i); });
         menu.appendChild(li);
@@ -730,9 +775,30 @@ export const MR_CLIENT_SCRIPT = `
     function update() {
       tok = tokenAt();
       if (!tok) { close(); return; }
-      var q = tok.q.toLowerCase(), my = ++seq;
-      if (tok.kind === '@') {
+      var q = tok.q.toLowerCase(), my = ++seq, kind = tok.kind;
+      if (kind === '/') {
+        // Names that start with what was typed first, then those that have it; picking one
+        // writes its sign (@, ~, %...) after it, so the next list comes up at once.
+        var starts = [], within = [];
+        QUICK_ACTIONS.forEach(function (c) {
+          var all = [c.name].concat(c.aliases || []);
+          if (all.some(function (n) { return n.indexOf(q) === 0; })) starts.push(c);
+          else if (all.some(function (n) { return n.indexOf(q) > 0; })) within.push(c);
+        });
+        show(starts.concat(within).map(function (c) {
+          var sign = /^[@~%!:]/.test(c.hint) ? c.hint.charAt(0) : '';
+          return { main: '/' + c.name, hint: c.hint, sub: c.text, insert: '/' + c.name + ' ' + sign };
+        }), 40);
+        return;
+      }
+      if (kind === '@') {
         var person = function (u) { return { user: u, main: u.name, sub: '@' + u.username, insert: '@' + u.username + ' ' }; };
+        // After /unassign or /unassign_reviewer: the people who are assignees or reviewers now.
+        var now = tok.cmd === 'unassign' ? M.assignees : /^(unassign_reviewer|remove_reviewer)$/.test(tok.cmd) ? M.reviewers : null;
+        if (now) {
+          show((now || []).filter(function (u) { return has(u.username, q) || has(u.name, q); }).map(person));
+          return;
+        }
         var local = knownPeople().filter(function (u) { return has(u.username, q) || has(u.name, q); });
         show(local.map(person));
         if (q) askMembers(q).then(function (found) {
@@ -743,16 +809,33 @@ export const MR_CLIENT_SCRIPT = `
             return (seen[u.username] = true);
           }).map(person));
         });
-      } else if (tok.kind === ':') {
+      } else if (kind === ':') {
         var names = Object.keys(EMOJI), first = names.filter(function (n) { return n.indexOf(q) === 0; });
         show(first.concat(names.filter(function (n) { return n.indexOf(q) > 0; })).map(function (n) {
           return { emoji: EMOJI[n], main: ':' + n + ':', insert: ':' + n + ': ' };
         }));
-      } else {
-        askLabels().then(function (labels) {
+      } else if (kind === '~') {
+        // After /unlabel: the labels it has.
+        (/^(unlabel|remove_label)$/.test(tok.cmd) ? Promise.resolve(M.labels || []) : askLabels()).then(function (labels) {
           if (my !== seq) return;
           show(labels.filter(function (l) { return has(l.name, q); }).map(function (l) {
             return { color: l.color, main: l.name, insert: '~' + (/[\\s~"]/.test(l.name) ? '"' + l.name + '"' : l.name) + ' ' };
+          }));
+        });
+      } else if (kind === '%') {
+        askMilestones().then(function (list) {
+          if (my !== seq) return;
+          show(list.filter(function (m) { return has(m.title, q); }).map(function (m) {
+            return { main: m.title, sub: m.dueDate ? 'due ' + m.dueDate : '', insert: milestoneRef(m.title) + ' ' };
+          }));
+        });
+      } else {
+        // ! a merge request, # an issue: by number or by words of the title, from GitLab.
+        askRefs(kind === '!' ? 'merge_requests' : 'issues', tok.q).then(function (list) {
+          if (my !== seq) return;
+          show(list.map(function (x) {
+            var st = x.state === 'opened' ? (x.draft ? 'draft' : '') : x.state;
+            return { main: kind + x.iid, sub: x.title + (st ? ' · ' + st : ''), insert: kind + x.iid + ' ' };
           }));
         });
       }
@@ -765,6 +848,8 @@ export const MR_CLIENT_SCRIPT = `
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
         at = (at + (e.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length;
         mark();
+        var cur = menu.children[at]; // a long list (quick actions) scrolls to it
+        if (cur && cur.scrollIntoView) cur.scrollIntoView({ block: 'nearest' });
       } else if ((e.key === 'Enter' || e.key === 'Tab') && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
         pick(at);
       } else if (e.key === 'Escape') {
@@ -817,7 +902,7 @@ export const MR_CLIENT_SCRIPT = `
     pv.hidden = true;
     pv.dir = 'auto';
     wrap.appendChild(pv);
-    var hint = h('div', 'mdhint', 'Markdown is supported. Type @ to mention someone, : for an emoji, ~ for a label.');
+    var hint = h('div', 'mdhint', 'Markdown is supported. Type / for a quick action, @ to mention someone, # for an issue, ! for a merge request, ~ for a label, % for a milestone, : for an emoji.');
     wrap.appendChild(hint);
     function preview(on) {
       wTab.setAttribute('aria-selected', String(!on));
@@ -924,7 +1009,20 @@ export const MR_CLIENT_SCRIPT = `
       send.disabled = cancel.disabled = true;
       if (later) later.disabled = true;
       err.textContent = '';
-      (asDraft ? opts.draft : opts.submit)(body, !!(rsv && rsv.checked)).then(asDraft ? opts.drafted : opts.done, function (e) {
+      (asDraft ? opts.draft : opts.submit)(body, !!(rsv && rsv.checked)).then(function (r) {
+        if (!asDraft && r && r.actions) {
+          ranActions(r.actions, body);
+          // Only quick actions: no comment was kept, so the box closes (one kept but not given back comes with the threads).
+          if (!r.discussion && typeof r.id !== 'number') {
+            send.disabled = cancel.disabled = false;
+            if (later) later.disabled = false;
+            ta.value = '';
+            opts.cancel();
+            return;
+          }
+        }
+        (asDraft ? opts.drafted : opts.done)(r);
+      }, function (e) {
         err.textContent = e.message;
         send.disabled = cancel.disabled = false;
         if (later) later.disabled = false;
@@ -2306,6 +2404,40 @@ export const MR_CLIENT_SCRIPT = `
     }, function () { renderMerge(null); });
   }
 
+  // ── quick actions: GitLab ran them when the comment was posted; show what they did ──
+  /** Say what GitLab did (in its own words when it gives them), and show again what may have changed. */
+  function ranActions(a, body) {
+    var said = (a.summary || []).filter(function (x) { return x; }).join(' ');
+    var list = actionNames(body).map(function (n) { return '/' + n; });
+    toast(said || (list.length ? 'Quick actions sent to ' + M.hostName + ': ' + list.join(', ') + '.' : 'Quick actions sent to ' + M.hostName + '.'));
+    refreshDetails();
+    if (DRAFTS && list.indexOf('/submit_review') >= 0) reloadDrafts();
+    live(); // a comment kept with them, and anything else that came in
+  }
+  /** Labels, people, milestone, title and approvals as GitLab has them now; the merge box and reviewers too. */
+  function refreshDetails() {
+    loadState();
+    get('/details').then(function (d) {
+      M.labels = d.labels || [];
+      M.assignees = d.assignees || [];
+      M.reviewers = d.reviewers || [];
+      M.milestone = d.milestone || null;
+      var t = byId('mrtitle'), tb = t && t.querySelector('bdi');
+      if (tb && d.title) tb.textContent = d.title;
+      if (B) refreshMeta();
+      if (d.approvals) showApprovals(d.approvals);
+      if (side && B) render();
+    }, function () { /* the page keeps what it shows */ });
+  }
+  /** /submit_review posted the pending comments: those GitLab no longer has go (they come back as threads). */
+  function reloadDrafts() {
+    get('/drafts').then(function (j) {
+      var still = {};
+      (j.drafts || []).forEach(function (d) { still[d.id] = true; });
+      (DRAFTS || []).slice().forEach(function (d) { if (!still[d.id]) dropDraft(d.id); });
+    }, function () { /* kept as they are */ });
+  }
+
   // ── Request changes: a comment that says what must change, posted as a review ──
   var rq = byId('reqchg');
   if (rq) rq.addEventListener('click', function () {
@@ -2366,13 +2498,15 @@ export const MR_CLIENT_SCRIPT = `
   // ── submit your review: the pending comments at once, with a summary and a verdict ──
   /** Bring the page up to date after a review was posted: pending comments became comments. */
   function afterReview(r) {
+    // GitLab runs the quick actions of the pending comments as it posts them.
+    var acted = (DRAFTS || []).some(function (d) { return actionNames(d.body).length; });
     Object.keys(draftsById).forEach(function (id) { dropDraft(Number(id)); });
     if (DRAFTS) DRAFTS = [];
     showReview();
     if (r.discussions) mergeDiscussions(r.discussions);
     if (r.approvals) showApprovals(r.approvals);
     setReviewers(r.reviewers);
-    loadState();
+    if (acted) refreshDetails(); else loadState();
   }
   if (rvBtn) rvBtn.addEventListener('click', function () {
     var n = DRAFTS ? DRAFTS.length : 0;
