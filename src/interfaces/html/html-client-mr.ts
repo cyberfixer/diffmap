@@ -544,7 +544,8 @@ export const MR_CLIENT_SCRIPT = `
     ol: mdIcon('<path d="M6.5 4h7.5M6.5 8h7.5M6.5 12h7.5"></path><path d="M2.2 2.9l1-.5v3M2 8.6c.3-.5 1.6-.5 1.6.3 0 .7-1.6 1.2-1.6 1.8h1.7"></path>'),
     task: mdIcon('<rect x="2" y="2.5" width="4" height="4" rx=".8"></rect><path d="M2.4 11.4l1.1 1.1 2-2.3M8.5 4.5h5.5M8.5 11.5h5.5"></path>'),
     table: mdIcon('<rect x="2" y="3" width="12" height="10" rx="1"></rect><path d="M2 6.5h12M2 10h12M6.5 3v10"></path>'),
-    details: mdIcon('<path d="M2.5 4.5l2 2 2-2"></path><path d="M9 5.5h4.5M2.5 10h11M2.5 13h8"></path>')
+    details: mdIcon('<path d="M2.5 4.5l2 2 2-2"></path><path d="M9 5.5h4.5M2.5 10h11M2.5 13h8"></path>'),
+    attach: mdIcon('<path d="M13 7.6l-5.3 5.3a3.2 3.2 0 0 1-4.6-4.6l5.6-5.6a2.1 2.1 0 0 1 3 3l-5.5 5.5a1 1 0 0 1-1.5-1.5l5-5"></path>')
   };
   var MAC = /Mac|iPhone|iPad/.test(navigator.platform || '');
   var MOD = MAC ? '⌘' : 'Ctrl+';
@@ -637,6 +638,78 @@ export const MR_CLIENT_SCRIPT = `
       insertBlock(ta, '| header | header |\\n| ------ | ------ |\\n| cell | cell |\\n| cell | cell |', 2, 8, true);
     } }
   ];
+
+  /** The paperclip: pick files to attach (shown only where diffmap can upload them). */
+  var ATTACH_TOOL = { k: 'attach', t: 'Attach a file or image', run: function (ta) {
+    var f = ta.parentNode.querySelector('.mdfile');
+    if (f) f.click();
+  } };
+
+  // ── attaching files: the paperclip, files dropped on the box, an image pasted ──
+  // Each file goes to GitLab through diffmap. Meanwhile "{Uploading name…}" holds its place
+  // in the text; then it becomes GitLab's Markdown for the file, or goes if the upload fails.
+  /** Send one file; answers what GitLab said: { markdown, url, alt }. */
+  function uploadFile(file, name) {
+    return fetch(M.apiBase + '/uploads', {
+      method: 'POST',
+      credentials: 'same-origin',
+      // X-File-Name is also how diffmap knows the request comes from its own page (see the server).
+      headers: { 'Content-Type': file.type || 'application/octet-stream', 'X-File-Name': encodeURIComponent(name) },
+      body: file
+    }).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (j) {
+        if (r.status === 401) throw new Error('Your sign-in has expired. Reload the page to sign in again.');
+        if (!r.ok || !j.markdown) throw new Error(j.error || ('Could not attach ' + name + ' (' + r.status + ').'));
+        return j;
+      });
+    }, function () { throw new Error('Could not attach ' + name + ': diffmap could not be reached.'); });
+  }
+  function sizeText(n) { return n >= 1048576 ? Math.round(n / 104857.6) / 10 + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB'; }
+  /** Put text in place of "old", wherever it is now (the person may have typed meanwhile), keeping their cursor. */
+  function swapText(ta, old, text) {
+    var at = ta.value.indexOf(old);
+    if (at < 0) return; // they deleted it
+    var d = text.length - old.length;
+    function moved(p) { return p >= at + old.length ? p + d : p > at ? at + text.length : p; }
+    var a = moved(ta.selectionStart), b = moved(ta.selectionEnd);
+    if (document.activeElement === ta) { replaceRange(ta, at, at + old.length, text, a, b); return; }
+    ta.value = ta.value.slice(0, at) + text + ta.value.slice(at + old.length); // not where they are typing: don't take the focus
+    ta.setSelectionRange(a, b);
+    ta.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+  /** A failed upload: said under the box (its .err), else in a toast; '' clears it. */
+  function attachError(ta, msg) {
+    var wrap = ta.parentNode, e = wrap.parentNode ? wrap.parentNode.querySelector('.err') : null;
+    if (e && !wrap.contains(e)) e.textContent = msg;
+    else if (msg) toast(msg);
+  }
+  function attachFiles(ta, files) {
+    var wrap = ta.parentNode, big = [], ok = [];
+    [].forEach.call(files || [], function (f) { (f.size > M.uploadMax ? big : ok).push(f); });
+    attachError(ta, big.length ? big.map(function (f) { return f.name; }).join(', ') + (big.length === 1 ? ' is' : ' are') +
+      ' too big: files up to ' + sizeText(M.uploadMax) + ' can be attached.' : '');
+    ok.forEach(function (file, i) {
+      var name = file.name || 'image.png', mark = '{Uploading ' + name + '…}';
+      for (var n = 2; ta.value.indexOf(mark) >= 0; n++) mark = '{Uploading ' + name + ' (' + n + ')…}';
+      var a = ta.selectionStart, ins = mark + (i < ok.length - 1 ? '\\n' : '');
+      replaceRange(ta, a, ta.selectionEnd, ins, a + ins.length);
+      ta.uploading = (ta.uploading || 0) + 1;
+      wrap.classList.add('uploading');
+      uploadFile(file, name).then(function (j) { swapText(ta, mark, j.markdown); }, function (e) {
+        swapText(ta, mark, '');
+        attachError(ta, e.message);
+      }).then(function () {
+        if (!--ta.uploading) wrap.classList.remove('uploading');
+      });
+    });
+  }
+  /** Sending waits for the box's uploads: true (and says so) while some are still going. */
+  function stillUploading(ta, err) {
+    if (!ta.uploading) return false;
+    var msg = 'Wait for the files to finish uploading, then send.';
+    if (err) err.textContent = msg; else toast(msg);
+    return true;
+  }
 
   /** A suggestion block holding the line's code where the cursor is, the cursor after the code. */
   function insertSuggestion(ta, code) {
@@ -796,6 +869,7 @@ export const MR_CLIENT_SCRIPT = `
     pTab.title = 'Preview (' + MOD + (MAC ? '⇧P' : 'Shift+P') + ')';
     head.appendChild(tabs);
     var list = (typeof opts.suggest === 'string' ? [{ k: 'suggest', t: 'Insert suggestion', run: function (t) { insertSuggestion(t, opts.suggest); } }] : []).concat(TOOLS);
+    if (M.uploadMax) list = list.concat([ATTACH_TOOL]);
     list.forEach(function (tool) {
       var b = h('button', 'mdtool tool-' + tool.k);
       b.type = 'button';
@@ -806,6 +880,7 @@ export const MR_CLIENT_SCRIPT = `
       if (tool.k === 'suggest') b.appendChild(h('span', 'mdtl', 'Insert suggestion'));
       b.addEventListener('mousedown', function (e) { e.preventDefault(); }); // keep the selection in the text
       b.addEventListener('click', function () { tool.run(ta); });
+      if (tool.k === 'attach') tools.appendChild(h('span', 'mdsep'));
       tools.appendChild(b);
       if (tool.k === 'suggest' || tool.k === 'strike' || tool.k === 'link') tools.appendChild(h('span', 'mdsep'));
     });
@@ -833,6 +908,7 @@ export const MR_CLIENT_SCRIPT = `
     }
     wTab.addEventListener('click', function () { preview(false); });
     pTab.addEventListener('click', function () { preview(true); });
+    if (M.uploadMax) attachable(ta, wrap, hint, preview);
     wrap.addEventListener('keydown', function (e) {
       if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.key === 'p' || e.key === 'P')) { e.preventDefault(); preview(!wrap.classList.contains('previewing')); }
     });
@@ -870,6 +946,60 @@ export const MR_CLIENT_SCRIPT = `
     });
     setTimeout(grow, 0);
     return wrap;
+  }
+
+  /** Files into the box: the paperclip's file picker, dropping files on it, pasting an image. */
+  function attachable(ta, wrap, hint, preview) {
+    var picker = h('input', 'mdfile');
+    picker.type = 'file';
+    picker.multiple = true;
+    picker.hidden = true;
+    picker.tabIndex = -1;
+    picker.addEventListener('change', function () {
+      attachFiles(ta, picker.files);
+      picker.value = ''; // the same file again is a change too
+    });
+    wrap.appendChild(picker);
+    hint.appendChild(document.createTextNode(' Drag files here, paste an image, or '));
+    var pick = h('button', 'link mdattach', 'attach a file');
+    pick.type = 'button';
+    pick.addEventListener('click', function () { picker.click(); });
+    hint.appendChild(pick);
+    hint.appendChild(document.createTextNode('.'));
+    // The box lights up while files are dragged over it (counted: dragging over its parts enters and leaves them).
+    var over = 0;
+    function files(e) { return !!(e.dataTransfer && [].indexOf.call(e.dataTransfer.types || [], 'Files') >= 0); }
+    wrap.addEventListener('dragenter', function (e) {
+      if (!files(e)) return;
+      e.preventDefault();
+      over++;
+      wrap.classList.add('dropping');
+    });
+    wrap.addEventListener('dragover', function (e) {
+      if (!files(e)) return;
+      e.preventDefault(); // allows the drop
+      e.dataTransfer.dropEffect = 'copy';
+    });
+    wrap.addEventListener('dragleave', function (e) {
+      if (files(e) && --over <= 0) { over = 0; wrap.classList.remove('dropping'); }
+    });
+    wrap.addEventListener('drop', function (e) {
+      if (!files(e)) return;
+      e.preventDefault(); // not opened by the browser
+      over = 0;
+      wrap.classList.remove('dropping');
+      if (wrap.classList.contains('previewing')) preview(false);
+      attachFiles(ta, e.dataTransfer.files);
+    });
+    ta.addEventListener('paste', function (e) {
+      var cd = e.clipboardData;
+      // Text copied from a spreadsheet or a document often comes with a picture of it: the text is what was meant.
+      if (!cd || [].indexOf.call(cd.types || [], 'text/plain') >= 0) return;
+      var images = [].filter.call(cd.files || [], function (f) { return /^image\\//.test(f.type); });
+      if (!images.length) return;
+      e.preventDefault();
+      attachFiles(ta, images);
+    });
   }
 
   // The signed-in user's pending comments (their review so far); null where they can't be kept.
@@ -921,6 +1051,7 @@ export const MR_CLIENT_SCRIPT = `
     function go(asDraft) {
       var body = ta.value.trim();
       if (!body) { ta.focus(); return; }
+      if (stillUploading(ta, err)) return;
       send.disabled = cancel.disabled = true;
       if (later) later.disabled = true;
       err.textContent = '';
@@ -2333,6 +2464,7 @@ export const MR_CLIENT_SCRIPT = `
     function send() {
       var text = ta.value.trim();
       if (!text) { err.textContent = 'Say what needs to change.'; ta.focus(); return; }
+      if (stillUploading(ta, err)) return;
       ok.disabled = no.disabled = true;
       ok.textContent = 'Sending…';
       err.textContent = '';
@@ -2418,6 +2550,7 @@ export const MR_CLIENT_SCRIPT = `
     function close() { if (dlg.open && dlg.close) dlg.close(); else dlg.remove(); }
     function busy(on) { ok.disabled = no.disabled = drop.disabled = on; }
     function submit() {
+      if (stillUploading(ta, err)) return;
       var v = picks.querySelector('input:checked').value;
       busy(true);
       ok.textContent = 'Submitting…';

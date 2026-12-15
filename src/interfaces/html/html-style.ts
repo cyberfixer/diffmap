@@ -701,6 +701,13 @@ export const STYLE = `
   .mdprev .mdnone { color:var(--muted); }
   .mdhint { padding:4px 10px; border-top:1px solid var(--line); font-size:12px; color:var(--faint); }
   .mdhint[hidden] { display:none; }
+  .mdhint .mdattach { font-size:12px; }
+  /* Files dragged over a comment box: it lights up and says what a drop does. */
+  .mded.dropping { border-color:var(--accent); box-shadow:0 0 0 2px var(--accent); }
+  .mded.dropping::after { content:"Drop files to attach them"; position:absolute; inset:0; z-index:2; display:flex; align-items:center;
+    justify-content:center; border-radius:4px; background:color-mix(in srgb, var(--accent) 12%, var(--panel)); color:var(--accent);
+    font-weight:600; pointer-events:none; }
+  .mdfile { display:none; }
   .acmenu { position:absolute; z-index:70; min-width:220px; max-width:320px; max-height:264px; overflow:auto; margin:0; padding:4px 0;
             list-style:none; border:1px solid var(--line-strong); border-radius:6px; background:var(--panel); box-shadow:0 6px 20px rgba(0,0,0,.18); }
   .acmenu[hidden] { display:none; }

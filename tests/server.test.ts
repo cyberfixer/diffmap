@@ -1,8 +1,8 @@
-import { get as httpGet } from "node:http";
+import { get as httpGet, request as httpRequest } from "node:http";
 import { describe, it, expect, beforeAll, afterAll } from "vitest";
 import type { AddressInfo } from "node:net";
 import type { Server } from "node:http";
-import { avatarFetchUrl, createApp, parseProjectLink, parseReviewLink } from "../src/interfaces/server/server.js";
+import { avatarFetchUrl, createApp, parseProjectLink, parseReviewLink, uploadName, UPLOAD_MAX_BYTES } from "../src/interfaces/server/server.js";
 import { configFromEnv } from "../src/interfaces/server/config.js";
 import { gitlabProfile } from "../src/interfaces/server/host-profile.js";
 import { ReviewMergeRequestUseCase } from "../src/application/use-cases/review-merge-request.js";
@@ -40,6 +40,8 @@ const reviews: unknown[] = [];
 let approved = false;
 const logs: string[] = [];
 const avatarFetches: string[] = [];
+/** Files the fake GitLab was given to attach to comments. */
+const uploads: { projectPath: string; name: string; type: string; text: string }[] = [];
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]);
 const asked: { projects: unknown[]; mergeRequests: unknown[]; groupMergeRequests: unknown[]; updates: unknown[]; notes: unknown[]; created: unknown[] } = { projects: [], mergeRequests: [], groupMergeRequests: [], updates: [], notes: [], created: [] };
 const LABELS = [
@@ -182,6 +184,12 @@ beforeAll(async () => {
       return { id, author: { name: "Ali R", username: "ali" }, body, createdAt: "t" };
     },
     deleteNote: async (_p, _i, id) => void asked.notes.push({ delete: id }),
+    uploadFile: async (projectPath, name, type, bytes) => {
+      if (name === "huge.bin") throw new HostError("GitLab POST /projects/team%2Fapi/uploads failed (413)", 413, "The file is bigger than this GitLab takes.");
+      uploads.push({ projectPath, name, type, text: Buffer.from(bytes).toString() });
+      const url = `/uploads/0123456789abcdef/${name}`;
+      return { alt: name, url, markdown: `${type.startsWith("image/") ? "!" : ""}[${name}](${url})` };
+    },
     setAward: async (_p, _i, id, name, on) => {
       asked.notes.push({ award: id, name, on });
       return on ? [{ name, users: [{ name: "Ali R", username: "ali" }] }] : [];
@@ -1503,7 +1511,7 @@ describe("diffmap service", () => {
     expect([...box.querySelectorAll(".mdtab")].map((t) => t.textContent)).toEqual(["Write", "Preview"]);
     expect([...box.querySelectorAll(".mdtool")].map((b) => b.getAttribute("aria-label"))).toEqual([
       "Insert suggestion", "Bold", "Italic", "Strikethrough", "Insert a quote", "Insert code", "Add a link",
-      "Add a bullet list", "Add a numbered list", "Add a checklist", "Add a collapsible section", "Add a table",
+      "Add a bullet list", "Add a numbered list", "Add a checklist", "Add a collapsible section", "Add a table", "Attach a file or image",
     ]);
     const tool = (k: string) => (box.querySelector(`.tool-${k}`) as HTMLElement).click();
     const set = (v: string, a = v.length, b = a) => { ta.value = v; ta.setSelectionRange(a, b); };
@@ -1584,6 +1592,196 @@ describe("diffmap service", () => {
     key("Escape");
     expect(menu.hidden).toBe(true);
     expect(card.querySelector(".composer.new")).not.toBeNull();
+    window.close();
+  });
+
+  it("attaches files to comments through GitLab: checks, a size limit, and GitLab's refusals passed on", async () => {
+    const cookie = await signIn();
+    const api = "/api/team/api/-/merge_requests/42/uploads";
+    const up = (headers: Record<string, string>, body: string | Uint8Array<ArrayBuffer> = "png bytes", path = api) =>
+      fetch(base + path, { method: "POST", headers: { cookie, ...headers }, body });
+    uploads.length = 0;
+
+    const r = await up({ "Content-Type": "image/png", "X-File-Name": encodeURIComponent("screen shot.png") });
+    expect(r.status).toBe(201);
+    expect(await r.json()).toEqual({
+      alt: "screen shot.png", url: "/uploads/0123456789abcdef/screen shot.png", markdown: "![screen shot.png](/uploads/0123456789abcdef/screen shot.png)",
+    });
+    expect(uploads).toEqual([{ projectPath: "team/api", name: "screen shot.png", type: "image/png", text: "png bytes" }]);
+    expect(logs.at(-1)).toBe("upload: team/api!42 by @ali (9 B)"); // the size, not the name
+
+    // A name with folders keeps its last part; an odd type becomes a generic one.
+    expect((await up({ "Content-Type": "text/x<y", "X-File-Name": "..%2F..%2Fnotes.txt" })).status).toBe(201);
+    expect(uploads[1]).toMatchObject({ name: "notes.txt", type: "application/octet-stream" });
+
+    // Without X-File-Name (what a form on another site sends), or signed out: refused, nothing sent on.
+    const form = await up({ "Content-Type": "multipart/form-data; boundary=x" });
+    expect(form.status).toBe(400);
+    expect((await fetch(base + api, { method: "POST", headers: { "X-File-Name": "a.png" }, body: "x" })).status).toBe(401);
+    expect((await up({ "X-File-Name": "%2F" })).status).toBe(400);
+    expect((await up({ "X-File-Name": "empty.txt" }, "")).status).toBe(400);
+    expect((await fetch(base + api, { headers: { cookie } })).status).toBe(405);
+    // A project you can't see.
+    expect((await up({ "X-File-Name": "a.png" }, "x", "/api/team/secret/-/merge_requests/1/uploads")).status).toBe(404);
+    expect(uploads).toHaveLength(2);
+
+    // Too big for diffmap: refused before it reaches GitLab, with a clear message.
+    const big = await up({ "X-File-Name": "big.zip", "Content-Type": "application/zip" }, new Uint8Array(UPLOAD_MAX_BYTES + 1));
+    expect(big.status).toBe(413);
+    expect((await big.json()).error).toBe("The file is too big: diffmap attaches files up to 10 MB.");
+    // GitLab's own refusal, passed on.
+    const refused = await up({ "X-File-Name": "huge.bin" });
+    expect(refused.status).toBe(413);
+    expect((await refused.json()).error).toBe("The file is bigger than this GitLab takes.");
+    expect(uploads).toHaveLength(2);
+  });
+
+  it("refuses an upload that grows past the limit without saying its size", async () => {
+    const cookie = await signIn();
+    // Chunked: no Content-Length, so the size is only found while reading.
+    const { status, body } = await new Promise<{ status: number; body: string }>((resolve, reject) => {
+      const req = httpRequest(base + "/api/team/api/-/merge_requests/42/uploads", {
+        method: "POST", headers: { cookie, "X-File-Name": "stream.bin", "Transfer-Encoding": "chunked" },
+      }, (res) => {
+        let text = "";
+        res.on("data", (c) => (text += c));
+        res.on("end", () => resolve({ status: res.statusCode ?? 0, body: text }));
+      });
+      req.on("error", reject);
+      const chunk = Buffer.alloc(1024 * 1024);
+      for (let i = 0; i < 11; i++) req.write(chunk);
+      req.end();
+    });
+    expect(status).toBe(413);
+    expect(JSON.parse(body).error).toContain("too big");
+  });
+
+  it("makes file names from the browser safe to pass on", () => {
+    expect(uploadName("shot.png")).toBe("shot.png");
+    expect(uploadName(encodeURIComponent("résumé (final).pdf"))).toBe("résumé (final).pdf");
+    expect(uploadName("..%2F..%2Fetc%2Fpasswd")).toBe("passwd");
+    expect(uploadName("C:%5Cdocs%5Cplan.docx")).toBe("plan.docx");
+    expect(uploadName("a%00b%0A.png")).toBe("ab.png");
+    expect(uploadName("..")).toBeNull();
+    expect(uploadName("%2F")).toBeNull();
+    expect(uploadName("%E0%A4%A")).toBeNull(); // not valid percent-encoding
+    const long = uploadName("x".repeat(300) + ".png")!;
+    expect(long).toHaveLength(200);
+    expect(long.endsWith("x.png")).toBe(true);
+  });
+
+  it("attaches files in the comment box: the paperclip, a drop, a pasted image, and a send that waits for them", async () => {
+    const { html } = await openMap(await signIn());
+    expect(html).toContain(`"uploadMax":${UPLOAD_MAX_BYTES}`);
+    const { errors, window } = await runPage(html, { url: "http://map.test/team/api/-/merge_requests/42#changes" });
+    expect(errors).toEqual([]);
+    const doc = window.document;
+    // Each upload answers when the test says so.
+    const sent: { url: string; headers: Record<string, string>; body: unknown; answer: (status: number, j: unknown) => void }[] = [];
+    (window as unknown as { fetch: unknown }).fetch = (url: string, init: RequestInit) =>
+      new Promise((resolve) => {
+        if (!url.endsWith("/uploads")) return resolve(new Response("{}", { status: 200 }));
+        sent.push({
+          url, headers: init.headers as Record<string, string>, body: init.body,
+          answer: (status, j) => resolve(new Response(JSON.stringify(j), { status, headers: { "Content-Type": "application/json" } })),
+        });
+      });
+    const settle = () => new Promise((r) => setTimeout(r, 10));
+    const card = doc.querySelector('.fsec[data-path="src/auth.ts"]')!;
+    (card.querySelector(".code > .dl.add .ln") as HTMLElement).click();
+    const box = card.querySelector(".composer.new")!;
+    const ta = box.querySelector("textarea")!;
+    const err = box.querySelector(".err")!;
+    expect(box.querySelector(".mdhint")!.textContent).toContain("Drag files here, paste an image, or attach a file.");
+
+    // The paperclip opens the file picker; the files picked go in where the cursor is.
+    const picker = box.querySelector("input.mdfile") as HTMLInputElement;
+    let opened = 0;
+    picker.addEventListener("click", (e) => { opened++; e.preventDefault(); });
+    (box.querySelector(".tool-attach") as HTMLElement).click();
+    expect(opened).toBe(1);
+    ta.value = "See ";
+    ta.setSelectionRange(4, 4);
+    const shot = new window.File(["png"], "shot.png", { type: "image/png" });
+    const notes = new window.File(["text"], "notes.txt", { type: "text/plain" });
+    Object.defineProperty(picker, "files", { value: [shot, notes], configurable: true });
+    picker.dispatchEvent(new window.Event("change"));
+    expect(ta.value).toBe("See {Uploading shot.png…}\n{Uploading notes.txt…}");
+    expect(sent.map((s) => s.url)).toEqual(["/api/team/api/-/merge_requests/42/uploads", "/api/team/api/-/merge_requests/42/uploads"]);
+    expect(sent[0].headers).toEqual({ "Content-Type": "image/png", "X-File-Name": "shot.png" });
+    expect(sent[0].body).toBe(shot);
+
+    // Sending waits for them.
+    (box.querySelector(".hbtn.primary") as HTMLElement).click();
+    expect(err.textContent).toBe("Wait for the files to finish uploading, then send.");
+    expect(posted.some((c) => c.body.includes("Uploading"))).toBe(false);
+
+    // Typing meanwhile is kept; each placeholder becomes GitLab's Markdown when its file is in.
+    ta.value += " thanks";
+    sent[1].answer(201, { markdown: "[notes.txt](/uploads/abc/notes.txt)" });
+    await settle();
+    expect(ta.value).toBe("See {Uploading shot.png…}\n[notes.txt](/uploads/abc/notes.txt) thanks");
+    sent[0].answer(201, { markdown: "![shot.png](/uploads/abc/shot.png)" });
+    await settle();
+    expect(ta.value).toBe("See ![shot.png](/uploads/abc/shot.png)\n[notes.txt](/uploads/abc/notes.txt) thanks");
+    expect(box.querySelector(".mded")!.classList.contains("uploading")).toBe(false);
+    // The preview links to the file on GitLab (no image is loaded from there).
+    (box.querySelectorAll(".mdtab")[1] as HTMLElement).click();
+    expect(box.querySelector(".mdprev a")!.getAttribute("href")).toBe("https://gitlab.test/team/api/uploads/abc/shot.png");
+    (box.querySelectorAll(".mdtab")[0] as HTMLElement).click();
+
+    // Dropped files: the box lights up while they are over it.
+    const wrap = box.querySelector(".mded")!;
+    const drag = (type: string, files: File[] = []) => {
+      const e = new window.Event(type, { bubbles: true, cancelable: true });
+      Object.defineProperty(e, "dataTransfer", { value: { types: ["Files"], files, dropEffect: "" } });
+      ta.dispatchEvent(e);
+      return e;
+    };
+    expect(drag("dragenter").defaultPrevented).toBe(true);
+    expect(wrap.classList.contains("dropping")).toBe(true);
+    drag("dragleave");
+    expect(wrap.classList.contains("dropping")).toBe(false);
+    drag("dragenter");
+    ta.value = "";
+    const dropped = drag("drop", [new window.File(["x"], "log.txt", { type: "text/plain" })]);
+    expect(dropped.defaultPrevented).toBe(true);
+    expect(wrap.classList.contains("dropping")).toBe(false);
+    expect(ta.value).toBe("{Uploading log.txt…}");
+    // A refusal: the placeholder goes, and the reason shows under the box.
+    sent[2].answer(413, { error: "The file is bigger than this GitLab takes." });
+    await settle();
+    expect(ta.value).toBe("");
+    expect(err.textContent).toBe("The file is bigger than this GitLab takes.");
+
+    // A pasted screenshot is uploaded; pasted text is left to the browser.
+    const paste = (types: string[], files: File[]) => {
+      const e = new window.Event("paste", { bubbles: true, cancelable: true });
+      Object.defineProperty(e, "clipboardData", { value: { types, files } });
+      ta.dispatchEvent(e);
+      return e;
+    };
+    const image = new window.File(["png"], "image.png", { type: "image/png" });
+    expect(paste(["text/plain", "Files"], [image]).defaultPrevented).toBe(false);
+    expect(sent).toHaveLength(3);
+    expect(paste(["Files"], [image]).defaultPrevented).toBe(true);
+    expect(ta.value).toBe("{Uploading image.png…}");
+    expect(err.textContent).toBe(""); // a new upload clears the last one's error
+    // Two of the same name are told apart.
+    ta.setSelectionRange(ta.value.length, ta.value.length);
+    paste(["Files"], [image]);
+    expect(ta.value).toBe("{Uploading image.png…}{Uploading image.png (2)…}");
+    sent[4].answer(201, { markdown: "![image.png](/uploads/b/image.png)" });
+    sent[3].answer(201, { markdown: "![image.png](/uploads/a/image.png)" });
+    await settle();
+    expect(ta.value).toBe("![image.png](/uploads/a/image.png)![image.png](/uploads/b/image.png)");
+
+    // Too big: refused here, before it is sent.
+    const huge = new window.File(["x"], "video.mp4", { type: "video/mp4" });
+    Object.defineProperty(huge, "size", { value: UPLOAD_MAX_BYTES + 1 });
+    drag("drop", [huge]);
+    expect(sent).toHaveLength(5);
+    expect(err.textContent).toBe("video.mp4 is too big: files up to 10 MB can be attached.");
     window.close();
   });
 
