@@ -355,3 +355,168 @@ describe("reading a URL", () => {
   });
 });
 
+// Microservices, in-process events and a web socket gateway, with the names in a shared library.
+const CONTRACTS = `export const SUM = { cmd: "sum" } as const;
+
+export enum Events {
+  UserCreated = "user.created",
+}
+`;
+
+const MATH_CONTROLLER = (max = `  @MessagePattern({ cmd: "max" })
+  max(data: number[]) {
+    return Math.max(...data);
+  }
+`, body = "return data.reduce((a, b) => a + b, 0);") => `import { Controller } from "@nestjs/common";
+import { EventPattern, MessagePattern } from "@nestjs/microservices";
+import { SUM } from "@acme/contracts";
+
+@Controller()
+export class MathController {
+  @MessagePattern(SUM)
+  sum(data: number[]) {
+    ${body}
+  }
+
+${max}
+  @EventPattern("user_created")
+  onUserCreated(data: unknown) {
+    ${body}
+  }
+}
+`;
+
+const MATH_CLIENT = `import { Inject } from "@nestjs/common";
+import { ClientProxy } from "@nestjs/microservices";
+import { SUM } from "@acme/contracts";
+
+export class MathClient {
+  constructor(@Inject("MATH") private readonly client: ClientProxy) {}
+
+  sum(values: number[]) {
+    return this.client.send(SUM, values);
+  }
+
+  max(values: number[]) {
+    return this.client.send({ cmd: "max" }, values);
+  }
+
+  created(user: unknown) {
+    return this.client.emit("user_created", user);
+  }
+}
+`;
+
+const LISTENER = (body = "return payload;") => `import { OnEvent } from "@nestjs/event-emitter";
+import { Events } from "@acme/contracts";
+
+export class OrdersListener {
+  @OnEvent(Events.UserCreated)
+  welcome(payload: unknown) {
+    ${body}
+  }
+
+  @OnEvent("order.*")
+  anyOrder(payload: unknown) {
+    ${body}
+  }
+}
+`;
+
+const EMITTER = `import { EventEmitter2 } from "@nestjs/event-emitter";
+import { Events } from "@acme/contracts";
+
+export class UsersEvents {
+  constructor(private readonly events: EventEmitter2) {}
+
+  create() {
+    this.events.emit(Events.UserCreated, { id: 1 });
+  }
+
+  pay() {
+    this.events.emit("order.paid", {});
+  }
+
+  ship() {
+    this.events.emit("order.shipped.late", {});
+  }
+}
+`;
+
+const GATEWAY = (body = "return text;") => `import { SubscribeMessage, WebSocketGateway } from "@nestjs/websockets";
+import { Socket } from "socket.io";
+
+@WebSocketGateway()
+export class ChatGateway {
+  @SubscribeMessage("chat")
+  onChat(client: Socket, text: string) {
+    ${body}
+  }
+
+  echo(client: Socket) {
+    client.emit("chat", "hello");
+  }
+}
+`;
+
+const CHAT_SERVICE = `import { io } from "socket.io-client";
+
+export class ChatService {
+  private socket = io("/");
+
+  say(text: string) {
+    this.socket.emit("chat", text);
+  }
+}
+`;
+
+const USER_CARD = `import { Component, EventEmitter, Output } from "@angular/core";
+
+@Component({ selector: "app-user-card", template: "" })
+export class UserCardComponent {
+  @Output() picked: EventEmitter<string> = new EventEmitter();
+
+  pick() {
+    this.picked.emit("user.created");
+  }
+}
+`;
+
+function micro(r: FixtureRepo) {
+  r.write("libs/contracts/src/index.ts", CONTRACTS);
+  r.write("apps/math/src/math.controller.ts", MATH_CONTROLLER());
+  r.write("apps/gateway/src/math.client.ts", MATH_CLIENT);
+  r.write("apps/api/src/orders/orders.listener.ts", LISTENER());
+  r.write("apps/api/src/users/users.events.ts", EMITTER);
+  r.write("apps/api/src/chat.gateway.ts", GATEWAY());
+  r.write("apps/web/src/app/chat.service.ts", CHAT_SERVICE);
+  r.write("apps/web/src/app/user-card.component.ts", USER_CARD);
+}
+
+describe("messages and events by name", () => {
+  it("links a microservice message (an object pattern from a shared constant) and an event to their handlers", async () => {
+    const r = await analyse((repo) => repo.write("apps/math/src/math.controller.ts", MATH_CONTROLLER(undefined, "return 0;")), micro);
+    expect(links(r)).toEqual([
+      "MathClient.created -calls-> MathController.onUserCreated @17",
+      "MathClient.sum -calls-> MathController.sum @9",
+    ]);
+  });
+
+  it("shows a message sent to a removed handler as a call into removed code", async () => {
+    const r = await analyse((repo) => repo.write("apps/math/src/math.controller.ts", MATH_CONTROLLER("")), micro);
+    expect(links(r, "message")).toEqual(["MathClient.max -removed-> MathController.max @13"]);
+  });
+
+  it("links @OnEvent to EventEmitter2.emit, with wildcards, and not to an Angular @Output of the same name", async () => {
+    const r = await analyse((repo) => repo.write("apps/api/src/orders/orders.listener.ts", LISTENER("return 1;")), micro);
+    expect(links(r, "event")).toEqual([
+      "UsersEvents.create -calls-> OrdersListener.welcome @8",
+      "UsersEvents.pay -calls-> OrdersListener.anyOrder @12",
+    ]);
+  });
+
+  it("links a socket client's emit to the gateway's @SubscribeMessage, not the gateway's own emit to the browser", async () => {
+    const r = await analyse((repo) => repo.write("apps/api/src/chat.gateway.ts", GATEWAY("return text.trim();")), micro);
+    expect(links(r, "message")).toEqual(["ChatService.say -calls-> ChatGateway.onChat @7"]);
+  });
+});

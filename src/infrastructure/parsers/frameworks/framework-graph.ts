@@ -6,6 +6,7 @@ import { TsFiles } from "./ts-files.js";
 import { StringValues } from "./strings.js";
 import { readApps, readRequests, readRoutes, routesFor, type Route } from "./nest-http.js";
 import { readModules, readRouterPrefixes } from "./nest-modules.js";
+import { HANDLER_FILES, readHandlers, readSent, takes, type Handler } from "./nest-messages.js";
 
 /** One revision as the framework readers see it. */
 export interface Revision {
@@ -90,6 +91,7 @@ export class FrameworkGraph implements CallGraphPort {
       },
     };
     http(ctx);
+    messages(ctx);
     return { head, calls: collector.calls };
   }
 }
@@ -129,3 +131,31 @@ function http(ctx: Linking): void {
   }
 }
 
+/**
+ * Messages and events sent by name to the methods that handle that name. One sent to a name
+ * only a removed (or renamed) handler took at base is a call into removed code.
+ */
+function messages(ctx: Linking): void {
+  const { input, head } = ctx;
+  const handlerFiles = head.files.matching(HANDLER_FILES);
+  const oldHandlerFiles = (input.baseFiles ?? []).filter((f) => HANDLER_FILES.test(f.source)).map((f) => f.path);
+  if (!handlerFiles.length && !oldHandlerFiles.length) return;
+  const sent = readSent(head.files, head.strings);
+  if (!sent.length) return;
+  const handlers = readHandlers(head.files, head.strings, handlerFiles);
+  let before: Handler[] | null = null;
+  const handlersAtBase = (): Handler[] => {
+    if (before) return before;
+    const base = ctx.base();
+    before = readHandlers(base.files, base.strings, oldHandlerFiles, new Set([...input.removed.map((r) => r.id), ...input.changedIds]));
+    return before;
+  };
+  for (const s of sent) {
+    let targets = handlers.filter((h) => takes(h, s));
+    const removed = !targets.length && oldHandlerFiles.length > 0;
+    if (removed) targets = handlersAtBase().filter((h) => takes(h, s));
+    const ids = [...new Set(targets.map((h) => h.id))];
+    for (const id of ids) ctx.link(s.call, id, removed ? "calls-removed" : "calls", s.channel.via);
+    ctx.found(s.call, s.channel.via, ids, removed);
+  }
+}
