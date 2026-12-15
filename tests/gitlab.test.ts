@@ -122,6 +122,79 @@ describe("GitLabClient", () => {
     expect(ds[1].position).toBeNull();
   });
 
+  it("gathers the merge request's activity from system notes and label, milestone and state events, oldest first", async () => {
+    const sara = { name: "Sara K", username: "sara" };
+    const ali = { name: "Ali R", username: "ali" };
+    const note = (id: number, body: string, at: string, system = true, author = sara) => ({ id, body, system, author, created_at: at });
+    const f = fakeFetch({
+      [`GET ${MR_PATH}/notes?sort=asc&order_by=created_at&per_page=100&page=1`]: () => [200, [
+        note(1, "added 2 commits\n\n<ul><li>abc12345 - Trim &lt;email&gt; on login</li><li>def67890 - Add tests</li></ul>\n\n[Compare with previous version](/team/api/-/merge_requests/42/diffs?diff_id=1&start_sha=abc)", "2026-11-01T10:00:00Z"),
+        note(2, "Looks good", "2026-11-01T11:00:00Z", false, ali), // a comment: not activity
+        note(3, "requested review from @ali", "2026-11-01T10:30:00Z"),
+        note(4, "approved this merge request", "2026-11-03T09:00:00Z", true, ali),
+        note(5, "changed title from **{-Draft: -}Trim emails** to **Trim emails{+ on login+}**", "2026-11-01T10:05:00Z"),
+        note(6, "marked this merge request as **ready**", "2026-11-01T10:06:00Z"),
+        note(7, "merged", "2026-11-04T08:00:00Z", true, ali), // older GitLab: the state event says it too
+      ]],
+      [`GET ${MR_PATH}/resource_label_events?per_page=100&page=1`]: () => [200, [
+        { id: 11, user: sara, created_at: "2026-11-02T10:00:00Z", label: { id: 1, name: "bug", color: "#d9534f", description: "Broken" }, action: "add" },
+        { id: 12, user: sara, created_at: "2026-11-02T10:00:00Z", label: { id: 2, name: "wip", color: "#eeeeee" }, action: "remove" },
+        { id: 13, user: sara, created_at: "2026-11-02T10:00:00Z", label: null, action: "add" }, // deleted since
+      ]],
+      [`GET ${MR_PATH}/resource_milestone_events?per_page=100&page=1`]: () => [200, [
+        { id: 21, user: ali, created_at: "2026-11-02T12:00:00Z", milestone: { id: 3, title: "v2.0", web_url: "https://gitlab.test/team/api/-/milestones/3" }, action: "add" },
+      ]],
+      [`GET ${MR_PATH}/resource_state_events?per_page=100&page=1`]: () => [200, [
+        { id: 31, user: ali, created_at: "2026-11-04T08:00:01Z", state: "merged" },
+        { id: 32, user: sara, created_at: "2026-11-03T08:00:00Z", state: "reopened" },
+      ]],
+    });
+    const events = await new GitLabClient("https://gitlab.test", async () => "t", f.impl).listActivity("team/api", 42);
+
+    expect(events.map((e) => [e.id, e.kind])).toEqual([
+      ["note:1", "commit"],
+      ["note:5", "edit"],
+      ["note:6", "draft"],
+      ["note:3", "review"],
+      ["label:11", "label"],
+      ["milestone:21", "milestone"],
+      ["state:32", "state"],
+      ["note:4", "approval"],
+      ["note:7", "state"],
+    ]);
+    // The commits as a Markdown list (their ids as code, their titles as GitLab escaped them, unescaped), without GitLab's compare link.
+    expect(events[0]).toMatchObject({ author: sara, createdAt: "2026-11-01T10:00:00Z" });
+    expect(events[0].text).toBe("added 2 commits\n\n- `abc12345` - Trim <email> on login\n- `def67890` - Add tests");
+    expect(events[1].text).toBe("changed title from **~~Draft:~~ Trim emails** to **Trim emails on login**");
+    expect(events[4].labels).toEqual({
+      added: [{ name: "bug", color: "#d9534f", textColor: "#FFFFFF", description: "Broken" }],
+      removed: [{ name: "wip", color: "#eeeeee", textColor: "#333238", description: "" }],
+    });
+    expect(events[5].milestone).toEqual({ title: "v2.0", webUrl: "https://gitlab.test/team/api/-/milestones/3", removed: false });
+    expect(events[6]).toMatchObject({ state: "reopened", author: sara });
+  });
+
+  it("keeps the activity it can read when one of GitLab's lists fails, and fails only when none answers", async () => {
+    const ali = { name: "Ali R", username: "ali" };
+    const f = fakeFetch({
+      [`GET ${MR_PATH}/notes?sort=asc&order_by=created_at&per_page=100&page=1`]: () => [500, { message: "boom" }],
+      [`GET ${MR_PATH}/resource_state_events?per_page=100&page=1`]: () => [200, [{ id: 1, user: ali, created_at: "2026-11-04T08:00:00Z", state: "closed" }]],
+      // No label or milestone events on this GitLab (404).
+    });
+    const client = new GitLabClient("https://gitlab.test", async () => "t", f.impl);
+    expect(await client.listActivity("team/api", 42)).toEqual([
+      { id: "state:1", kind: "state", author: ali, createdAt: "2026-11-04T08:00:00Z", state: "closed" },
+    ]);
+    // A list longer than a page is read to its end.
+    const page = (n: number, from: number) => Array.from({ length: n }, (_x, i) => ({ id: from + i, user: ali, created_at: "2026-11-04T08:00:00Z", state: "closed" }));
+    const paged = fakeFetch({
+      [`GET ${MR_PATH}/resource_state_events?per_page=100&page=1`]: () => [200, page(100, 1)],
+      [`GET ${MR_PATH}/resource_state_events?per_page=100&page=2`]: () => [200, page(3, 101)],
+    });
+    expect(await new GitLabClient("https://gitlab.test", async () => "t", paged.impl).listActivity("team/api", 42)).toHaveLength(103);
+    await expect(new GitLabClient("https://gitlab.test", async () => "t", fakeFetch({}).impl).listActivity("team/api", 42)).rejects.toThrow(/404/);
+  });
+
   it("keeps the version a comment was written on, and marks threads of an earlier one outdated", async () => {
     const note = (id: number, head: string, extra: Record<string, unknown> = {}) => ({
       id: String(id),

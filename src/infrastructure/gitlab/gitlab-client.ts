@@ -1,6 +1,8 @@
 import { mapLimit } from "../../application/map-limit.js";
 import {
   HostError,
+  type ActivityEvent,
+  type ActivityKind,
   type Award,
   PositionRejectedError,
   type Approvals,
@@ -63,6 +65,10 @@ interface GlNote {
   } | null;
 }
 interface GlDiscussion { id: string; notes: GlNote[] }
+/** GitLab's resource events: labels, milestone and state changes (no system notes are written for those). */
+interface GlLabelEvent { id: number; user: GlUser | null; created_at: string; label: GlLabel | null; action: string }
+interface GlMilestoneEvent { id: number; user: GlUser | null; created_at: string; milestone: GlMilestone | null; action: string }
+interface GlStateEvent { id: number; user: GlUser | null; created_at: string; state: string }
 /** A pending comment (GitLab's draft note); `position` has every field null when it's on the whole merge request. */
 interface GlDraft {
   id: number;
@@ -343,6 +349,111 @@ function toDraft(d: GlDraft): DraftNote {
     discussionId: d.discussion_id || null,
     resolve: !!d.resolve_discussion,
   };
+}
+
+/** What each of GitLab's system notes is about, by its first words (GitLab's wording since 9.x). */
+const SYSTEM_KINDS: [RegExp, ActivityKind][] = [
+  [/^added \d+ (new )?commits?\b/, "commit"],
+  [/^approved this merge request/, "approval"],
+  [/^(unapproved this merge request|revoked approval)/, "unapproval"],
+  [/^(requested review|removed review request|requested re-?review|requested changes|reset approvals)/, "review"],
+  [/^(assigned to|unassigned|reassigned)/, "assignee"],
+  [/^(marked (this merge request )?as (\*\*)?(draft|ready)|(un)?marked as a \*\*work in progress)/i, "draft"],
+  [/^(changed (the )?description|changed title|changed (the )?target branch)/, "edit"],
+  [/^(enabled an automatic merge|aborted the automatic merge|canceled the automatic merge|cancelled the automatic merge|set this merge request to auto-merge)/, "merge"],
+  [/^(merged|closed|reopened|locked|unlocked)\b/, "state"],
+  [/^(added|removed) (~|.*\blabels?\b)/, "label"],
+  [/^(changed|removed) milestone/, "milestone"],
+  [/^mentioned in /, "mention"],
+  [/^resolved all (threads|discussions)/, "resolve"],
+  [/^(created|deleted|restored) (the )?(source )?branch/, "branch"],
+];
+
+const ENTITIES: Record<string, string> = { lt: "<", gt: ">", quot: '"', "#39": "'", "#x27": "'", amp: "&" };
+
+/**
+ * A system note's text as Markdown. GitLab writes the commits of "added 2 commits" as an
+ * HTML list (escaped), and a title change with its inline-diff marks ({-old-} {+new+}).
+ * The link to compare with the previous version goes: it is one of GitLab's own pages.
+ */
+export function systemNoteText(body: string): string {
+  return body
+    .replace(/<\/?ul>/g, "\n")
+    .replace(/<li>([\s\S]*?)<\/li>/g, (_m, item: string) => `\n- ${item.trim()}`)
+    .replace(/^- ([0-9a-f]{7,40}(?:\.\.\.[0-9a-f]{7,40})?) - /gm, "- `$1` - ")
+    .replace(/\s*\[Compare with previous version\]\([^)]*\)\s*$/, "")
+    // Struck out what the title lost; the spaces stay outside, for Markdown to see the marks.
+    .replace(/\{-(\s*)([\s\S]*?)(\s*)-\}/g, (_m, a: string, t: string, b: string) => (t ? `${a}~~${t}~~${b}` : a + b))
+    .replace(/\{\+([\s\S]*?)\+\}/g, "$1")
+    .replace(/&(lt|gt|quot|#39|#x27|amp);/g, (_m, e: string) => ENTITIES[e])
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+function systemNoteEvent(n: GlNote): ActivityEvent {
+  const text = systemNoteText(n.body);
+  return {
+    id: `note:${n.id}`,
+    kind: SYSTEM_KINDS.find(([re]) => re.test(text))?.[1] ?? "other",
+    author: person(n.author),
+    createdAt: n.created_at,
+    text,
+  };
+}
+
+/** Labels added and removed by one person at one moment: one event, as GitLab shows them. */
+function labelEvents(list: GlLabelEvent[]): ActivityEvent[] {
+  const out = new Map<string, ActivityEvent & { labels: { added: Label[]; removed: Label[] } }>();
+  for (const e of list) {
+    if (!e.label) continue; // a label deleted since
+    const key = `${e.user?.username ?? ""} ${e.created_at}`;
+    let ev = out.get(key);
+    if (!ev) {
+      ev = { id: `label:${e.id}`, kind: "label", author: e.user ? person(e.user) : null, createdAt: e.created_at, labels: { added: [], removed: [] } };
+      out.set(key, ev);
+    }
+    (e.action === "remove" ? ev.labels.removed : ev.labels.added).push(toLabel(e.label));
+  }
+  return [...out.values()];
+}
+
+const milestoneEvent = (e: GlMilestoneEvent): ActivityEvent | null =>
+  e.milestone
+    ? {
+        id: `milestone:${e.id}`,
+        kind: "milestone",
+        author: e.user ? person(e.user) : null,
+        createdAt: e.created_at,
+        milestone: { title: e.milestone.title, webUrl: e.milestone.web_url ?? "", removed: e.action === "remove" },
+      }
+    : null;
+
+const stateEvent = (e: GlStateEvent): ActivityEvent => ({
+  id: `state:${e.id}`,
+  kind: "state",
+  author: e.user ? person(e.user) : null,
+  createdAt: e.created_at,
+  state: e.state,
+});
+
+const timeOf = (iso: string): number => Date.parse(iso) || 0;
+
+/**
+ * One list, oldest first. Older GitLab wrote "merged" or "closed" as a system note as well
+ * as a state event: the state event saying the same, by the same person then, goes.
+ */
+export function activityTimeline(notes: ActivityEvent[], others: ActivityEvent[]): ActivityEvent[] {
+  const said = notes.filter((n) => n.kind === "state");
+  const same = (e: ActivityEvent): boolean =>
+    e.kind === "state" &&
+    said.some((n) =>
+      (n.text ?? "").split(/\s/)[0] === e.state &&
+      n.author?.username === e.author?.username &&
+      Math.abs(timeOf(n.createdAt) - timeOf(e.createdAt)) < 60_000);
+  return [...notes, ...others.filter((e) => !same(e))]
+    .map((e, i) => ({ e, i }))
+    .sort((a, b) => timeOf(a.e.createdAt) - timeOf(b.e.createdAt) || a.i - b.i)
+    .map((x) => x.e);
 }
 
 /** Where a new comment goes in GitLab's terms: a line, or (both lines null) a file as a whole. */
@@ -974,6 +1085,35 @@ export class GitLabClient implements MergeRequestHostPort {
     }
     const awards = await this.listAwards(projectPath, iid, out.flatMap((d) => d.notes.map((n) => n.id)));
     for (const d of out) for (const n of d.notes) n.awards = awards.get(n.id) ?? [];
+    return out;
+  }
+
+  /**
+   * Everything that happened besides comments: system notes, and the label, milestone and
+   * state events (newer GitLab writes no notes for those). A source GitLab can't answer
+   * (an older version: 404) is left out; only when none answers does this fail.
+   */
+  async listActivity(projectPath: string, iid: number): Promise<ActivityEvent[]> {
+    const at = this.mrPath(projectPath, iid);
+    const results = await Promise.allSettled([
+      this.everyPage<GlNote>(`${at}/notes?sort=asc&order_by=created_at`).then((l) => l.filter((n) => n.system).map(systemNoteEvent)),
+      this.everyPage<GlLabelEvent>(`${at}/resource_label_events`).then(labelEvents),
+      this.everyPage<GlMilestoneEvent>(`${at}/resource_milestone_events`).then((l) => l.flatMap((e) => milestoneEvent(e) ?? [])),
+      this.everyPage<GlStateEvent>(`${at}/resource_state_events`).then((l) => l.map(stateEvent)),
+    ]);
+    if (results.every((r) => r.status === "rejected")) throw (results[0] as PromiseRejectedResult).reason;
+    const [notes, ...others] = results.map((r) => (r.status === "fulfilled" ? r.value : []));
+    return activityTimeline(notes, others.flat());
+  }
+
+  /** Every item of a list, 100 a page (at most 50 pages). */
+  private async everyPage<T>(path: string): Promise<T[]> {
+    const out: T[] = [];
+    for (let page = 1; page <= 50; page++) {
+      const batch = await this.call<T[]>("GET", `${path}${path.includes("?") ? "&" : "?"}per_page=100&page=${page}`);
+      out.push(...batch);
+      if (batch.length < 100) break;
+    }
     return out;
   }
 
