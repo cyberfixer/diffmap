@@ -9,5 +9,7 @@ export interface FileView {
   status: "added" | "modified" | "deleted";
   /** The path at base, when the change renamed the file. */
   oldPath?: string;
+  /** The project of a monorepo the file belongs to (Nx project, workspace package), when the repo has projects. */
+  project?: string;
   lines: DiffLine[];
 }

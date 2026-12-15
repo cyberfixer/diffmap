@@ -469,6 +469,10 @@ export const CLIENT_SCRIPT = `
     var sy = syms[sel];
     var n = sy.refs.length, nOut = sy.refs.filter(function (r) { return r.out; }).length;
     var nImpl = sy.refs.filter(function (r) { return r.impl; }).length;
+    // In a monorepo: the projects it is used from, when that is more than its own.
+    var projects = {};
+    sy.refs.forEach(function (r) { if (r.project) projects[r.project] = true; });
+    var nProj = Object.keys(projects).filter(function (p) { return p !== sy.project; }).length;
 
     // Name, where it is, and one line of counts.
     what.appendChild(h('span', 'wn st-' + sy.status, sy.name));
@@ -481,6 +485,7 @@ export const CLIENT_SCRIPT = `
     else if (!n) facts.push(sy.status === 'added' ? 'new, not used yet' : 'no usages found');
     if (n && nOut) facts.push(nOut + ' outside the diff');
     if (nImpl) facts.push(plural(nImpl, 'implementation', 'implementations'));
+    if (nProj) facts.push('used from ' + plural(nProj, 'other project', 'other projects'));
     if (facts.length) what.appendChild(h('span', 'wf' + (sy.status === 'removed' && n ? ' bad' : ''), '· ' + facts.join(' · ')));
     // Reviewers can say a usage is missing (then click its line in the code): see the merge request script.
     if (D.report) {
@@ -494,7 +499,11 @@ export const CLIENT_SCRIPT = `
     if (!n) ulist.appendChild(h('div', 'none', /^(interface|type|enum)$/.test(sy.kind) ? 'Nothing uses this type.' : 'Nothing calls this symbol.'));
     var last = null;
     sy.refs.forEach(function (r, i) {
-      if (r.file !== last) { ulist.appendChild(h('div', 'rf mono' + (r.out ? ' out' : ''), lp(r.file))); last = r.file; }
+      if (r.file !== last) {
+        var rf = h('div', 'rf mono' + (r.out ? ' out' : ''), lp(r.file));
+        if (r.project && r.project !== sy.project) rf.appendChild(projectLabel(r.project)); // only another project stands out
+        ulist.appendChild(rf); last = r.file;
+      }
       var b = btn('ref' + (r.bad ? ' bad' : '') + (i === refAt ? ' on' : ''));
       b.title = r.text.trim();
       b.appendChild(h('span', 'rn', String(r.line)));
@@ -520,9 +529,16 @@ export const CLIENT_SCRIPT = `
     if (refAt >= 0) preview(sy.refs[refAt]);
   }
 
-  function previewHead(where, note) {
+  /** The monorepo project of a file, as on the file cards. */
+  function projectLabel(name) {
+    var l = h('span', 'proj', name);
+    l.title = 'In ' + name + ', a project of this monorepo';
+    return l;
+  }
+  function previewHead(where, note, project) {
     var hd = h('div', 'ph');
     hd.appendChild(h('span', 'pp mono', lp(where)));
+    if (project) hd.appendChild(projectLabel(project));
     var cp = btn('cbtn copy');
     cp.dataset.path = where; cp.title = 'Copy location';
     cp.appendChild(h('span', 'copy-label', 'Copy'));
@@ -547,7 +563,7 @@ export const CLIENT_SCRIPT = `
   var AROUND = 10;
   function preview(r) {
     var el = byId(r.el);
-    var hd = previewHead(r.file + ':' + r.line, r.out ? 'outside the diff' : '');
+    var hd = previewHead(r.file + ':' + r.line, r.out ? 'outside the diff' : '', r.project);
     if (!el) return;
     if (!r.out) {
       // The code above stays on the definition; this takes it to the usage when asked.

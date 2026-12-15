@@ -402,6 +402,59 @@ describe("file card header", () => {
   });
 });
 
+describe("projects of a monorepo", () => {
+  const lines: DiffLine[] = [row("ctx", 1, "export function formatPrice(c: number) {"), row("del", 2, "  return c;"), row("add", 2, "  return c / 100;"), row("ctx", 3, "}")];
+  const withProjects: AnalysisResult = {
+    base: sha("a"),
+    head: sha("b"),
+    symbols: [
+      {
+        id: "libs/shared/src/price.ts#formatPrice",
+        file: "libs/shared/src/price.ts",
+        name: "formatPrice",
+        kind: "function",
+        status: "modified",
+        baseRange: { start: 1, end: 3 },
+        headRange: { start: 1, end: 3 },
+        diff: [lines[1], lines[2]],
+      },
+    ],
+    files: [{ path: "libs/shared/src/price.ts", status: "modified", project: "shared", lines }],
+    nodes: [
+      node("libs/shared/src/price.ts#formatPrice", { changed: true, status: "modified", project: "shared" }),
+      node("apps/api/src/orders.ts#showTotal", { line: 2, project: "api", code: ["export function showTotal(c: number) {", "  return formatPrice(c);", "}"] }),
+    ],
+    edges: [{ from: "apps/api/src/orders.ts#showTotal", to: "libs/shared/src/price.ts#formatPrice", kind: "calls", sites: [{ line: 3, text: "  return formatPrice(c);" }] }],
+  };
+
+  it("labels each file card and each caller outside the change with its project", () => {
+    const html = renderHtml(withProjects);
+    expect(html).toContain('<span class="fname">price.ts</span></span><span class="proj" title="In shared, a project of this monorepo">shared</span>');
+    expect(html).toContain('<div class="caller code" data-path="apps/api/src/orders.ts" data-project="api">');
+    const { syms } = pageData(html);
+    expect(syms[0].project).toBe("shared");
+    expect(syms[0].refs.map((r: { project?: string }) => r.project)).toEqual(["api"]);
+  });
+
+  it("tags the usages by project in the panel", async () => {
+    const { errors, window } = await runPage(renderHtml(withProjects), { url: "file:///tmp/report.html" });
+    const doc = window.document;
+    (doc.querySelector('.sf-sym[data-sel="0"]') as HTMLElement).click();
+    expect(doc.querySelector("#ulist .rf .proj")?.textContent).toBe("api");
+    expect(doc.getElementById("what")?.textContent).toContain("used from 1 other project");
+    (doc.querySelector("#ulist .ref") as HTMLElement).click();
+    expect(doc.querySelector("#prev .ph .proj")?.textContent).toBe("api");
+    expect(errors).toEqual([]);
+    window.close();
+  });
+
+  it("shows no project when the repo has none", () => {
+    const html = renderHtml({ ...withProjects, files: withProjects.files.map(({ project: _, ...f }) => f), nodes: withProjects.nodes.map(({ project: _, ...n }) => n) });
+    expect(html).not.toContain('class="proj"');
+    expect(pageData(html).syms[0]).not.toHaveProperty("project");
+  });
+});
+
 describe("light / dark toggle", () => {
   const page = renderHtml({ base: sha("a"), head: sha("b"), symbols: [], nodes: [], edges: [], files: [] });
 

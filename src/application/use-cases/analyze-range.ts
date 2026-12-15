@@ -8,6 +8,7 @@ import type { GraphEdge, GraphNode } from "../../domain/graph.js";
 import type { ChangedSymbol } from "../../domain/symbol.js";
 import type { FileView } from "../../domain/file-view.js";
 import { buildFileView } from "../file-view.js";
+import { Workspace, isWorkspaceConfig } from "../projects.js";
 
 export interface AnalyzeOptions {
   /** Hops of callers/callees to include around changed symbols (default 1). */
@@ -56,8 +57,14 @@ export class AnalyzeRangeUseCase {
       });
     });
 
-    const { nodes, edges, defined } = this.buildGraph(symbols, resolvedHead, options.depth ?? 1);
-    const names = shownNames(defined, files, nodes);
+    const graph = this.buildGraph(symbols, resolvedHead, options.depth ?? 1);
+    const { edges, defined } = graph;
+    const names = shownNames(defined, files, graph.nodes);
+
+    // In a monorepo, the project each file belongs to (Nx project, workspace package).
+    const workspace = this.workspaceAt(resolvedHead);
+    const nodes = workspace ? graph.nodes.map((n) => withProject(n, workspace.projectOf(n.file))) : graph.nodes;
+    if (workspace) files.forEach((f, i) => (files[i] = withProject(f, workspace.projectOf(f.path))));
 
     const range = this.diffReader.describeRange?.(base, head, mergeBase);
     const parsedFiles = [...new Set(symbols.map((s) => s.file))];
@@ -67,6 +74,22 @@ export class AnalyzeRangeUseCase {
     const exactness = { exact: exactFiles.length, total: parsedFiles.length };
 
     return { base: resolvedBase, head: resolvedHead, symbols, nodes, edges, files, exactness, ...(range ? { range } : {}), ...(names.length ? { names } : {}) };
+  }
+
+  /** Every file of a revision; listed once for the graph and the projects. */
+  private listed?: { rev: string; files: string[] };
+  private listFiles(rev: string): string[] {
+    if (this.listed?.rev !== rev) this.listed = { rev, files: this.sourceReader.listFiles(rev) };
+    return this.listed.files;
+  }
+
+  /** How the repo is split into projects at head (package.json, project.json...), or null when it is not. */
+  private workspaceAt(rev: string): Workspace | null {
+    const paths = this.listFiles(rev).filter(isWorkspaceConfig);
+    if (!paths.some((p) => p.includes("/"))) return null; // only root files: one project, or none
+    const configs = [...this.readSources(rev, paths)].flatMap(([path, source]) => (source === null ? [] : [{ path, source }]));
+    const workspace = new Workspace(configs);
+    return workspace.hasProjects ? workspace : null;
   }
 
   /** Many files of one revision, in bulk when the reader can. */
@@ -93,7 +116,7 @@ export class AnalyzeRangeUseCase {
       const removed = named
         .filter((s) => s.status === "removed")
         .map((s) => ({ id: s.id, name: s.name, ...(s.objcNames ? { objcNames: s.objcNames } : {}) }));
-      const allFiles = this.sourceReader.listFiles(headRev);
+      const allFiles = this.listFiles(headRev);
 
       for (const builder of this.graphBuilders) {
         const sources = this.readSources(
@@ -138,6 +161,8 @@ export class AnalyzeRangeUseCase {
     return { nodes: [...nodes.values()], edges: kept, defined };
   }
 }
+
+const withProject = <T extends { project?: string }>(item: T, project: string | undefined): T => (project ? { ...item, project } : item);
 
 /** Of the names the repo defines, those the page will show: written in a changed file or in a caller's code. */
 function shownNames(defined: Set<string>, files: FileView[], nodes: GraphNode[]): string[] {

@@ -5,7 +5,7 @@ import { GitDiffReader } from "../src/infrastructure/git/git-diff-reader.js";
 import { GitSourceReader } from "../src/infrastructure/git/git-source-reader.js";
 import { TsMorphAdapter } from "../src/infrastructure/parsers/typescript/ts-morph.adapter.js";
 import { TsMorphCallGraph } from "../src/infrastructure/parsers/typescript/ts-morph-call-graph.js";
-import { isWorkspaceConfig, pnpmPackages } from "../src/application/projects.js";
+import { Workspace, isWorkspaceConfig, pnpmPackages } from "../src/application/projects.js";
 import { mapTargets } from "../src/infrastructure/parsers/typescript/workspace-resolution.js";
 import type { AnalysisResult } from "../src/domain/analysis-result.js";
 
@@ -102,6 +102,53 @@ describe("the monorepo's layout", () => {
     expect(pnpmPackages("packages:\n  - 'packages/*'\n  - apps/** # all\n\ncatalog:\n  - x\n")).toEqual(["packages/*", "apps/**"]);
     expect(pnpmPackages('packages: ["libs/*", \'tools\']\n')).toEqual(["libs/*", "tools"]);
     expect(pnpmPackages("onlyBuiltDependencies:\n  - esbuild\n")).toEqual([]);
+  });
+
+  it("gives each file its project: an Nx project.json name, else the workspace package's name", () => {
+    const ws = new Workspace([
+      { path: "package.json", source: json({ name: "root", workspaces: { packages: ["packages/**", "!packages/internal/*"] } }) },
+      { path: "packages/ui/package.json", source: json({ name: "@org/ui" }) },
+      { path: "packages/internal/tools/package.json", source: json({ name: "tools" }) },
+      { path: "apps/web/project.json", source: json({ name: "web", sourceRoot: "apps/web/src", projectType: "application" }) },
+      { path: "libs/data/project.json", source: json({ projectType: "library" }) },
+    ]);
+    expect(ws.projectOf("packages/ui/src/button.ts")).toBe("@org/ui");
+    expect(ws.projectOf("apps/web/src/main.ts")).toBe("web");
+    expect(ws.projectOf("libs/data/src/index.ts")).toBe("data"); // no name: its folder
+    expect(ws.projectOf("packages/internal/tools/x.ts")).toBeUndefined(); // left out by "!"
+    expect(ws.projectOf("scripts/build.ts")).toBeUndefined();
+  });
+
+  it("a repo with only a root package.json has no projects", () => {
+    const ws = new Workspace([{ path: "package.json", source: json({ name: "app", main: "index.js" }) }]);
+    expect(ws.hasProjects).toBe(false);
+    expect(ws.projectOf("src/index.ts")).toBeUndefined();
+  });
+
+  it("an Nx workspace: each file and each caller carries its project's name", () => {
+    const files = {
+      "nx.json": json({ npmScope: "acme" }),
+      "package.json": json({ name: "acme", private: true }),
+      "tsconfig.base.json": json({ compilerOptions: { baseUrl: ".", paths: { "@acme/shared": ["libs/shared/src/index.ts"] } } }),
+      "libs/shared/project.json": json({ name: "shared", sourceRoot: "libs/shared/src", projectType: "library" }),
+      "libs/shared/src/index.ts": 'export * from "./price";\n',
+      "apps/api/project.json": json({ name: "api", sourceRoot: "apps/api/src", projectType: "application" }),
+      "apps/api/src/orders.ts": CALLER("@acme/shared"),
+      "tools/check.ts": CALLER("../libs/shared/src/price"),
+    };
+    const result = analyse(files, "libs/shared/src/price.ts");
+    expect(result.files.map((f) => [f.path, f.project])).toEqual([["libs/shared/src/price.ts", "shared"]]);
+    const projectOf = (id: string) => result.nodes.find((n) => n.id === id)?.project;
+    expect(projectOf("libs/shared/src/price.ts#formatPrice")).toBe("shared");
+    expect(projectOf("apps/api/src/orders.ts#showTotal")).toBe("api");
+    expect(result.nodes.find((n) => n.id === "tools/check.ts#showTotal")).toMatchObject({ file: "tools/check.ts" });
+    expect(projectOf("tools/check.ts#showTotal")).toBeUndefined(); // outside every project
+  });
+
+  it("a repo without projects: no project anywhere", () => {
+    const result = analyse({ "package.json": json({ name: "app" }), "src/orders.ts": CALLER("./price") }, "src/price.ts");
+    expect(result.nodes.length).toBe(2);
+    expect([...result.files, ...result.nodes].some((x) => "project" in x)).toBe(false);
   });
 });
 
