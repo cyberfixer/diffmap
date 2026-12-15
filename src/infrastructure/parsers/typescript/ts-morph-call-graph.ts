@@ -69,25 +69,31 @@ export class TsMorphCallGraph implements CallGraphPort {
       }
     }
 
+    // Removed TypeScript code only: a call written in TypeScript never reaches another language's.
     const removedByName = new Map<string, string[]>();
     const ownerOf = new Map<string, string>();
     for (const r of input.removed) {
+      if (!this.supportedExtensions.some((ext) => r.id.split("#")[0].toLowerCase().endsWith(ext))) continue;
       const parts = r.name.split(".");
       const simple = parts.pop()!;
       removedByName.set(simple, [...(removedByName.get(simple) ?? []), r.id]);
       if (parts.length) ownerOf.set(r.id, parts[parts.length - 1]);
     }
+    const external = importedFromPackage(resolution, input.files);
     /**
-     * The removed symbols an unresolved call may still point at. `fn()` or `this.fn()`:
-     * any removed `fn` of that name. `x.fn()`: only a removed method of x's class (or a
-     * class it extends), or a removed function when x is a module. When x's type is
-     * unknown, x comes from a library that is not in the repo (`this.prisma.user.count()`,
-     * with Prisma's generated client in node_modules): not code this change removed.
+     * The removed symbols an unresolved call may still point at. `fn()`: only a removed
+     * function of that name, never a method (a method is always called on something).
+     * `x.fn()` or `this.fn()`: only a removed method of x's class (or a class it extends),
+     * or a removed function when x is a module. When x's type is unknown, x comes from a
+     * library that is not in the repo (`this.prisma.user.count()`, with Prisma's generated
+     * client in node_modules): not code this change removed. Neither is a name imported
+     * from a package (`import { count } from "rxjs"`).
      */
     const removedCalled = (target: Node): string[] => {
       const name = Node.isPropertyAccessExpression(target) ? target.getName() : Node.isIdentifier(target) ? target.getText() : undefined;
       const ids = (name && removedByName.get(name)) || [];
-      if (!ids.length || !Node.isPropertyAccessExpression(target)) return ids;
+      if (!ids.length || external(target)) return [];
+      if (!Node.isPropertyAccessExpression(target)) return ids.filter((id) => !ownerOf.has(id));
       let type: Type;
       try {
         type = target.getExpression().getType();
@@ -199,7 +205,7 @@ export class TsMorphCallGraph implements CallGraphPort {
         const { to, unresolved } = typeOf(last);
         if (to) {
           if (TYPE_KINDS.has(meta.get(to)?.kind ?? "")) addEdge(from, to, "uses-type", name);
-        } else if (unresolved && !Node.isPropertyAccessExpression(name.getParent() ?? name)) {
+        } else if (unresolved && !Node.isPropertyAccessExpression(name.getParent() ?? name) && !external(name)) {
           // A type this diff removed, still written somewhere.
           for (const removedId of removedByName.get(last.getText()) ?? []) addEdge(from, removedId, "calls-removed", name);
         }
@@ -208,6 +214,42 @@ export class TsMorphCallGraph implements CallGraphPort {
 
     return walkNeighbourhood({ meta, linesOf, calls: collector.calls, changedIds: input.changedIds, depth: input.depth });
   }
+}
+
+/**
+ * Whether a name comes from a package outside the repo: its first part (`Prisma` in
+ * `Prisma.UserWhereInput`, `count` in `count()`) is imported from a module that resolves
+ * to no file of the repo and that no tsconfig alias or baseUrl could send into it
+ * (`@prisma/client`, `rxjs`). Such a name is never code this change removed, even when a
+ * removed symbol has the same name; the packages themselves are not loaded, so the
+ * compiler cannot tell what it is.
+ */
+function importedFromPackage(resolution: TsConfigResolution, files: { path: string }[]): (name: Node) => boolean {
+  // Every file and folder of the repo, mounted at "/", and every file without its extension.
+  const inRepo = new Set<string>();
+  for (const f of files) {
+    const abs = "/" + f.path;
+    inRepo.add(abs.replace(/\.[^./]+$/, ""));
+    for (let i = abs.lastIndexOf("/"); i > 0; i = abs.lastIndexOf("/", i - 1)) inRepo.add(abs.slice(0, i));
+  }
+  return (name) => {
+    let first = name;
+    for (;;) {
+      if (Node.isPropertyAccessExpression(first)) first = first.getExpression();
+      else if (Node.isQualifiedName(first)) first = first.getLeft();
+      else break;
+    }
+    if (!Node.isIdentifier(first)) return false;
+    const sym = first.getSymbol();
+    if (!sym?.isAlias()) return false;
+    return sym.getDeclarations().some((d) => {
+      const imp = d.getFirstAncestorByKind(SyntaxKind.ImportDeclaration);
+      if (!imp || imp.getModuleSpecifierSourceFile()) return false;
+      const spec = imp.getModuleSpecifierValue();
+      if (spec.startsWith(".") || spec.startsWith("/")) return false; // a file of the repo, maybe the one this change deleted
+      return !resolution.mayPointIntoRepo(spec, d.getSourceFile().getFilePath(), (p) => inRepo.has(p));
+    });
+  };
 }
 
 /** Innermost symbol that contains the node, or null at module top level. */

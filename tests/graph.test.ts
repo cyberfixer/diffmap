@@ -264,3 +264,67 @@ export function chained(s?: Store) { return s?.load(3); }
     expect(removed).toEqual(["UsersController.other -> UsersService.count"]);
   });
 });
+
+describe("calls into removed code, by name when the code before the change is not given", () => {
+  /** The calls-removed edges a head-only build finds, as "caller -> removed". */
+  const removedLinks = (files: Record<string, string>, removed: { id: string; name: string }[]): string[] =>
+    new TsMorphCallGraph()
+      .build({ files: Object.entries(files).map(([path, source]) => ({ path, source })), changedIds: [], removed, depth: 1 })
+      .edges.filter((e) => e.kind === "calls-removed")
+      .map((e) => `${e.from} -> ${e.to}`);
+  const COUNT = [{ id: "src/count.controller.ts#CountController.count", name: "CountController.count" }];
+  const USER = [{ id: "src/user.dto.ts#User", name: "User" }];
+
+  it("does not take a bare call for a removed method of the same name", () => {
+    const files = {
+      "src/count.controller.ts": "export class CountController {\n  other() {\n    return 1;\n  }\n}\n",
+      "src/stats.ts": "export function stats(xs: number[]) {\n  return count(xs);\n}\n",
+    };
+    expect(removedLinks(files, COUNT)).toEqual([]);
+  });
+
+  it("does not link a TypeScript call to removed code of another language", () => {
+    const files = { "src/stats.ts": "export function stats() {\n  return count();\n}\n" };
+    expect(removedLinks(files, [{ id: "app/stats.py#count", name: "count" }])).toEqual([]);
+    expect(removedLinks(files, [{ id: "src/count.ts#count", name: "count" }])).toEqual(["src/stats.ts#stats -> src/count.ts#count"]);
+  });
+
+  it("still takes this.count() in the class that lost count for a call to it", () => {
+    const files = { "src/count.controller.ts": "export class CountController {\n  other() {\n    return this.count();\n  }\n}\n" };
+    expect(removedLinks(files, COUNT)).toEqual(["src/count.controller.ts#CountController.other -> src/count.controller.ts#CountController.count"]);
+  });
+
+  it("does not link a name imported from a package, called or written as a type", () => {
+    const files = {
+      "src/user.dto.ts": "export class Other {}\n",
+      "src/count.ts": "export function other() {\n  return 1;\n}\n",
+      "src/stats.ts":
+        'import { count } from "rxjs";\nimport { User, Prisma } from "@prisma/client";\n' +
+        "export function stats(u: User, where: Prisma.UserWhereInput) {\n  return count();\n}\n",
+    };
+    expect(removedLinks(files, [...USER, { id: "src/count.ts#count", name: "count" }])).toEqual([]);
+  });
+
+  it("still links a removed function or type imported from a file of the repo, by path or by tsconfig alias", () => {
+    const files = {
+      "tsconfig.json": '{ "compilerOptions": { "paths": { "@app/*": ["src/*"] } } }',
+      "src/user.dto.ts": "export class Other {}\n",
+      "src/count.ts": "export function other() {\n  return 1;\n}\n",
+      "src/stats.ts": 'import { count } from "./count";\nexport function stats() {\n  return count();\n}\n',
+      "src/show.ts": 'import { User } from "./user.dto";\nexport function show(u: User) {\n  return u;\n}\n',
+      "src/gone.ts": 'import { User } from "@app/gone";\nexport function gone(u: User) {\n  return u;\n}\n',
+    };
+    const graph = new TsMorphCallGraph().build({
+      files: Object.entries(files).filter(([p]) => p.endsWith(".ts")).map(([path, source]) => ({ path, source })),
+      configs: [{ path: "tsconfig.json", source: files["tsconfig.json"] }],
+      changedIds: [],
+      removed: [...USER, { id: "src/count.ts#count", name: "count" }],
+      depth: 1,
+    });
+    expect(graph.edges.filter((e) => e.kind === "calls-removed").map((e) => `${e.from} -> ${e.to}`).sort()).toEqual([
+      "src/gone.ts#gone -> src/user.dto.ts#User",
+      "src/show.ts#show -> src/user.dto.ts#User",
+      "src/stats.ts#stats -> src/count.ts#count",
+    ]);
+  });
+});
