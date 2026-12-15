@@ -90,7 +90,7 @@ export function markdownHtml(src: string, links: MarkdownLinks = {}): string {
       return t ? hold(anchor(t, url)) : url;
     });
     // @mentions, before emphasis so a_name_like_this stays whole: to the person's GitLab page.
-    if (!inLink) s = s.replace(/(^|[^\w.\/@])@([A-Za-z0-9_](?:[A-Za-z0-9_.-]*[A-Za-z0-9_-])?)/g, (_m, before: string, user: string) =>
+    if (!inLink) s = s.replace(/(^|[^\w./@])@([A-Za-z0-9_](?:[A-Za-z0-9_.-]*[A-Za-z0-9_-])?)/g, (_m, before: string, user: string) =>
       before + hold(origin
         ? `<a href="${esc(origin)}/${esc(user)}" class="mdmention" target="_blank" rel="noopener noreferrer">@${esc(user)}</a>`
         : `<span class="mdmention">@${esc(user)}</span>`));
