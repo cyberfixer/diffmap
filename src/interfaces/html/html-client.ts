@@ -426,7 +426,7 @@ export const CLIENT_SCRIPT = `
           head = true;
         }
         var b = btn('ref bad');
-        b.title = 'Show this call, and the removed code it points at';
+        b.title = 'This line is still in the code, and calls ' + sy.name + ', which this change removes. Click to see it, and the removed code.';
         b.appendChild(h('span', 'rp', lp(r.file) + ':' + r.line));
         b.appendChild(h('span', 'rt', r.text.trim()));
         if (r.out) b.appendChild(h('span', 'tag', 'outside the diff'));
@@ -501,6 +501,7 @@ export const CLIENT_SCRIPT = `
       b.appendChild(h('span', 'rt', r.text.trim()));
       if (r.impl) b.appendChild(h('span', 'tag', 'implements'));
       if (r.type) b.appendChild(h('span', 'tag', 'type'));
+      if (r.bad) b.appendChild(h('span', 'tag bad', '⚠ calls removed code'));
       b.addEventListener('click', function () { refAt = i; renderDock(); });
       if (!D.report) { ulist.appendChild(b); return; }
       // A flag to say this is not a real usage of it (only the case's shape is sent, no code).
@@ -581,7 +582,7 @@ export const CLIENT_SCRIPT = `
       index = [];
       files.forEach(function (sec) {
         qa('.dl', sec).forEach(function (row) {
-          index.push({ row: row, path: sec.dataset.path, text: row.querySelector('.tx').textContent });
+          index.push({ row: row, sec: sec, path: sec.dataset.path, text: row.querySelector('.tx').textContent });
         });
       });
     }
@@ -591,9 +592,13 @@ export const CLIENT_SCRIPT = `
       hits.forEach(function (x, j) { x.b.classList.toggle('on', j === at); });
       if (hits[at].b.scrollIntoView) hits[at].b.scrollIntoView({ block: 'nearest' });
       reveal(hits[at].row);
+      // Picking it opened its file and its lines: those notes no longer hold.
+      var gone = hits[at].head.querySelector('.rshut'), fold = hits[at].b.querySelector('.tag.folded');
+      if (gone) gone.remove();
+      if (fold) fold.remove();
     }
     function run() {
-      var term = q.value.toLowerCase(), last = null, total = 0;
+      var term = q.value.toLowerCase(), last = null, head = null, total = 0;
       list.textContent = ''; hits = []; at = -1;
       if (!term.trim()) { count.textContent = ''; return; }
       if (!index) build();
@@ -602,24 +607,37 @@ export const CLIENT_SCRIPT = `
         if (p < 0) return;
         total++;
         if (hits.length >= MAX) return;
-        if (x.path !== last) { list.appendChild(h('div', 'rf mono', lp(x.path))); last = x.path; }
-        var del = x.row.classList.contains('del');
-        var b = btn('ref' + (del ? ' del' : x.row.classList.contains('add') ? ' add' : ''));
-        b.title = del ? 'A removed line' : '';
+        // A file that is collapsed (viewed, or too big to show at once) says so: picking a line opens it.
+        var shut = x.sec.classList.contains('shut') || x.sec.classList.contains('big');
+        if (x.path !== last) {
+          head = h('div', 'rf mono', lp(x.path));
+          if (shut) head.appendChild(h('span', 'rshut', 'collapsed · opens when you pick a line'));
+          list.appendChild(head); last = x.path;
+        }
+        var del = x.row.classList.contains('del'), add = x.row.classList.contains('add');
+        var b = btn('ref' + (del ? ' del' : add ? ' add' : ''));
+        b.title = del ? 'A line this change removes' : add ? 'A line this change adds' : 'An unchanged line';
         b.appendChild(h('span', 'rn', x.row.querySelector(del ? '.lo' : '.ln').textContent));
+        b.appendChild(h('span', 'rs', del ? '−' : add ? '+' : ''));
         var t = h('span', 'rt', (p > 40 ? '…' : '') + x.text.slice(Math.max(0, p - 40), p).replace(/^\\s+/, ''));
         t.appendChild(h('mark', '', x.text.slice(p, p + term.length)));
         t.appendChild(document.createTextNode(x.text.slice(p + term.length)));
         b.appendChild(t);
+        if (del) b.appendChild(h('span', 'tag', 'removed line'));
+        else if (!shut && hiddenRow(x.row)) b.appendChild(h('span', 'tag folded', 'in folded lines'));
         var n = hits.length;
         b.addEventListener('click', function () { go(n); });
         list.appendChild(b);
-        hits.push({ b: b, row: x.row });
+        hits.push({ b: b, row: x.row, head: head });
       });
       count.textContent = !total ? 'No lines match in the changed files'
         : plural(total, 'line', 'lines') + (total > MAX ? ' · showing the first ' + MAX : '') + ' · Enter for the next one';
     }
     q.addEventListener('input', function () { clearTimeout(timer); timer = setTimeout(run, 150); });
+    // Files opened or collapsed since: back on the tab, the notes on the results follow.
+    function refresh() { if (q.value.trim() && !byId('spane').hidden) { var keep = at; run(); if (keep >= 0 && keep < hits.length) { at = keep; hits[at].b.classList.add('on'); } } }
+    byId('tabs').addEventListener('click', refresh);
+    q.addEventListener('focus', refresh);
     q.addEventListener('keydown', function (e) {
       if (e.key === 'Enter') { e.preventDefault(); clearTimeout(timer); if (at < 0 && !hits.length) run(); go(at + (e.shiftKey ? -1 : 1)); }
       if (e.key === 'Escape') { q.blur(); close(); }

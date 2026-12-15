@@ -266,6 +266,61 @@ describe("renderHtml", () => {
     expect(clean).not.toContain('id="brokenpill"');
   });
 
+  it("marks a call to removed code in amber and in words, not in the red of a removed line", async () => {
+    // The line itself is kept: painting it like a removed line read as "this line is deleted".
+    const rule = (sel: string) => STYLE.slice(STYLE.indexOf(sel)).split("}")[0];
+    expect(rule(".dl.ctx.hit.bad {")).toContain("var(--warn-bg)");
+    expect(rule(".dl.hit.bad .tx::after {")).toContain('"⚠ calls removed code"');
+    expect(rule(".pill.warn {")).not.toContain("--del-");
+    expect(rule(".ref.bad .rn, .ref.bad .rp {")).toContain("var(--warn-fg)");
+
+    const { errors, window } = await runPage(renderHtml(result), { url: "file:///tmp/report.html" });
+    const doc = window.document;
+    (doc.querySelector("#blist .ref") as HTMLElement).click();
+    const call = [...doc.querySelectorAll("#ulist .ref")].find((b) => b.classList.contains("bad"))!;
+    expect(call.querySelector(".tag.bad")?.textContent).toBe("⚠ calls removed code");
+    expect(doc.querySelector("#blist .ref")!.getAttribute("title")).toMatch(/^This line is still in the code, and calls Svc\.zap/);
+    expect(errors).toEqual([]);
+    window.close();
+  });
+
+  it("says in the search results which lines are removed, added, folded or in a collapsed file", async () => {
+    const { errors, window } = await runPage(renderHtml(result), { url: "file:///tmp/report.html" });
+    const doc = window.document;
+    const q = doc.getElementById("q") as HTMLInputElement;
+    const search = async (term: string) => {
+      (doc.getElementById("tabs") as HTMLElement).click();
+      q.value = term;
+      q.dispatchEvent(new window.Event("input"));
+      await new Promise((r) => setTimeout(r, 200));
+      return [...doc.querySelectorAll("#slist .ref")];
+    };
+    const hits = await search("return");
+    const del = hits.find((b) => b.classList.contains("del"))!;
+    expect(del.querySelector(".rs")!.textContent).toBe("−");
+    expect(del.querySelector(".tag")!.textContent).toBe("removed line");
+    expect(hits.find((b) => b.classList.contains("add"))!.querySelector(".rs")!.textContent).toBe("+");
+
+    // Line 15 is far from the change and from the usage on line 25, so folded; line 1 is shown.
+    const folded = await search("line 1");
+    const byLine = (n: string) => folded.find((b) => b.querySelector(".rn")!.textContent === n)!;
+    expect(byLine("15").querySelector(".tag.folded")?.textContent).toBe("in folded lines");
+    expect(byLine("1").querySelector(".tag")).toBeNull();
+    expect(doc.querySelector("#slist .rf .rshut")).toBeNull();
+
+    // A collapsed file says so once, on its name, instead of on every line.
+    doc.querySelector(".fsec")!.classList.add("shut");
+    await search("line 1");
+    expect(doc.querySelector("#slist .rf .rshut")?.textContent).toBe("collapsed · opens when you pick a line");
+    expect(doc.querySelector("#slist .tag.folded")).toBeNull();
+    // Picking a line opens the file, and the note goes.
+    (doc.querySelector("#slist .ref") as HTMLElement).click();
+    expect(doc.querySelector(".fsec")!.classList.contains("shut")).toBe(false);
+    expect(doc.querySelector("#slist .rf .rshut")).toBeNull();
+    expect(errors).toEqual([]);
+    window.close();
+  });
+
   it("keeps right-to-left text readable: isolated in code, whole lines in plain text", () => {
     const line = (text: string, n: number) => row("add", n, text);
     const files = [
