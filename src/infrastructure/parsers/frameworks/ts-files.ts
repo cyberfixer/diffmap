@@ -1,7 +1,8 @@
 import { posix } from "node:path";
-import { Node, Project, type SourceFile } from "ts-morph";
+import { Node, Project, ts, type SourceFile } from "ts-morph";
 import type { GraphNode } from "../../../domain/graph.js";
 import { listSymbolNodes } from "../typescript/symbols.js";
+import { TsConfigResolution } from "../typescript/tsconfig-resolution.js";
 
 /**
  * The TypeScript files of one revision, parsed only when asked for (no type checker), with
@@ -14,9 +15,13 @@ export class TsFiles {
   readonly idOf = new Map<Node, string>();
   readonly meta = new Map<string, GraphNode>();
   readonly linesOf = new Map<string, string[]>();
+  private readonly resolution: TsConfigResolution;
+  private readonly resolved = new Map<string, string | undefined>();
 
-  constructor(files: { path: string; source: string }[]) {
+  /** `configs`: the repo's tsconfig files, for the aliases its imports use (`@app/users`). */
+  constructor(files: { path: string; source: string }[], configs: { path: string; source: string }[] = []) {
     this.sources = new Map(files.map((f) => [f.path, f.source]));
+    this.resolution = new TsConfigResolution(configs);
   }
 
   /** The paths whose text matches: a cheap look before parsing. */
@@ -73,11 +78,29 @@ export class TsFiles {
     return { line, text: this.linesOf.get(this.pathOf(node))?.[line - 1] ?? "" };
   }
 
-  /** `./users.service` from a file: the repo file it names (`.ts`, `.tsx`, `/index.ts`), when the repo has it. */
+  /**
+   * `./users.service` from a file: the repo file it names (`.ts`, `.tsx`, `/index.ts`), when the
+   * repo has it; `@app/users` through the tsconfig's `paths` and `baseUrl`, as the compiler would.
+   */
   resolveImport(from: string, specifier: string): string | undefined {
-    if (!specifier.startsWith(".")) return undefined;
-    const base = posix.normalize(posix.join(posix.dirname(from), specifier));
-    return [base, `${base}.ts`, `${base}.tsx`, `${base}/index.ts`].find((p) => this.sources.has(p) && /\.tsx?$/.test(p));
+    if (specifier.startsWith(".")) {
+      const base = posix.normalize(posix.join(posix.dirname(from), specifier));
+      return [base, `${base}.ts`, `${base}.tsx`, `${base}/index.ts`].find((p) => this.sources.has(p) && /\.tsx?$/.test(p));
+    }
+    if (!this.resolution.any) return undefined;
+    const key = `${posix.dirname(from)}>${specifier}`;
+    if (this.resolved.has(key)) return this.resolved.get(key);
+    const options = this.resolution.optionsFor(from, { moduleResolution: ts.ModuleResolutionKind.Node10 });
+    const host: ts.ModuleResolutionHost = {
+      fileExists: (p) => this.sources.has(p.replace(/^\//, "")),
+      readFile: (p) => this.sources.get(p.replace(/^\//, "")),
+      directoryExists: () => true,
+      getCurrentDirectory: () => "/",
+    };
+    const hit = ts.resolveModuleName(specifier, "/" + from, options, host).resolvedModule?.resolvedFileName.replace(/^\//, "");
+    const file = hit && this.sources.has(hit) ? hit : undefined;
+    this.resolved.set(key, file);
+    return file;
   }
 }
 

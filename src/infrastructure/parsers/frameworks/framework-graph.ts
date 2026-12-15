@@ -3,9 +3,12 @@ import type { CallGraphInput, CallGraphPort, CallGraphResult } from "../../../ap
 import { CallCollector, walkNeighbourhood, type ResolvedCall } from "../../../application/call-graph-walk.js";
 import type { EdgeVia, GraphEdge } from "../../../domain/graph.js";
 import { TsFiles } from "./ts-files.js";
+import { isTsConfig } from "../typescript/tsconfig-resolution.js";
 import { StringValues } from "./strings.js";
 import { readApps, readRequests, readRoutes, routesFor, type Route } from "./nest-http.js";
-import { readModules, readRouterPrefixes } from "./nest-modules.js";
+import { readModules, readRouterPrefixes, type NestModule } from "./nest-modules.js";
+import { Declarations } from "./declarations.js";
+import { providerOf, readInjections, readWiring } from "./nest-di.js";
 import { HANDLER_FILES, readHandlers, readSent, takes, type Handler } from "./nest-messages.js";
 
 /** One revision as the framework readers see it. */
@@ -14,8 +17,8 @@ export interface Revision {
   strings: StringValues;
 }
 
-export const revision = (files: { path: string; source: string }[]): Revision => {
-  const ts = new TsFiles(files);
+export const revision = (files: { path: string; source: string }[], configs?: { path: string; source: string }[]): Revision => {
+  const ts = new TsFiles(files, configs);
   return { files: ts, strings: new StringValues(ts) };
 };
 
@@ -35,6 +38,10 @@ export interface Linking {
   head: Revision;
   /** The changed files as at base, the others as at head; read only when asked for. */
   base: () => Revision;
+  /** The `@Module` classes at head. */
+  modules: () => NestModule[];
+  /** What names written in the code stand for, at head. */
+  names: Declarations;
   /** Links the symbol around `at` to `to`, or nothing at the top level of a file. */
   link: (at: Node, to: string, kind: GraphEdge["kind"], via: EdgeVia) => void;
   /** Tells a measuring script what a use was linked to (see scripts/measure-framework-links.ts). */
@@ -58,6 +65,11 @@ export class FrameworkGraph implements CallGraphPort {
     return false;
   }
 
+  /** tsconfig.json and its kind: where `import { X } from "@app/x"` points. */
+  wantsConfig(path: string): boolean {
+    return isTsConfig(path);
+  }
+
   build(input: CallGraphInput): CallGraphResult {
     const { head, calls } = this.links(input);
     return walkNeighbourhood({ meta: head.files.meta, linesOf: head.files.linesOf, calls, changedIds: input.changedIds, depth: input.depth });
@@ -65,17 +77,20 @@ export class FrameworkGraph implements CallGraphPort {
 
   /** Every link of the repo, before the walk keeps those around the change. */
   links(input: CallGraphInput, onFound?: (use: FoundUse) => void): { head: Revision; calls: Map<string, ResolvedCall> } {
-    const head = revision(input.files);
+    const head = revision(input.files, input.configs);
     const collector = new CallCollector();
     let atBase: Revision | null = null;
+    let modules: NestModule[] | null = null;
     const ctx: Linking = {
       input,
       head,
+      modules: () => (modules ??= readModules(head.files)),
+      names: new Declarations(head.files, input.removed),
       base: () => {
         if (atBase) return atBase;
         const old = input.baseFiles ?? [];
         const changed = new Set(old.map((f) => f.path));
-        atBase = revision([...input.files.filter((f) => !changed.has(f.path)), ...old]);
+        atBase = revision([...input.files.filter((f) => !changed.has(f.path)), ...old], input.configs);
         return atBase;
       },
       link: (at, to, kind, via) => {
@@ -92,6 +107,7 @@ export class FrameworkGraph implements CallGraphPort {
     };
     http(ctx);
     messages(ctx);
+    injection(ctx);
     return { head, calls: collector.calls };
   }
 }
@@ -108,7 +124,7 @@ function http(ctx: Linking): void {
   const requests = readRequests(head.files, head.strings);
   if (!requests.length) return;
   const apps = readApps(head.files, head.strings);
-  const routes = readRoutes(head.files, head.strings, controllers, apps, readRouterPrefixes(head.files, head.strings, readModules(head.files)));
+  const routes = readRoutes(head.files, head.strings, controllers, apps, readRouterPrefixes(head.files, head.strings, ctx.modules()));
 
   // At base, only the routes of what the change removed or changed.
   let before: Route[] | null = null;
@@ -157,5 +173,35 @@ function messages(ctx: Linking): void {
     const ids = [...new Set(targets.map((h) => h.id))];
     for (const id of ids) ctx.link(s.call, id, removed ? "calls-removed" : "calls", s.channel.via);
     ctx.found(s.call, s.channel.via, ids, removed);
+  }
+}
+
+/**
+ * Nest's dependency injection: a module and the classes its lists name (`providers`,
+ * `controllers`, `imports`, `exports`, `{ provide, useClass }`), and `@Inject('TOKEN')` and
+ * the class or factory that provides that token. Links of "uses-type": a changed provider
+ * shows who wires or injects it, a changed module does not list all it wires.
+ */
+function injection(ctx: Linking): void {
+  const { head, names } = ctx;
+  const modules = ctx.modules();
+  if (!modules.length) return;
+  const { wired, provided } = readWiring(modules, head.strings);
+  for (const w of wired) {
+    const to = names.resolve(w.at);
+    const gone = to ? [] : names.removedFor(w.at);
+    if (to) ctx.link(w.at, to, "uses-type", "module");
+    for (const r of gone) ctx.link(w.at, r, "calls-removed", "module");
+    if (to || gone.length || !w.quiet) ctx.found(w.at, "module", to ? [to] : gone, gone.length > 0);
+  }
+  const byToken = new Map<string, Set<string>>();
+  for (const p of provided) {
+    const id = providerOf(p, names, head.files);
+    if (id) byToken.set(p.token, (byToken.get(p.token) ?? new Set()).add(id));
+  }
+  for (const inj of readInjections(head.files, head.strings)) {
+    const targets = [...(byToken.get(inj.token) ?? [])];
+    for (const id of targets) ctx.link(inj.at, id, "uses-type", "inject");
+    ctx.found(inj.at, "inject", targets, false);
   }
 }

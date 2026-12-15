@@ -14,21 +14,24 @@ import { FrameworkGraph, type FoundUse } from "../src/infrastructure/parsers/fra
 
 const SKIP = new Set([".git", "node_modules", "build", "dist", "target", ".angular", ".nx"]);
 
-function listFiles(root: string): { path: string; source: string }[] {
+/** The TypeScript files of the repo, and its tsconfig files (for import aliases). */
+function listFiles(root: string, graph: FrameworkGraph): { files: { path: string; source: string }[]; configs: { path: string; source: string }[] } {
   const out: { path: string; source: string }[] = [];
+  const configs: { path: string; source: string }[] = [];
   const walk = (dir: string): void => {
     for (const name of readdirSync(dir)) {
       if (SKIP.has(name)) continue;
       const full = join(dir, name);
       const st = statSync(full);
       if (st.isDirectory()) walk(full);
+      else if (graph.wantsConfig(relative(root, full))) configs.push({ path: relative(root, full), source: readFileSync(full, "utf8") });
       else if ([".ts", ".tsx"].includes(extname(name)) && !name.endsWith(".d.ts") && st.size < 1_000_000) {
         out.push({ path: relative(root, full), source: readFileSync(full, "utf8") });
       }
     }
   };
   walk(root);
-  return out;
+  return { files: out, configs };
 }
 
 const args = process.argv.slice(2);
@@ -41,10 +44,11 @@ if (!root || root === "--show") {
   process.exit(1);
 }
 
-const files = listFiles(root);
+const graph = new FrameworkGraph();
+const { files, configs } = listFiles(root, graph);
 const uses: FoundUse[] = [];
 const started = performance.now();
-const { calls } = new FrameworkGraph().links({ files, changedIds: [], removed: [], depth: 1 }, (u) => uses.push(u));
+const { calls } = graph.links({ files, configs, changedIds: [], removed: [], depth: 1 }, (u) => uses.push(u));
 const ms = Math.round(performance.now() - started);
 
 const outcome = (u: FoundUse) => (u.targets.length === 0 ? "none" : u.targets.length === 1 ? "one" : "several");

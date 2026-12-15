@@ -520,3 +520,91 @@ describe("messages and events by name", () => {
     expect(links(r, "message")).toEqual(["ChatService.say -calls-> ChatGateway.onChat @7"]);
   });
 });
+
+// Nest modules and injection tokens; an Angular service of the same name in the web app.
+const USERS_MODULE = `import { Module } from "@nestjs/common";
+import { UsersService } from "./users.service";
+import { PrismaUsersRepository } from "./prisma-users.repository";
+import { USERS_REPOSITORY } from "./tokens";
+
+@Module({
+  providers: [
+    UsersService,
+    { provide: USERS_REPOSITORY, useClass: PrismaUsersRepository },
+    { provide: "CLOCK", useValue: Date },
+  ],
+  exports: [UsersService],
+})
+export class UsersModule {}
+`;
+
+const DI_SERVICE = (body = "return this.repo;") => `import { Inject, Injectable } from "@nestjs/common";
+import { USERS_REPOSITORY } from "./tokens";
+
+@Injectable()
+export class UsersService {
+  constructor(
+    @Inject(USERS_REPOSITORY) private readonly repo: unknown,
+    @Inject("CLOCK") private readonly clock: unknown,
+    @Inject("MAILER") private readonly mailer: unknown,
+  ) {}
+
+  find() {
+    ${body}
+  }
+}
+`;
+
+const REPOSITORY = (body = "return [];") => `export class PrismaUsersRepository {
+  findAll() {
+    ${body}
+  }
+}
+`;
+
+const MAILER_MODULE = `import { Module } from "@nestjs/common";
+
+@Module({ providers: [{ provide: "MAILER", useFactory: () => ({}) }] })
+export class MailerModule {}
+`;
+
+function di(r: FixtureRepo) {
+  r.write("apps/api/src/users/users.module.ts", USERS_MODULE);
+  r.write("apps/api/src/users/users.service.ts", DI_SERVICE());
+  r.write("apps/api/src/users/prisma-users.repository.ts", REPOSITORY());
+  r.write("apps/api/src/users/tokens.ts", `export const USERS_REPOSITORY = "USERS_REPOSITORY";\n`);
+  r.write("apps/api/src/mailer.module.ts", MAILER_MODULE);
+  r.write("apps/web/src/app/users.service.ts", `export class UsersService {\n  load() {\n    return 1;\n  }\n}\n`);
+}
+
+describe("Nest modules and injection", () => {
+  // A change to the class itself (here its decorator), not only inside one of its methods.
+  it("shows the modules that list a changed provider, and not for a class of the same name elsewhere", async () => {
+    const r = await analyse((repo) => {
+      repo.write("apps/api/src/users/users.service.ts", DI_SERVICE().replace("@Injectable()", "@Injectable({ scope: Scope.REQUEST })"));
+      repo.write("apps/web/src/app/users.service.ts", `export class UsersService {\n  cache = 1;\n  load() {\n    return 1;\n  }\n}\n`);
+    }, di);
+    expect(links(r, "module")).toEqual(["UsersModule -uses-type-> UsersService @8,12"]);
+  });
+
+  it("links a token's class to the module that provides it and to who injects it, by the token", async () => {
+    const r = await analyse(
+      (repo) => repo.write("apps/api/src/users/prisma-users.repository.ts", REPOSITORY().replace("{\n  findAll", "{\n  readonly table = 'users';\n\n  findAll")),
+      di,
+    );
+    expect(links(r)).toEqual([
+      "UsersModule -uses-type-> PrismaUsersRepository @9",
+      "UsersService.constructor -uses-type-> PrismaUsersRepository @7",
+    ]);
+  });
+
+  it("links a token whose value the module writes to that module, and nothing for another token", async () => {
+    const r = await analyse((repo) => repo.write("apps/api/src/mailer.module.ts", MAILER_MODULE.replace("({})", "({ ok: true })")), di);
+    expect(links(r, "inject")).toEqual(["UsersService.constructor -uses-type-> MailerModule @9"]);
+  });
+
+  it("shows a module that still lists a removed provider", async () => {
+    const r = await analyse((repo) => repo.git("rm", "-q", "apps/api/src/users/prisma-users.repository.ts"), di);
+    expect(links(r, "module")).toEqual(["UsersModule -removed-> PrismaUsersRepository @9"]);
+  });
+});

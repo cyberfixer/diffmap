@@ -115,7 +115,7 @@ export class StringValues {
       const spec = imp.getNamedImports().find((n) => (n.getAliasNode()?.getText() ?? n.getName()) === name);
       if (!spec) continue;
       const target = this.files.resolveImport(path, imp.getModuleSpecifierValue());
-      // An alias of the tsconfig (`@env/environment`) or a package: by name in the whole repo
+      // A package, or an alias no tsconfig of the repo explains: by name in the whole repo
       if (!target) return this.everywhere(spec.getName());
       return this.exported(target, spec.getName(), 0);
     }
