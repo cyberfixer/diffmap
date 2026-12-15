@@ -608,3 +608,74 @@ describe("Nest modules and injection", () => {
     expect(links(r, "module")).toEqual(["UsersModule -removed-> PrismaUsersRepository @9"]);
   });
 });
+
+// Angular routes: eager, lazy components, lazy children.
+const COMPONENT = (name: string, field = "") => `import { Component } from "@angular/core";
+
+@Component({ selector: "app-${name.toLowerCase()}", template: "" })
+export class ${name}Component {${field}
+  show() {
+    return "${name}";
+  }
+}
+`;
+
+const APP_ROUTES = `import { Routes } from "@angular/router";
+import { HomeComponent } from "./home/home.component";
+
+export const appRoutes: Routes = [
+  { path: "", component: HomeComponent },
+  {
+    path: "users",
+    loadComponent: () => import("./users/users.component").then((m) => m.UsersComponent),
+  },
+  { path: "admin", loadChildren: () => import("./admin/admin.routes").then((m) => m.ADMIN_ROUTES) },
+];
+`;
+
+const ADMIN_ROUTES = `import { Routes } from "@angular/router";
+import { AdminComponent } from "./admin.component";
+
+export const ADMIN_ROUTES: Routes = [{ path: "", component: AdminComponent }];
+`;
+
+// The same shape outside the router: a menu, not a route.
+const MENU = `import { HomeComponent } from "./home/home.component";
+
+export const MENU = [{ path: "/", component: HomeComponent, label: "Home" }];
+`;
+
+function routed(r: FixtureRepo) {
+  r.write("apps/web/src/app/app.routes.ts", APP_ROUTES);
+  r.write("apps/web/src/app/menu.ts", MENU);
+  r.write("apps/web/src/app/home/home.component.ts", COMPONENT("Home"));
+  r.write("apps/web/src/app/users/users.component.ts", COMPONENT("Users"));
+  r.write("apps/web/src/app/admin/admin.routes.ts", ADMIN_ROUTES);
+  r.write("apps/web/src/app/admin/admin.component.ts", COMPONENT("Admin"));
+}
+
+describe("Angular routes", () => {
+  it("link the routes to a changed component, eager or lazy, and not a menu of the same shape", async () => {
+    const r = await analyse((repo) => {
+      repo.write("apps/web/src/app/home/home.component.ts", COMPONENT("Home", "\n  title = 'home';"));
+      repo.write("apps/web/src/app/users/users.component.ts", COMPONENT("Users", "\n  title = 'users';"));
+    }, routed);
+    expect(links(r, "route")).toEqual([
+      "appRoutes -uses-type-> HomeComponent @5",
+      "appRoutes -uses-type-> UsersComponent @8",
+    ]);
+    const routes = r.nodes.find((n) => n.id === "apps/web/src/app/app.routes.ts#appRoutes")!;
+    expect(routes.kind).toBe("module");
+    expect(routes.code?.join("\n")).toContain('path: "users"');
+  });
+
+  it("link lazy children: the feature's routes to its component", async () => {
+    const r = await analyse((repo) => repo.write("apps/web/src/app/admin/admin.component.ts", COMPONENT("Admin", "\n  title = 'admin';")), routed);
+    expect(links(r, "route")).toEqual(["ADMIN_ROUTES -uses-type-> AdminComponent @4"]);
+  });
+
+  it("show a route to a removed component as using removed code", async () => {
+    const r = await analyse((repo) => repo.git("rm", "-q", "apps/web/src/app/users/users.component.ts"), routed);
+    expect(links(r, "route")).toEqual(["appRoutes -removed-> UsersComponent @8"]);
+  });
+});

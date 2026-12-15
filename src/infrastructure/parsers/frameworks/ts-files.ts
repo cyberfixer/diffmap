@@ -1,5 +1,5 @@
 import { posix } from "node:path";
-import { Node, Project, ts, type SourceFile } from "ts-morph";
+import { Node, Project, ts, type SourceFile, type VariableDeclaration } from "ts-morph";
 import type { GraphNode } from "../../../domain/graph.js";
 import { listSymbolNodes } from "../typescript/symbols.js";
 import { TsConfigResolution } from "../typescript/tsconfig-resolution.js";
@@ -68,6 +68,29 @@ export class TsFiles {
       if (id) return id;
     }
     return null;
+  }
+
+  /**
+   * A top-level constant as a node of the map (`export const routes: Routes = [...]`): no symbol
+   * of its own in TypeScript, but what Angular reads its routes from. Shown as a "module".
+   */
+  constant(decl: VariableDeclaration): string {
+    const path = this.pathOf(decl);
+    const id = `${path}#${decl.getName()}`;
+    if (!this.meta.has(id)) {
+      const statement = decl.getVariableStatement() ?? decl;
+      this.meta.set(id, {
+        id,
+        file: path,
+        name: decl.getName(),
+        kind: "module",
+        changed: false,
+        line: statement.getStartLineNumber(),
+        endLine: statement.getEndLineNumber(),
+        labels: [],
+      });
+    }
+    return id;
   }
 
   /** The line a node starts on, and its text; for a call, the line of its name (`.get(` of `this.http\n.get(...)`). */

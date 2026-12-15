@@ -9,6 +9,7 @@ import { readApps, readRequests, readRoutes, routesFor, type Route } from "./nes
 import { readModules, readRouterPrefixes, type NestModule } from "./nest-modules.js";
 import { Declarations } from "./declarations.js";
 import { providerOf, readInjections, readWiring } from "./nest-di.js";
+import { angularRoutes } from "./angular-routes.js";
 import { HANDLER_FILES, readHandlers, readSent, takes, type Handler } from "./nest-messages.js";
 
 /** One revision as the framework readers see it. */
@@ -42,8 +43,8 @@ export interface Linking {
   modules: () => NestModule[];
   /** What names written in the code stand for, at head. */
   names: Declarations;
-  /** Links the symbol around `at` to `to`, or nothing at the top level of a file. */
-  link: (at: Node, to: string, kind: GraphEdge["kind"], via: EdgeVia) => void;
+  /** Links the symbol around `at` (or `from`) to `to`; nothing at the top level of a file. */
+  link: (at: Node, to: string, kind: GraphEdge["kind"], via: EdgeVia, from?: string) => void;
   /** Tells a measuring script what a use was linked to (see scripts/measure-framework-links.ts). */
   found: (at: Node, via: EdgeVia, targets: string[], removed: boolean) => void;
 }
@@ -93,8 +94,8 @@ export class FrameworkGraph implements CallGraphPort {
         atBase = revision([...input.files.filter((f) => !changed.has(f.path)), ...old], input.configs);
         return atBase;
       },
-      link: (at, to, kind, via) => {
-        const id = head.files.enclosing(at);
+      link: (at, to, kind, via, from) => {
+        const id = from ?? head.files.enclosing(at);
         if (!id) return;
         const { line, text } = head.files.site(at);
         collector.add(id, to, kind, line, text, via);
@@ -108,6 +109,7 @@ export class FrameworkGraph implements CallGraphPort {
     http(ctx);
     messages(ctx);
     injection(ctx);
+    angularRoutes(ctx);
     return { head, calls: collector.calls };
   }
 }
