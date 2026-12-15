@@ -7,7 +7,10 @@ import type {
 import type { GraphEdge, GraphNode } from "../../../domain/graph.js";
 import { CallCollector, walkNeighbourhood } from "../../../application/call-graph-walk.js";
 import { listSymbolNodes } from "./symbols.js";
-import { TsConfigResolution, isTsConfig } from "./tsconfig-resolution.js";
+import { TsConfigResolution, isResolutionConfig } from "./tsconfig-resolution.js";
+
+/** How imports are resolved before the repo's own configs are asked (see TsConfigResolution). */
+export const BASE_RESOLUTION = ts.ModuleResolutionKind.Node10;
 
 export class TsMorphCallGraph implements CallGraphPort {
   readonly supportedExtensions = [".ts", ".tsx"] as const;
@@ -16,9 +19,12 @@ export class TsMorphCallGraph implements CallGraphPort {
     return true; // the TypeScript type checker resolves every call
   }
 
-  /** tsconfig.json and its kind: `baseUrl` and `paths` decide where `import "@app/x"` points. */
+  /**
+   * tsconfig.json and its kind: `baseUrl` and `paths` decide where `import "@app/x"` points.
+   * package.json, pnpm-workspace.yaml...: where a monorepo's `import "@org/shared"` points.
+   */
   wantsConfig(path: string): boolean {
-    return isTsConfig(path);
+    return isResolutionConfig(path);
   }
 
   build(input: CallGraphInput): CallGraphResult {
@@ -32,7 +38,7 @@ export class TsMorphCallGraph implements CallGraphPort {
       ...(resolution.any ? { resolutionHost: resolution.host() } : {}),
       compilerOptions: {
         target: ts.ScriptTarget.ES2022,
-        moduleResolution: ts.ModuleResolutionKind.Node10,
+        moduleResolution: BASE_RESOLUTION,
         experimentalDecorators: true,
         jsx: ts.JsxEmit.Preserve,
       },

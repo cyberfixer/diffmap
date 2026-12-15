@@ -1,8 +1,13 @@
 import { posix } from "node:path";
 import { ts } from "ts-morph";
+import { Workspace, isWorkspaceConfig } from "../../../application/projects.js";
+import { WorkspaceResolution } from "./workspace-resolution.js";
 
 /** The config files module resolution reads: `tsconfig.json`, `tsconfig.base.json` (Nx), `tsconfig.app.json`, ..., `jsconfig.json`. */
 export const isTsConfig = (path: string): boolean => /(^|\/)(tsconfig(\.[\w-]+)?|jsconfig)\.json$/i.test(path);
+
+/** Every file import resolution reads: tsconfig files, and the monorepo's package.json and workspace files. */
+export const isResolutionConfig = (path: string): boolean => isTsConfig(path) || isWorkspaceConfig(path);
 
 interface Resolved {
   /** Absolute (in the in-memory project, where the repo is mounted at "/"). */
@@ -16,15 +21,19 @@ interface Resolved {
  * and `paths` aliases (`import "@app/services/x"`), following `extends` between the repo's configs.
  * Each file uses the nearest config above it, so the projects of a monorepo keep their own aliases.
  * Without this, such an import resolves to nothing and calls through it are lost.
+ * What tsconfig does not resolve may be a package of the monorepo (`import "@org/shared"`),
+ * found in the repo by WorkspaceResolution; tsconfig `paths` win when both could.
  *
  * Files are mounted at "/" + their path in the repo, as the call graph does.
  */
 export class TsConfigResolution {
   private readonly byDir = new Map<string, Resolved>();
   private readonly options = new Map<string, ts.CompilerOptions>();
+  private readonly packages: WorkspaceResolution;
 
   constructor(configs: { path: string; source: string }[]) {
-    const sources = new Map(configs.map((c) => [c.path, c.source]));
+    this.packages = new WorkspaceResolution(new Workspace(configs));
+    const sources = new Map(configs.filter((c) => isTsConfig(c.path)).map((c) => [c.path, c.source]));
     const cache = new Map<string, Resolved>();
     const read = (path: string, seen: Set<string>): Resolved => {
       const known = cache.get(path);
@@ -74,9 +83,9 @@ export class TsConfigResolution {
     }
   }
 
-  /** Whether any config says anything about resolution; when none does, the default resolution is all there is. */
+  /** Whether any config says anything about resolution (aliases, workspace packages); when none does, the default resolution is all there is. */
   get any(): boolean {
-    return this.byDir.size > 0;
+    return this.byDir.size > 0 || this.packages.any;
   }
 
   /** Compiler options for a file: `base` with the nearest config's baseUrl and paths. */
@@ -100,7 +109,8 @@ export class TsConfigResolution {
     return (host, getOptions) => ({
       resolveModuleNames: (names, file) => {
         const options = this.optionsFor(file, getOptions());
-        return names.map((name) => ts.resolveModuleName(name, file, options, host).resolvedModule);
+        const exists = (path: string) => host.fileExists(path);
+        return names.map((name) => ts.resolveModuleName(name, file, options, host).resolvedModule ?? this.packages.resolve(name, file, exists));
       },
     });
   }
