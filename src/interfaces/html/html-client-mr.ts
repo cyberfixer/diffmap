@@ -109,6 +109,7 @@ export const MR_CLIENT_SCRIPT = `
     more: svg('<path class="dot" d="M8 3.5h.01M8 8h.01M8 12.5h.01"></path>'),
     resolve: svg('<circle cx="8" cy="8" r="6.25"></circle><path d="M5.4 8.2l1.8 1.8 3.5-3.7"></path>'),
     redo: svg('<path d="M12.5 3.5v3h-3"></path><path d="M12.3 6.4A5 5 0 1 0 13 9.5"></path>'),
+    suggest: svg('<path d="M3 4.5h6M3 8h4"></path><path d="M10.5 6.5l3 3-3 3"></path><path d="M3 11.5h7.5"></path>'),
     copy: svg('<rect x="5.5" y="5.5" width="8" height="8" rx="1.5"></rect><path d="M10.5 3.5v-.5a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h.5"></path>')
   };
   function iconBtn(cls, label, icon) {
@@ -336,6 +337,7 @@ export const MR_CLIENT_SCRIPT = `
     var c = composer({
       label: 'Save changes',
       value: rec.n.body,
+      suggest: rec.d ? suggestFor(rec.d.position, rec.d.outdated) : null,
       submit: function (body) { return send('PUT', '/notes/' + rec.n.id, { body: body }); },
       done: function (note) {
         rec.n.body = note.body;
@@ -477,6 +479,7 @@ export const MR_CLIENT_SCRIPT = `
         var c = composer({
           label: 'Reply',
           resolve: d.resolvable && !d.resolved,
+          suggest: suggestFor(d.position, d.outdated),
           submit: function (body, andResolve) {
             return post('/discussions/' + encodeURIComponent(d.id) + '/notes', { body: body }).then(function (note) {
               if (!andResolve) return note;
@@ -519,6 +522,33 @@ export const MR_CLIENT_SCRIPT = `
   }
 
   /** A comment box. opts: label, hint, value, submit(body) -> Promise, done(result), cancel(). */
+  // ── suggested changes: a block the author can apply in GitLab ──
+  var FENCE = '\\u0060\\u0060\\u0060';
+  /**
+   * The code of the line a comment is on, for "Insert suggestion": only a line of the new
+   * version shown here (GitLab applies suggestions there), not a removed line, a file, or
+   * a thread written on another version.
+   */
+  function suggestFor(p, outdated) {
+    if (!p || outdated || onFile(p) || p.newLine === null) return null;
+    var row = rowFor(p);
+    var tx = row && row.querySelector('.tx');
+    return tx ? tx.textContent : null;
+  }
+  /** Put a suggestion block with the line's code where the cursor is, the cursor at the end of the code. */
+  function insertSuggestion(ta, code) {
+    var start = ta.selectionStart, end = ta.selectionEnd, v = ta.value;
+    var before = v.slice(0, start), after = v.slice(end);
+    var lead = before && !/\\n$/.test(before) ? '\\n' : '';
+    var open = FENCE + 'suggestion:-0+0\\n';
+    ta.value = before + lead + open + code + '\\n' + FENCE + (after && !/^\\n/.test(after) ? '\\n' : '') + after;
+    var caret = before.length + lead.length + open.length + code.length;
+    // Tall enough to show the whole block (up to about 20 lines).
+    if (ta.scrollHeight > ta.clientHeight) ta.style.height = Math.min(ta.scrollHeight + 4, 420) + 'px';
+    ta.focus();
+    ta.setSelectionRange(caret, caret);
+  }
+
   // The signed-in user's pending comments (their review so far); null where they can't be kept.
   var DRAFTS = M.readOnly ? null : M.drafts;
   function reviewing() { return !!(DRAFTS && DRAFTS.length); }
@@ -534,6 +564,17 @@ export const MR_CLIENT_SCRIPT = `
     ta.setAttribute('aria-label', 'Comment');
     ta.dir = 'auto';
     if (opts.value) ta.value = opts.value;
+    if (typeof opts.suggest === 'string') {
+      var tools = h('div', 'ctools');
+      var sg = h('button', 'mini sugbtn');
+      sg.type = 'button';
+      sg.title = 'Insert a suggested change: the line as it is now, to edit. ' + M.hostName + ' lets the author apply it with one click.';
+      sg.innerHTML = ICON.suggest;
+      sg.appendChild(document.createTextNode('Insert suggestion'));
+      sg.addEventListener('click', function () { insertSuggestion(ta, opts.suggest); });
+      tools.appendChild(sg);
+      c.appendChild(tools);
+    }
     c.appendChild(ta);
     if (opts.hint) c.appendChild(h('div', 'hint', opts.hint));
     var row = h('div', 'row');
@@ -772,6 +813,8 @@ export const MR_CLIENT_SCRIPT = `
       var c = composer({
         value: dr.body,
         label: 'Save',
+        suggest: suggestFor(dr.position || (dr.discussionId && threadsById[dr.discussionId] && threadsById[dr.discussionId].d.position),
+          dr.discussionId && threadsById[dr.discussionId] && threadsById[dr.discussionId].d.outdated),
         submit: function (text) { return send('PUT', '/drafts/' + dr.id, { body: text }); },
         done: function (saved) {
           rec.dr.body = saved.body;
@@ -861,6 +904,7 @@ export const MR_CLIENT_SCRIPT = `
     qa('.composer.new').forEach(function (c) { c.remove(); });
     var info = lineInfo(row);
     var c = composer({
+      suggest: !info.outside && info.newLine !== null ? info.code : null,
       hint: info.outside ? 'This file is not part of the merge request, so this is posted as a general comment that quotes the line.' : null,
       submit: function (body) {
         return post('/discussions', {

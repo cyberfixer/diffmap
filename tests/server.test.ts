@@ -1453,6 +1453,40 @@ describe("diffmap service", () => {
     window.close();
   });
 
+  it("inserts a suggested change with the line's code, where GitLab can apply one", async () => {
+    drafts = [];
+    const { html } = await openMap(await signIn());
+    const { errors, window } = await runPage(html, { url: "http://map.test/team/api/-/merge_requests/42#changes" });
+    expect(errors).toEqual([]);
+    const doc = window.document;
+    const card = doc.querySelector('.fsec[data-path="src/auth.ts"]')!;
+    const rowOf = (cls: string) => [...card.querySelectorAll(`.code > .dl.${cls}`)][0] as HTMLElement;
+    const F = "`".repeat(3);
+
+    // A new line: the button puts its code in a suggestion block, the cursor after the code.
+    (rowOf("add").querySelector(".ln") as HTMLElement).click();
+    let box = card.querySelector(".composer.new")!;
+    const ta = box.querySelector("textarea")!;
+    ta.value = "Lowercase it too.";
+    ta.setSelectionRange(ta.value.length, ta.value.length);
+    (box.querySelector(".sugbtn") as HTMLElement).click();
+    expect(ta.value).toBe(`Lowercase it too.\n${F}suggestion:-0+0\n  return email.trim();\n${F}`);
+    expect(ta.selectionStart).toBe(ta.value.indexOf("trim();") + "trim();".length);
+
+    // A removed line: GitLab can't apply a suggestion there, so there is no button.
+    (rowOf("del").querySelector(".lo") as HTMLElement).click();
+    box = card.querySelector(".composer.new")!;
+    expect(box.querySelector(".sugbtn")).toBeNull();
+
+    // A reply on a thread on a new line has it; one on the outdated thread doesn't.
+    (card.querySelector('.thread[data-id="d1"] .tfoot .link') as HTMLElement).click();
+    expect(card.querySelector('.thread[data-id="d1"] .composer .sugbtn')).not.toBeNull();
+    (card.querySelector('.thread[data-id="d2"] .tfoot .link') as HTMLElement).click();
+    expect(card.querySelector('.thread[data-id="d2"] .composer')).not.toBeNull();
+    expect(card.querySelector('.thread[data-id="d2"] .composer .sugbtn')).toBeNull();
+    window.close();
+  });
+
   it("signs out", async () => {
     const cookie = await signIn();
     const r = await fetch(base + "/auth/logout", { method: "POST", redirect: "manual", headers: { cookie } });

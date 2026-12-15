@@ -287,6 +287,13 @@ In full mode you can also:
   line comment. A line in a file that isn't part of the review (a caller
   somewhere else) is posted as a general comment that quotes the line, because
   GitLab can't attach a comment there.
+- **Suggest a change:** in the box of a comment on a line of the new code (or a
+  reply, or an edit, on such a line), **Insert suggestion** puts a
+  ```` ```suggestion ```` block with the line as it is now where the cursor is;
+  edit it to what the line should be. In GitLab the author sees it as a change
+  and can apply it with one click. `suggestion:-0+0` covers just that line: make
+  it `-1+2` for one line above and two below. Not offered on removed lines,
+  files, or outdated threads, where GitLab can't apply one.
 - **Comment on a file:** click **Comment** next to the file's name to comment on
   the file as a whole. It shows under the name, above the code, and in GitLab
   as a file comment (GitLab 16.4 or newer; an older GitLab gets a

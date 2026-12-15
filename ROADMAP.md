@@ -13,6 +13,7 @@
 - **Pending reviews:** GitLab's draft notes. Start a review / Add to review next to Comment on lines, files, the whole merge request and replies (a reply can resolve its thread when posted). Pending comments show dashed where they will go, can be edited or deleted, and outlive a reload. Submit review posts them at once, with a summary, as Comment (GitLab's "reviewed"), Approve or Request changes; Discard review deletes them.
 - **Unresolved threads:** a count in the status bar and the Comments tab, Next unresolved (U), Hide resolved (remembered), a button from the merge box when they block merging, and Resolve thread with a reply.
 - **Waiting on me:** the author's own open merge requests where a reviewer requested changes or threads are unresolved; every list marks open merge requests with Changes requested and Unresolved threads.
+- **Insert suggestion:** a button in the comment box (new line comments, replies and edits on a line of the new code) that puts a ```` ```suggestion:-0+0 ```` block with the line's code at the cursor, as GitLab's does. Not yet: showing a suggestion as a change in diffmap, and Apply suggestion (the author applies it in GitLab).
 - **Live:** an open page asks for the threads every 30 s while in view: new threads and replies, edits, reactions and resolved states show without a reload; a push since the page loaded is said once, with Reload.
 
 ### 52. Delete a project's code from the dashboard — DONE

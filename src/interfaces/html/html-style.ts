@@ -560,6 +560,9 @@ export const STYLE = `
   .thread .note.pending { border-top:1px dashed var(--line-strong); }
   .pill.pend { margin-left:4px; font-size:11px; vertical-align:1px; }
   .note.pending .nact .link { font-size:13px; }
+  .composer .ctools { display:flex; gap:4px; margin-bottom:-4px; }
+  .composer .sugbtn { display:inline-flex; align-items:center; gap:4px; }
+  .composer .sugbtn svg { width:14px; height:14px; fill:none; stroke:currentColor; stroke-width:1.5; stroke-linecap:round; stroke-linejoin:round; }
   .composer .row .crsv { display:flex; align-items:center; gap:4px; margin-right:auto; font-size:13px; color:var(--muted); cursor:pointer; }
   #review .rvn { margin-left:6px; padding:0 6px; border-radius:9px; background:var(--accent); color:#fff; font-style:normal; font-size:12px; }
   .rvpick { display:flex; flex-direction:column; gap:8px; margin:12px 0 4px; }
