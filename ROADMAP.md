@@ -14,6 +14,7 @@
 - **Unresolved threads:** a count in the status bar and the Comments tab, Next unresolved (U), Hide resolved (remembered), a button from the merge box when they block merging, and Resolve thread with a reply.
 - **Waiting on me:** the author's own open merge requests where a reviewer requested changes or threads are unresolved; every list marks open merge requests with Changes requested and Unresolved threads.
 - **Insert suggestion:** a button in the comment box (new line comments, replies and edits on a line of the new code) that puts a ```` ```suggestion:-0+0 ```` block with the line's code at the cursor, as GitLab's does. Not yet: showing a suggestion as a change in diffmap, and Apply suggestion (the author applies it in GitLab).
+- **Comment editor like GitLab's:** Write / Preview, a Markdown toolbar with GitLab's shortcuts (undoable), lists that carry on with Enter, a box that grows, and suggestions as you type (@ people, : emoji, ~ labels), in every box that takes a comment. Markdown now shows @mentions, :emoji:, <details> sections and suggested changes. Not yet: attaching files, quick actions (/), and ! or # as you type.
 - **Live:** an open page asks for the threads every 30 s while in view: new threads and replies, edits, reactions and resolved states show without a reload; a push since the page loaded is said once, with Reload.
 
 ### 52. Delete a project's code from the dashboard — DONE

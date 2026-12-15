@@ -263,6 +263,8 @@ export const STYLE = `
   .ovact .no svg { width:14px; height:14px; fill:none; stroke:currentColor; stroke-width:2.6; stroke-linecap:round; }
   .rqdlg .dbody { padding:16px; display:flex; flex-direction:column; gap:10px; }
   .rqdlg .dbody p { margin:0; padding:0; color:var(--muted); }
+  .rqdlg .dbody .mdprev p { margin:0 0 12px; color:var(--fg); } /* the preview reads as the comment will */
+  .rqdlg .dbody .mdprev > :last-child { margin-bottom:0; }
   .rqdlg textarea { width:100%; min-height:110px; resize:vertical; padding:8px 10px; border:1px solid var(--input); border-radius:4px;
                     background:var(--panel); color:var(--fg); font:14px/20px var(--sans); unicode-bidi:plaintext; }
   .rqdlg .err { color:var(--del-fg); font-size:13px; }
@@ -560,9 +562,6 @@ export const STYLE = `
   .thread .note.pending { border-top:1px dashed var(--line-strong); }
   .pill.pend { margin-left:4px; font-size:11px; vertical-align:1px; }
   .note.pending .nact .link { font-size:13px; }
-  .composer .ctools { display:flex; gap:4px; margin-bottom:-4px; }
-  .composer .sugbtn { display:inline-flex; align-items:center; gap:4px; }
-  .composer .sugbtn svg { width:14px; height:14px; fill:none; stroke:currentColor; stroke-width:1.5; stroke-linecap:round; stroke-linejoin:round; }
   .composer .row .crsv { display:flex; align-items:center; gap:4px; margin-right:auto; font-size:13px; color:var(--muted); cursor:pointer; }
   #review .rvn { margin-left:6px; padding:0 6px; border-radius:9px; background:var(--accent); color:#fff; font-style:normal; font-size:12px; }
   .rvpick { display:flex; flex-direction:column; gap:8px; margin:12px 0 4px; }
@@ -611,6 +610,17 @@ export const STYLE = `
   .md a { color:var(--accent); text-decoration:none; } .md a:hover { text-decoration:underline; }
   .md .mdimg::before { content:"🖼 "; }
   .md .mdtable { overflow:auto; }
+  /* Mentions, collapsible sections and suggested changes. */
+  .md .mdmention { padding:0 3px; border-radius:4px; background:var(--accent-bg); color:var(--accent); }
+  .md details.mddet { margin:0 0 12px; }
+  .md details.mddet > summary { cursor:pointer; font-weight:600; }
+  .md details.mddet > summary + * { margin-top:8px; }
+  .md .mdsug { margin:0 0 12px; overflow:hidden; border:1px solid var(--line); border-radius:4px; }
+  .md .mdsugh { padding:4px 10px; border-bottom:1px solid var(--line); background:var(--side); color:var(--muted); font-size:12px; font-weight:600; }
+  .md .mdsug pre { margin:0; padding:2px 0; border:0; border-radius:0; background:var(--panel); }
+  .md .mdsa { display:block; padding:0 10px; background:var(--add-bg); }
+  .md .mdsa::before { content:"+ "; color:var(--add-fg); }
+  .md .mdsd { display:block; padding:0 10px; color:var(--muted); font-style:italic; }
   .md table { border-collapse:collapse; } .md th, .md td { padding:6px 10px; border:1px solid var(--line); text-align:left; }
   .md th { background:var(--side); font-weight:600; color:var(--fg); }
   /* A comment's actions (react, edit, more), at the right of its header, like GitLab's. */
@@ -666,6 +676,41 @@ export const STYLE = `
   .composer .row { display:flex; gap:8px; align-items:center; justify-content:flex-end; }
   .composer .hint { font-size:12px; color:var(--muted); }
   .composer .err { font-size:12px; color:var(--del-fg); margin-right:auto; }
+  /* ── the comment editor, like GitLab's: Write / Preview, the toolbar, suggestions as you type ── */
+  .mded { position:relative; border:1px solid var(--input); border-radius:4px; background:var(--panel); }
+  .mded:focus-within { border-color:var(--accent); box-shadow:0 0 0 1px var(--accent); }
+  .mdhead { display:flex; flex-wrap:wrap; align-items:center; gap:2px 4px; padding:0 6px; border-bottom:1px solid var(--line); }
+  .mdtabs { display:flex; margin-right:auto; }
+  .mdtab { margin-bottom:-1px; padding:7px 10px 6px; border:0; border-bottom:2px solid transparent; background:none; color:var(--muted);
+           font:500 13px var(--sans); cursor:pointer; }
+  .mdtab:hover { color:var(--fg); }
+  .mdtab[aria-selected="true"] { color:var(--fg); border-bottom-color:var(--accent); }
+  .mdtools { display:flex; flex-wrap:wrap; align-items:center; gap:1px; padding:2px 0; }
+  .mdtools[hidden] { display:none; }
+  .mdtool { display:inline-flex; align-items:center; justify-content:center; gap:4px; min-width:28px; height:28px; padding:0 5px; border:0;
+            border-radius:4px; background:none; color:var(--muted); font:13px var(--sans); cursor:pointer; }
+  .mdtool:hover { background:var(--hover); color:var(--fg); }
+  .mdtool:focus-visible { outline:2px solid var(--accent); outline-offset:-1px; }
+  .mdtool svg { width:16px; height:16px; fill:none; stroke:currentColor; stroke-width:1.4; stroke-linecap:round; stroke-linejoin:round; }
+  .mdtool svg .dot { stroke-width:2.6; }
+  .mdtool .tg { font:700 14px/1 var(--sans); } .mdtool i.tg { font:italic 600 15px/1 Georgia, serif; } .mdtool s.tg { font-weight:600; }
+  .mdsep { width:1px; height:16px; margin:0 4px; background:var(--line); }
+  .mded textarea.mdta { display:block; width:100%; min-height:88px; max-height:420px; margin:0; padding:8px 10px; border:0; border-radius:0;
+                        box-shadow:none; outline:none; background:transparent; color:var(--fg); font:14px/20px var(--sans); resize:vertical; }
+  .mdprev { padding:8px 10px; overflow:auto; font:14px/20px var(--sans); color:var(--fg); }
+  .mdprev .mdnone { color:var(--muted); }
+  .mdhint { padding:4px 10px; border-top:1px solid var(--line); font-size:12px; color:var(--faint); }
+  .mdhint[hidden] { display:none; }
+  .acmenu { position:absolute; z-index:70; min-width:220px; max-width:320px; max-height:264px; overflow:auto; margin:0; padding:4px 0;
+            list-style:none; border:1px solid var(--line-strong); border-radius:6px; background:var(--panel); box-shadow:0 6px 20px rgba(0,0,0,.18); }
+  .acmenu[hidden] { display:none; }
+  .acitem { display:flex; align-items:center; gap:8px; padding:5px 10px; font-size:13px; white-space:nowrap; cursor:pointer; }
+  .acitem:hover { background:var(--hover); }
+  .acitem[aria-selected="true"] { background:var(--accent-bg); }
+  .acitem b { overflow:hidden; text-overflow:ellipsis; font-weight:600; }
+  .acsub { overflow:hidden; text-overflow:ellipsis; color:var(--muted); }
+  .acemoji { font-size:16px; line-height:1; }
+  .acsw { flex:none; width:12px; height:12px; border-radius:3px; }
   /* ── merge request: pipeline and labels under the title, approvals, the Details panel ── */
   .title .m { display:flex; flex-wrap:wrap; align-items:center; gap:4px 10px; }
   .title .m:empty { display:none; }

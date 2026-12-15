@@ -12,7 +12,7 @@ import { FAVICON_INLINE, FAVICON_LINK, STYLE_BUTTON, THEME_BOOT, THEME_BUTTON } 
 import { MR_CLIENT_SCRIPT } from "./html-client-mr.js";
 import { TOUR_BUTTON, TOUR_SCRIPT, TOUR_STYLE } from "./html-tour.js";
 import { BADGE_SCRIPT, BADGE_STYLE, avatarHtml, labelPill, pipelineBadge } from "./badges.js";
-import { markdownHtml, type MarkdownLinks } from "./markdown.js";
+import { EMOJI, markdownHtml, type MarkdownLinks } from "./markdown.js";
 import type {
   Approvals,
   Label,
@@ -776,6 +776,7 @@ function markdownLinks(p: MrPage): MarkdownLinks {
     ...(project !== p.mr.webUrl ? { project } : {}),
     ...(at > 0 ? { origin: project.slice(0, at) } : {}),
     ...(p.projectUrl ? { mergeRequests: p.projectUrl } : {}),
+    emoji: EMOJI,
   };
 }
 

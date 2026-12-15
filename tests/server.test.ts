@@ -1469,21 +1469,121 @@ describe("diffmap service", () => {
     const ta = box.querySelector("textarea")!;
     ta.value = "Lowercase it too.";
     ta.setSelectionRange(ta.value.length, ta.value.length);
-    (box.querySelector(".sugbtn") as HTMLElement).click();
+    (box.querySelector(".tool-suggest") as HTMLElement).click();
     expect(ta.value).toBe(`Lowercase it too.\n${F}suggestion:-0+0\n  return email.trim();\n${F}`);
     expect(ta.selectionStart).toBe(ta.value.indexOf("trim();") + "trim();".length);
 
     // A removed line: GitLab can't apply a suggestion there, so there is no button.
     (rowOf("del").querySelector(".lo") as HTMLElement).click();
     box = card.querySelector(".composer.new")!;
-    expect(box.querySelector(".sugbtn")).toBeNull();
+    expect(box.querySelector(".tool-suggest")).toBeNull();
 
     // A reply on a thread on a new line has it; one on the outdated thread doesn't.
     (card.querySelector('.thread[data-id="d1"] .tfoot .link') as HTMLElement).click();
-    expect(card.querySelector('.thread[data-id="d1"] .composer .sugbtn')).not.toBeNull();
+    expect(card.querySelector('.thread[data-id="d1"] .composer .tool-suggest')).not.toBeNull();
     (card.querySelector('.thread[data-id="d2"] .tfoot .link') as HTMLElement).click();
     expect(card.querySelector('.thread[data-id="d2"] .composer')).not.toBeNull();
-    expect(card.querySelector('.thread[data-id="d2"] .composer .sugbtn')).toBeNull();
+    expect(card.querySelector('.thread[data-id="d2"] .composer .tool-suggest')).toBeNull();
+    window.close();
+  });
+
+  it("writes comments like GitLab: toolbar, shortcuts, lists that carry on, preview, and suggestions as you type", async () => {
+    drafts = [];
+    const { html } = await openMap(await signIn());
+    const { errors, window } = await runPage(html, {
+      url: "http://map.test/team/api/-/merge_requests/42#changes",
+      fetchJson: (u) => (u.includes("/members?q=") ? { users: [{ id: 8, name: "Sami T", username: "sami", avatarUrl: null }] } : undefined),
+    });
+    expect(errors).toEqual([]);
+    const doc = window.document;
+    const card = doc.querySelector('.fsec[data-path="src/auth.ts"]')!;
+    (card.querySelector(".code > .dl.add .ln") as HTMLElement).click();
+    const box = card.querySelector(".composer.new")!;
+    const ta = box.querySelector("textarea")!;
+    expect([...box.querySelectorAll(".mdtab")].map((t) => t.textContent)).toEqual(["Write", "Preview"]);
+    expect([...box.querySelectorAll(".mdtool")].map((b) => b.getAttribute("aria-label"))).toEqual([
+      "Insert suggestion", "Bold", "Italic", "Strikethrough", "Insert a quote", "Insert code", "Add a link",
+      "Add a bullet list", "Add a numbered list", "Add a checklist", "Add a collapsible section", "Add a table",
+    ]);
+    const tool = (k: string) => (box.querySelector(`.tool-${k}`) as HTMLElement).click();
+    const set = (v: string, a = v.length, b = a) => { ta.value = v; ta.setSelectionRange(a, b); };
+    const key = (k: string, o: KeyboardEventInit = {}) => ta.dispatchEvent(new window.KeyboardEvent("keydown", { key: k, bubbles: true, cancelable: true, ...o }));
+    const type = (v: string) => { set(v); ta.dispatchEvent(new window.Event("input", { bubbles: true })); };
+    const selected = () => ta.value.slice(ta.selectionStart, ta.selectionEnd);
+
+    // Marks round the selection, and off again; with nothing selected, a word to type over.
+    set("fix this", 4, 8);
+    tool("bold");
+    expect(ta.value).toBe("fix **this**");
+    expect(selected()).toBe("this");
+    tool("bold");
+    expect(ta.value).toBe("fix this");
+    key("i", { ctrlKey: true });
+    expect(ta.value).toBe("fix _this_");
+    set("see ");
+    key("k", { ctrlKey: true });
+    expect(ta.value).toBe("see [](url)");
+    expect(selected()).toBe("url");
+    set("a\nb", 0, 3);
+    tool("quote");
+    expect(ta.value).toBe("> a\n> b");
+
+    // Lists: the toolbar starts one, Enter carries it on, Enter on an empty item ends it.
+    set("");
+    tool("ol");
+    expect(ta.value).toBe("1. ");
+    set("1. first");
+    key("Enter");
+    expect(ta.value).toBe("1. first\n2. ");
+    key("Enter");
+    expect(ta.value).toBe("1. first\n");
+    set("- [x] done");
+    key("Enter");
+    expect(ta.value).toBe("- [x] done\n- [ ] ");
+    set("plain");
+    key("Enter"); // not a list: left to the browser
+    expect(ta.value).toBe("plain");
+
+    // A table on lines of its own, its first header selected.
+    set("Compare:");
+    tool("table");
+    expect(ta.value).toBe("Compare:\n\n| header | header |\n| ------ | ------ |\n| cell | cell |\n| cell | cell |");
+    expect(selected()).toBe("header");
+
+    // Preview: the comment as it will show.
+    set("**Hi** @sara\n\n- [ ] check");
+    (box.querySelectorAll(".mdtab")[1] as HTMLElement).click();
+    const pv = box.querySelector(".mdprev")!;
+    expect(ta.hidden).toBe(true);
+    expect(pv.innerHTML).toContain("<strong>Hi</strong>");
+    expect(pv.querySelector(".mdmention")!.textContent).toBe("@sara");
+    expect(pv.querySelector('li.task input[type="checkbox"]')).not.toBeNull();
+    (box.querySelectorAll(".mdtab")[0] as HTMLElement).click();
+    expect(ta.hidden).toBe(false);
+
+    // @: the people taking part first (not you), then GitLab's members.
+    const menu = box.querySelector(".acmenu") as HTMLElement;
+    type("thanks @sa");
+    expect(menu.hidden).toBe(false);
+    expect([...menu.querySelectorAll(".acitem b")].map((b) => b.textContent)).toEqual(["Sara K"]);
+    await new Promise((r) => setTimeout(r, 20));
+    expect([...menu.querySelectorAll(".acitem .acsub")].map((b) => b.textContent)).toEqual(["@sara", "@sami"]);
+    key("ArrowDown");
+    key("Enter");
+    expect(ta.value).toBe("thanks @sami ");
+    expect(menu.hidden).toBe(true);
+    // : emoji, after two letters.
+    type("nice :t");
+    expect(menu.hidden).toBe(true);
+    type("nice :thu");
+    expect(menu.querySelector(".acitem b")!.textContent).toBe(":thumbsup:");
+    key("Tab");
+    expect(ta.value).toBe("nice :thumbsup: ");
+    // Esc closes the list, not the comment box.
+    type("@s");
+    key("Escape");
+    expect(menu.hidden).toBe(true);
+    expect(card.querySelector(".composer.new")).not.toBeNull();
     window.close();
   });
 

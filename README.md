@@ -287,6 +287,23 @@ In full mode you can also:
   line comment. A line in a file that isn't part of the review (a caller
   somewhere else) is posted as a general comment that quotes the line, because
   GitLab can't attach a comment there.
+- **Writing a comment** works like GitLab's box, in every box that takes one (line,
+  file and general comments, replies, edits, Request changes, Submit review):
+  - **Write / Preview** tabs: Preview shows the comment as it will look
+    (Ctrl+Shift+P switches).
+  - A toolbar: Insert suggestion (on a line), **bold** (Ctrl+B), *italic*
+    (Ctrl+I), ~~strikethrough~~ (Ctrl+Shift+X), quote, code (Ctrl+E; a code block
+    for several lines), link (Ctrl+K), bulleted, numbered and task lists, a
+    collapsible section and a table. A button again takes its marks off. On a Mac,
+    ⌘ instead of Ctrl. Ctrl+Z undoes them.
+  - Lists carry on: Enter on a list item starts the next (the next number, an
+    empty box); Enter on an empty item ends the list.
+  - Suggestions as you type: `@` people (those taking part first, then the
+    project's members), `:` emoji (after two letters), `~` labels. ↑ ↓ to pick,
+    Enter or Tab to put it in, Esc to close.
+  - The box grows with the text. Comments show @mentions (linked to the person in
+    GitLab), `:emoji:`, `<details>` collapsible sections and suggested changes
+    the way GitLab does.
 - **Suggest a change:** in the box of a comment on a line of the new code (or a
   reply, or an edit, on such a line), **Insert suggestion** puts a
   ```` ```suggestion ```` block with the line as it is now where the cursor is;

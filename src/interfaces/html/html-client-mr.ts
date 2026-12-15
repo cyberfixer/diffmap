@@ -7,7 +7,7 @@
  * Talks to the diffmap server, which calls GitLab as the signed-in user.
  * Kept free of template-literal syntax so it can live in a TS string.
  */
-import { markdownHtml } from "./markdown.js";
+import { EMOJI, markdownHtml } from "./markdown.js";
 
 export const MR_CLIENT_SCRIPT = `
 (function () {
@@ -109,7 +109,6 @@ export const MR_CLIENT_SCRIPT = `
     more: svg('<path class="dot" d="M8 3.5h.01M8 8h.01M8 12.5h.01"></path>'),
     resolve: svg('<circle cx="8" cy="8" r="6.25"></circle><path d="M5.4 8.2l1.8 1.8 3.5-3.7"></path>'),
     redo: svg('<path d="M12.5 3.5v3h-3"></path><path d="M12.3 6.4A5 5 0 1 0 13 9.5"></path>'),
-    suggest: svg('<path d="M3 4.5h6M3 8h4"></path><path d="M10.5 6.5l3 3-3 3"></path><path d="M3 11.5h7.5"></path>'),
     copy: svg('<rect x="5.5" y="5.5" width="8" height="8" rx="1.5"></rect><path d="M10.5 3.5v-.5a1 1 0 0 0-1-1h-6a1 1 0 0 0-1 1v6a1 1 0 0 0 1 1h.5"></path>')
   };
   function iconBtn(cls, label, icon) {
@@ -122,12 +121,7 @@ export const MR_CLIENT_SCRIPT = `
   }
 
   // GitLab's names for emoji, and the ones offered in the picker.
-  var EMOJI = {
-    thumbsup: '👍', '+1': '👍', thumbsdown: '👎', '-1': '👎', smile: '😄', laughing: '😆', joy: '😂', slight_smile: '🙂',
-    sweat_smile: '😅', tada: '🎉', heart: '❤️', rocket: '🚀', eyes: '👀', confused: '😕', thinking: '🤔', sob: '😭',
-    white_check_mark: '✅', x: '❌', '100': '💯', fire: '🔥', pray: '🙏', clap: '👏', raised_hands: '🙌', ok_hand: '👌',
-    muscle: '💪', sparkles: '✨', bulb: '💡', warning: '⚠️', question: '❓', bug: '🐛', star: '⭐', wave: '👋'
-  };
+  var EMOJI = ${JSON.stringify(EMOJI)};
   var PICK = ['thumbsup', 'thumbsdown', 'smile', 'laughing', 'joy', 'tada', 'heart', 'rocket', 'eyes', 'confused',
     'thinking', 'sweat_smile', 'white_check_mark', 'x', '100', 'fire', 'pray', 'clap', 'raised_hands', 'ok_hand',
     'muscle', 'sparkles', 'bulb', 'warning', 'question', 'bug', 'star', 'wave'];
@@ -523,7 +517,6 @@ export const MR_CLIENT_SCRIPT = `
 
   /** A comment box. opts: label, hint, value, submit(body) -> Promise, done(result), cancel(). */
   // ── suggested changes: a block the author can apply in GitLab ──
-  var FENCE = '\\u0060\\u0060\\u0060';
   /**
    * The code of the line a comment is on, for "Insert suggestion": only a line of the new
    * version shown here (GitLab applies suggestions there), not a removed line, a file, or
@@ -535,18 +528,348 @@ export const MR_CLIENT_SCRIPT = `
     var tx = row && row.querySelector('.tx');
     return tx ? tx.textContent : null;
   }
-  /** Put a suggestion block with the line's code where the cursor is, the cursor at the end of the code. */
-  function insertSuggestion(ta, code) {
-    var start = ta.selectionStart, end = ta.selectionEnd, v = ta.value;
-    var before = v.slice(0, start), after = v.slice(end);
-    var lead = before && !/\\n$/.test(before) ? '\\n' : '';
-    var open = FENCE + 'suggestion:-0+0\\n';
-    ta.value = before + lead + open + code + '\\n' + FENCE + (after && !/^\\n/.test(after) ? '\\n' : '') + after;
-    var caret = before.length + lead.length + open.length + code.length;
-    // Tall enough to show the whole block (up to about 20 lines).
-    if (ta.scrollHeight > ta.clientHeight) ta.style.height = Math.min(ta.scrollHeight + 4, 420) + 'px';
+  // ── the comment editor, like GitLab's: Write and Preview, a Markdown toolbar with its
+  // shortcuts, lists that carry on with Enter, and suggestions as you type (@ people,
+  // : emoji, ~ labels). Every box that takes a comment uses it. ──
+  function mdIcon(paths) { return '<svg aria-hidden="true" viewBox="0 0 16 16" width="16" height="16">' + paths + '</svg>'; }
+  var TOOL_ICON = {
+    suggest: mdIcon('<path d="M3 4.5h6M3 8h4"></path><path d="M10.5 6.5l3 3-3 3"></path><path d="M3 11.5h7.5"></path>'),
+    bold: '<b class="tg">B</b>',
+    italic: '<i class="tg">I</i>',
+    strike: '<s class="tg">S</s>',
+    quote: mdIcon('<path d="M6 4.5h8M6 8h8M6 11.5h6"></path><path d="M2.75 3.5v9"></path>'),
+    code: mdIcon('<path d="M5.5 4.5L2 8l3.5 3.5M10.5 4.5L14 8l-3.5 3.5"></path>'),
+    link: mdIcon('<path d="M6.8 9.2a2.6 2.6 0 0 0 3.7 0l2.2-2.2a2.6 2.6 0 0 0-3.7-3.7l-.8.8"></path><path d="M9.2 6.8a2.6 2.6 0 0 0-3.7 0L3.3 9a2.6 2.6 0 0 0 3.7 3.7l.8-.8"></path>'),
+    ul: mdIcon('<path d="M6 4h8M6 8h8M6 12h8"></path><path class="dot" d="M2.5 4h.01M2.5 8h.01M2.5 12h.01"></path>'),
+    ol: mdIcon('<path d="M6.5 4h7.5M6.5 8h7.5M6.5 12h7.5"></path><path d="M2.2 2.9l1-.5v3M2 8.6c.3-.5 1.6-.5 1.6.3 0 .7-1.6 1.2-1.6 1.8h1.7"></path>'),
+    task: mdIcon('<rect x="2" y="2.5" width="4" height="4" rx=".8"></rect><path d="M2.4 11.4l1.1 1.1 2-2.3M8.5 4.5h5.5M8.5 11.5h5.5"></path>'),
+    table: mdIcon('<rect x="2" y="3" width="12" height="10" rx="1"></rect><path d="M2 6.5h12M2 10h12M6.5 3v10"></path>'),
+    details: mdIcon('<path d="M2.5 4.5l2 2 2-2"></path><path d="M9 5.5h4.5M2.5 10h11M2.5 13h8"></path>')
+  };
+  var MAC = /Mac|iPhone|iPad/.test(navigator.platform || '');
+  var MOD = MAC ? '⌘' : 'Ctrl+';
+
+  /** Put text in place of start..end and select selA..selB, keeping the browser's undo where it can. */
+  function replaceRange(ta, start, end, text, selA, selB) {
     ta.focus();
-    ta.setSelectionRange(caret, caret);
+    ta.setSelectionRange(start, end);
+    var want = ta.value.slice(0, start) + text + ta.value.slice(end);
+    if (typeof document.execCommand === 'function') {
+      try { document.execCommand(text ? 'insertText' : 'delete', false, text); } catch (e) { /* set below */ }
+    }
+    if (ta.value !== want) ta.value = want; // no undo there, but the right text
+    ta.setSelectionRange(selA, selB === undefined ? selA : selB);
+    ta.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+  /** Bold, italic and the like: marks round the selection (or a word to type over); again takes them off. */
+  function wrapSel(ta, pre, post, placeholder) {
+    var a = ta.selectionStart, b = ta.selectionEnd, v = ta.value, sel = v.slice(a, b);
+    if (v.slice(a - pre.length, a) === pre && v.slice(b, b + post.length) === post) {
+      replaceRange(ta, a - pre.length, b + post.length, sel, a - pre.length, b - pre.length);
+      return;
+    }
+    if (sel.length > pre.length + post.length && sel.indexOf(pre) === 0 && sel.slice(sel.length - post.length) === post) {
+      var inner = sel.slice(pre.length, sel.length - post.length);
+      replaceRange(ta, a, b, inner, a, a + inner.length);
+      return;
+    }
+    var text = sel || placeholder;
+    replaceRange(ta, a, b, pre + text + post, a + pre.length, a + pre.length + text.length);
+  }
+  /** A block (a table, a code block...) on lines of its own; sel is what to select in it. */
+  function insertBlock(ta, text, selFrom, selTo, blankAround) {
+    var a = ta.selectionStart, b = ta.selectionEnd, v = ta.value;
+    var before = v.slice(0, a), after = v.slice(b);
+    var lead = !before || /\\n\\n$/.test(before) ? '' : /\\n$/.test(before) ? (blankAround ? '\\n' : '') : (blankAround ? '\\n\\n' : '\\n');
+    var tail = !after ? '' : /^\\n/.test(after) ? '' : '\\n';
+    replaceRange(ta, a, b, lead + text + tail, a + lead.length + selFrom, a + lead.length + selTo);
+  }
+  var LIST_MARK = /^(\\s*)(> ?|[-*+] \\[[ xX]\\] |[-*+] |\\d+[.)] )/;
+  /** Quote, bulleted, numbered and task lists: on each line of the selection; again takes them off. */
+  function prefixLines(ta, kind) {
+    var v = ta.value, a = ta.selectionStart, b = ta.selectionEnd;
+    var s = v.lastIndexOf('\\n', a - 1) + 1;
+    var e = v.indexOf('\\n', b > a && v.charAt(b - 1) === '\\n' ? b - 1 : b);
+    if (e < 0) e = v.length;
+    var lines = v.slice(s, e).split('\\n');
+    var is = {
+      quote: /^\\s*> ?/, ul: /^\\s*[-*+] (?!\\[[ xX]\\] )/, ol: /^\\s*\\d+[.)] /, task: /^\\s*[-*+] \\[[ xX]\\] /
+    }[kind];
+    var all = lines.every(function (l) { return is.test(l); });
+    var n = 0;
+    var out = lines.map(function (l) {
+      if (all) return l.replace(is, function (m) { return m.match(/^\\s*/)[0]; });
+      if (kind === 'quote') return '> ' + l;
+      var m = l.match(LIST_MARK), indent = m ? m[1] : l.match(/^\\s*/)[0];
+      var bare = m && !/^>/.test(m[2]) ? l.slice(m[0].length) : l.slice(indent.length);
+      if (!bare && lines.length > 1) return l;
+      n++;
+      return indent + (kind === 'ul' ? '- ' : kind === 'ol' ? n + '. ' : '- [ ] ') + bare;
+    }).join('\\n');
+    if (a === b) replaceRange(ta, s, e, out, s + out.length);
+    else replaceRange(ta, s, e, out, s, s + out.length);
+  }
+  var FENCE3 = '\\u0060\\u0060\\u0060';
+  var TOOLS = [
+    { k: 'bold', t: 'Bold', key: 'b', run: function (ta) { wrapSel(ta, '**', '**', 'bold text'); } },
+    { k: 'italic', t: 'Italic', key: 'i', run: function (ta) { wrapSel(ta, '_', '_', 'italic text'); } },
+    { k: 'strike', t: 'Strikethrough', key: 'X', run: function (ta) { wrapSel(ta, '~~', '~~', 'strikethrough'); } },
+    { k: 'quote', t: 'Insert a quote', run: function (ta) { prefixLines(ta, 'quote'); } },
+    { k: 'code', t: 'Insert code', key: 'e', run: function (ta) {
+      var sel = ta.value.slice(ta.selectionStart, ta.selectionEnd);
+      if (sel.indexOf('\\n') < 0 && (sel || ta.value.charAt(ta.selectionStart - 1) !== '\\n' && ta.selectionStart > 0)) wrapSel(ta, '\\u0060', '\\u0060', 'code');
+      else insertBlock(ta, FENCE3 + '\\n' + sel + '\\n' + FENCE3, 4, 4 + sel.length);
+    } },
+    { k: 'link', t: 'Add a link', key: 'k', run: function (ta) {
+      var a = ta.selectionStart, b = ta.selectionEnd, sel = ta.value.slice(a, b);
+      if (/^https?:\\/\\/\\S+$/.test(sel)) replaceRange(ta, a, b, '[text](' + sel + ')', a + 1, a + 5);
+      else replaceRange(ta, a, b, '[' + sel + '](url)', a + sel.length + 3, a + sel.length + 6);
+    } },
+    { k: 'ul', t: 'Add a bullet list', run: function (ta) { prefixLines(ta, 'ul'); } },
+    { k: 'ol', t: 'Add a numbered list', run: function (ta) { prefixLines(ta, 'ol'); } },
+    { k: 'task', t: 'Add a checklist', run: function (ta) { prefixLines(ta, 'task'); } },
+    { k: 'details', t: 'Add a collapsible section', run: function (ta) {
+      var sel = ta.value.slice(ta.selectionStart, ta.selectionEnd), open = '<details>\\n<summary>';
+      var text = open + 'Click to expand</summary>\\n\\n' + sel + '\\n\\n</details>';
+      insertBlock(ta, text, open.length, open.length + 15, true);
+    } },
+    { k: 'table', t: 'Add a table', run: function (ta) {
+      insertBlock(ta, '| header | header |\\n| ------ | ------ |\\n| cell | cell |\\n| cell | cell |', 2, 8, true);
+    } }
+  ];
+
+  /** A suggestion block holding the line's code where the cursor is, the cursor after the code. */
+  function insertSuggestion(ta, code) {
+    var open = FENCE3 + 'suggestion:-0+0\\n';
+    insertBlock(ta, open + code + '\\n' + FENCE3, open.length + code.length, open.length + code.length);
+  }
+
+  // ── suggestions as you type ──
+  function knownPeople() {
+    var seen = {}, out = [];
+    [M.author].concat(M.participants || [], M.reviewers || [], M.assignees || []).forEach(function (u) {
+      if (u && u.username && !seen[u.username] && !mine(u)) { seen[u.username] = true; out.push(u); }
+    });
+    return out;
+  }
+  var memberAsks = {}, labelAsk = null;
+  function askMembers(q) {
+    if (!memberAsks[q]) {
+      memberAsks[q] = fetch(M.apiBase + '/members?q=' + encodeURIComponent(q), { credentials: 'same-origin' })
+        .then(function (r) { return r.ok ? r.json() : {}; }).then(function (j) { return j.users || []; }, function () { return []; });
+    }
+    return memberAsks[q];
+  }
+  function askLabels() {
+    if (!labelAsk) {
+      labelAsk = fetch(M.apiBase + '/labels', { credentials: 'same-origin' })
+        .then(function (r) { return r.ok ? r.json() : {}; }).then(function (j) { return j.labels || M.labels || []; }, function () { return M.labels || []; });
+    }
+    return labelAsk;
+  }
+  /** Where the cursor is in a textarea, in pixels from its top left (for the list of suggestions). */
+  function caretAt(ta) {
+    var cs = window.getComputedStyle(ta), m = h('div');
+    ['boxSizing', 'width', 'fontFamily', 'fontSize', 'fontWeight', 'lineHeight', 'letterSpacing', 'paddingTop', 'paddingRight',
+      'paddingBottom', 'paddingLeft', 'borderTopWidth', 'borderRightWidth', 'borderBottomWidth', 'borderLeftWidth', 'tabSize'
+    ].forEach(function (k) { m.style[k] = cs[k]; });
+    m.style.position = 'absolute'; m.style.visibility = 'hidden'; m.style.whiteSpace = 'pre-wrap'; m.style.overflowWrap = 'break-word';
+    m.style.top = '0'; m.style.left = '-9999px';
+    m.textContent = ta.value.slice(0, ta.selectionStart);
+    var mark = h('span', '', '\\u200b');
+    m.appendChild(mark);
+    document.body.appendChild(m);
+    var at = { x: mark.offsetLeft - ta.scrollLeft, y: mark.offsetTop + mark.offsetHeight - ta.scrollTop };
+    m.remove();
+    return at;
+  }
+  function autocomplete(ta, wrap) {
+    var menu = h('ul', 'acmenu');
+    menu.setAttribute('role', 'listbox');
+    menu.hidden = true;
+    wrap.appendChild(menu);
+    var items = [], at = 0, tok = null, seq = 0;
+    function close() { menu.hidden = true; items = []; tok = null; }
+    function tokenAt() {
+      if (ta.selectionStart !== ta.selectionEnd) return null;
+      var a = ta.selectionStart, m = /(^|[\\s(\\[])([@:~])([\\w.+-]*)$/.exec(ta.value.slice(0, a));
+      if (!m || (m[2] === ':' && m[3].length < 2)) return null;
+      return { kind: m[2], q: m[3], start: a - m[3].length - 1, end: a };
+    }
+    function show(list) {
+      items = list.slice(0, 8);
+      if (!items.length) { menu.hidden = true; return; }
+      at = 0;
+      menu.textContent = '';
+      items.forEach(function (it, i) {
+        var li = h('li', 'acitem');
+        li.setAttribute('role', 'option');
+        if (it.user && window.diffmapBadges) li.appendChild(window.diffmapBadges.avatar(it.user, 'sm'));
+        if (it.emoji) li.appendChild(h('span', 'acemoji', it.emoji));
+        if (it.color) { var sw = h('span', 'acsw'); sw.style.background = it.color; li.appendChild(sw); }
+        li.appendChild(h('b', '', it.main));
+        if (it.sub) li.appendChild(h('span', 'acsub', it.sub));
+        li.addEventListener('mousedown', function (e) { e.preventDefault(); pick(i); });
+        menu.appendChild(li);
+      });
+      mark();
+      var c = caretAt(ta);
+      menu.style.left = Math.max(0, Math.min(ta.offsetLeft + c.x, ta.offsetLeft + ta.clientWidth - 260)) + 'px';
+      menu.style.top = (ta.offsetTop + Math.min(c.y, ta.clientHeight) + 4) + 'px';
+      menu.hidden = false;
+    }
+    function mark() {
+      [].forEach.call(menu.children, function (li, i) { li.setAttribute('aria-selected', String(i === at)); });
+    }
+    function pick(i) {
+      var it = items[i], t = tok;
+      close();
+      if (it && t) replaceRange(ta, t.start, t.end, it.insert, t.start + it.insert.length);
+    }
+    function has(s, q) { return String(s || '').toLowerCase().indexOf(q) >= 0; }
+    function update() {
+      tok = tokenAt();
+      if (!tok) { close(); return; }
+      var q = tok.q.toLowerCase(), my = ++seq;
+      if (tok.kind === '@') {
+        var person = function (u) { return { user: u, main: u.name, sub: '@' + u.username, insert: '@' + u.username + ' ' }; };
+        var local = knownPeople().filter(function (u) { return has(u.username, q) || has(u.name, q); });
+        show(local.map(person));
+        if (q) askMembers(q).then(function (found) {
+          if (my !== seq) return;
+          var seen = {};
+          show(local.concat(found).filter(function (u) {
+            if (seen[u.username] || mine(u)) return false;
+            return (seen[u.username] = true);
+          }).map(person));
+        });
+      } else if (tok.kind === ':') {
+        var names = Object.keys(EMOJI), first = names.filter(function (n) { return n.indexOf(q) === 0; });
+        show(first.concat(names.filter(function (n) { return n.indexOf(q) > 0; })).map(function (n) {
+          return { emoji: EMOJI[n], main: ':' + n + ':', insert: ':' + n + ': ' };
+        }));
+      } else {
+        askLabels().then(function (labels) {
+          if (my !== seq) return;
+          show(labels.filter(function (l) { return has(l.name, q); }).map(function (l) {
+            return { color: l.color, main: l.name, insert: '~' + (/[\\s~"]/.test(l.name) ? '"' + l.name + '"' : l.name) + ' ' };
+          }));
+        });
+      }
+    }
+    ta.addEventListener('input', update);
+    ta.addEventListener('click', update);
+    ta.addEventListener('blur', function () { setTimeout(close, 150); });
+    ta.addEventListener('keydown', function (e) {
+      if (menu.hidden || !items.length) return;
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        at = (at + (e.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length;
+        mark();
+      } else if ((e.key === 'Enter' || e.key === 'Tab') && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+        pick(at);
+      } else if (e.key === 'Escape') {
+        close();
+        e.stopPropagation();
+      } else return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+    });
+  }
+
+  /**
+   * Make a textarea a comment editor: Write / Preview, the toolbar (and Insert suggestion
+   * when opts.suggest holds the line's code), shortcuts, lists that carry on, a box that
+   * grows with its text, and suggestions as you type. Answers the element to put in its place.
+   */
+  function mdEditor(ta, opts) {
+    opts = opts || {};
+    var wrap = h('div', 'mded');
+    var head = h('div', 'mdhead'), tabs = h('div', 'mdtabs'), tools = h('div', 'mdtools');
+    tabs.setAttribute('role', 'tablist');
+    var wTab = h('button', 'mdtab', 'Write'), pTab = h('button', 'mdtab', 'Preview');
+    [wTab, pTab].forEach(function (b, i) {
+      b.type = 'button';
+      b.setAttribute('role', 'tab');
+      b.setAttribute('aria-selected', String(i === 0));
+      tabs.appendChild(b);
+    });
+    pTab.title = 'Preview (' + MOD + (MAC ? '⇧P' : 'Shift+P') + ')';
+    head.appendChild(tabs);
+    var list = (typeof opts.suggest === 'string' ? [{ k: 'suggest', t: 'Insert suggestion', run: function (t) { insertSuggestion(t, opts.suggest); } }] : []).concat(TOOLS);
+    list.forEach(function (tool) {
+      var b = h('button', 'mdtool tool-' + tool.k);
+      b.type = 'button';
+      var keys = tool.key ? ' (' + MOD + (tool.key === 'X' ? (MAC ? '⇧X' : 'Shift+X') : tool.key.toUpperCase()) + ')' : '';
+      b.title = tool.t + keys;
+      b.setAttribute('aria-label', tool.t);
+      b.innerHTML = TOOL_ICON[tool.k];
+      if (tool.k === 'suggest') b.appendChild(h('span', 'mdtl', 'Insert suggestion'));
+      b.addEventListener('mousedown', function (e) { e.preventDefault(); }); // keep the selection in the text
+      b.addEventListener('click', function () { tool.run(ta); });
+      tools.appendChild(b);
+      if (tool.k === 'suggest' || tool.k === 'strike' || tool.k === 'link') tools.appendChild(h('span', 'mdsep'));
+    });
+    head.appendChild(tools);
+    wrap.appendChild(head);
+    ta.classList.add('mdta');
+    wrap.appendChild(ta);
+    var pv = h('div', 'mdprev md');
+    pv.hidden = true;
+    pv.dir = 'auto';
+    wrap.appendChild(pv);
+    var hint = h('div', 'mdhint', 'Markdown is supported. Type @ to mention someone, : for an emoji, ~ for a label.');
+    wrap.appendChild(hint);
+    function preview(on) {
+      wTab.setAttribute('aria-selected', String(!on));
+      pTab.setAttribute('aria-selected', String(on));
+      wrap.classList.toggle('previewing', on);
+      if (on) {
+        pv.style.minHeight = (ta.offsetHeight || 80) + 'px';
+        pv.innerHTML = ta.value.trim() ? markdownHtml(ta.value, M.md) : '<p class="mdnone">Nothing to preview.</p>';
+      }
+      ta.hidden = tools.hidden = hint.hidden = on;
+      pv.hidden = !on;
+      if (on) pTab.focus(); else ta.focus();
+    }
+    wTab.addEventListener('click', function () { preview(false); });
+    pTab.addEventListener('click', function () { preview(true); });
+    wrap.addEventListener('keydown', function (e) {
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.key === 'p' || e.key === 'P')) { e.preventDefault(); preview(!wrap.classList.contains('previewing')); }
+    });
+    function grow() {
+      ta.style.height = '';
+      if (ta.scrollHeight > ta.clientHeight) ta.style.height = Math.min(ta.scrollHeight + 2, 420) + 'px';
+    }
+    ta.addEventListener('input', grow);
+    autocomplete(ta, wrap); // before the keys below, so its Enter and arrows come first
+    ta.addEventListener('keydown', function (e) {
+      var mod = e.ctrlKey || e.metaKey;
+      if (mod && !e.altKey) {
+        var key = e.shiftKey ? e.key.toUpperCase() : e.key.toLowerCase();
+        var tool = TOOLS.filter(function (x) { return x.key && (x.key === 'X' ? e.shiftKey && key === 'X' : !e.shiftKey && x.key === key); })[0];
+        if (tool) { e.preventDefault(); tool.run(ta); }
+        return;
+      }
+      if (e.key !== 'Enter' || e.shiftKey || e.altKey || e.isComposing) return;
+      // A list carries on: the next item gets the same mark (the next number; an empty box).
+      var v = ta.value, a = ta.selectionStart;
+      if (a !== ta.selectionEnd) return;
+      var ls = v.lastIndexOf('\\n', a - 1) + 1;
+      var fences = (v.slice(0, ls).match(/^ {0,3}(\\u0060{3,}|~{3,})/gm) || []).length;
+      if (fences % 2) return; // inside a code block
+      var m = /^(\\s*)(> |[-*+] |\\d+[.)] )(\\[[ xX]\\] )?(.*)$/.exec(v.slice(ls, a));
+      if (!m) return;
+      e.preventDefault();
+      if (!m[4].trim()) { // an empty item: the list ends here
+        replaceRange(ta, ls, a, m[1], ls + m[1].length);
+        return;
+      }
+      var num = /^\\d/.test(m[2]) ? (parseInt(m[2], 10) + 1) + m[2].replace(/^\\d+/, '') : m[2];
+      var ins = '\\n' + m[1] + num + (m[3] ? '[ ] ' : '');
+      replaceRange(ta, a, a, ins, a + ins.length);
+    });
+    setTimeout(grow, 0);
+    return wrap;
   }
 
   // The signed-in user's pending comments (their review so far); null where they can't be kept.
@@ -564,18 +887,7 @@ export const MR_CLIENT_SCRIPT = `
     ta.setAttribute('aria-label', 'Comment');
     ta.dir = 'auto';
     if (opts.value) ta.value = opts.value;
-    if (typeof opts.suggest === 'string') {
-      var tools = h('div', 'ctools');
-      var sg = h('button', 'mini sugbtn');
-      sg.type = 'button';
-      sg.title = 'Insert a suggested change: the line as it is now, to edit. ' + M.hostName + ' lets the author apply it with one click.';
-      sg.innerHTML = ICON.suggest;
-      sg.appendChild(document.createTextNode('Insert suggestion'));
-      sg.addEventListener('click', function () { insertSuggestion(ta, opts.suggest); });
-      tools.appendChild(sg);
-      c.appendChild(tools);
-    }
-    c.appendChild(ta);
+    c.appendChild(mdEditor(ta, { suggest: opts.suggest }));
     if (opts.hint) c.appendChild(h('div', 'hint', opts.hint));
     var row = h('div', 'row');
     var err = h('span', 'err');
@@ -2008,7 +2320,7 @@ export const MR_CLIENT_SCRIPT = `
     ta.placeholder = 'What needs to change? (Markdown)';
     ta.setAttribute('aria-label', 'What needs to change');
     ta.dir = 'auto';
-    body.appendChild(ta);
+    body.appendChild(mdEditor(ta));
     var err = h('div', 'err');
     body.appendChild(err);
     dlg.appendChild(body);
@@ -2074,7 +2386,7 @@ export const MR_CLIENT_SCRIPT = `
     ta.placeholder = 'Summary (optional, Markdown)';
     ta.setAttribute('aria-label', 'Summary');
     ta.dir = 'auto';
-    body.appendChild(ta);
+    body.appendChild(mdEditor(ta));
     var picks = h('div', 'rvpick');
     picks.setAttribute('role', 'radiogroup');
     picks.setAttribute('aria-label', 'Your verdict');
