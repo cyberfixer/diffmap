@@ -1,6 +1,7 @@
 /**
  * GitLab-flavoured Markdown for descriptions and comments: headings, paragraphs, emphasis,
- * code, fenced code blocks, quotes, lists and task lists, tables, links and rules.
+ * code, fenced code blocks, quotes, lists and task lists, tables, links, rules, @mentions,
+ * collapsible sections (<details>) and suggested changes (```suggestion).
  *
  * Safe by construction: every character of the text is escaped, and only the markup made
  * here is HTML. Links go to http(s), mailto or a path; anything else (javascript:) stays text.
@@ -9,6 +10,14 @@
  * The same function renders a description on the server and comments in the browser
  * (its source is put in the page), so it uses nothing from outside its own body.
  */
+/** GitLab's names of the emoji diffmap knows: shown for :name: in Markdown, offered for reactions and as you type. */
+export const EMOJI: Record<string, string> = {
+  thumbsup: "👍", "+1": "👍", thumbsdown: "👎", "-1": "👎", smile: "😄", laughing: "😆", joy: "😂", slight_smile: "🙂",
+  sweat_smile: "😅", tada: "🎉", heart: "❤️", rocket: "🚀", eyes: "👀", confused: "😕", thinking: "🤔", sob: "😭",
+  white_check_mark: "✅", x: "❌", "100": "💯", fire: "🔥", pray: "🙏", clap: "👏", raised_hands: "🙌", ok_hand: "👌",
+  muscle: "💪", sparkles: "✨", bulb: "💡", warning: "⚠️", question: "❓", bug: "🐛", star: "⭐", wave: "👋",
+};
+
 export interface MarkdownLinks {
   /** GitLab's address, e.g. "https://gitlab.company.com": its merge request links open in diffmap. */
   origin?: string;
@@ -16,6 +25,8 @@ export interface MarkdownLinks {
   project?: string;
   /** diffmap's path of the project's merge requests, for `!12`, e.g. "/team/api/-/merge_requests". */
   mergeRequests?: string;
+  /** Emoji by name, for `:rocket:` (EMOJI; passed in, as the function uses nothing from outside itself). */
+  emoji?: Record<string, string>;
 }
 
 export function markdownHtml(src: string, links: MarkdownLinks = {}): string {
@@ -48,7 +59,8 @@ export function markdownHtml(src: string, links: MarkdownLinks = {}): string {
   }
 
   // ── text within a block ──
-  function inline(text: string): string {
+  /** `inLink`: the text of a link, which can't hold another (a mention). */
+  function inline(text: string, inLink = false): string {
     const held: string[] = [];
     const hold = (html: string): string => `\u0000${held.push(html) - 1}\u0000`;
     let s = text;
@@ -68,7 +80,7 @@ export function markdownHtml(src: string, links: MarkdownLinks = {}): string {
         const t = target(url);
         if (!t) return m;
         if (bang) return hold(anchor(t, `<span class="mdimg">${esc(label || "image")}</span>`, title || "Image"));
-        return hold(anchor(t, inline(label), title));
+        return hold(anchor(t, inline(label, true), title));
       });
     s = esc(s);
     // Bare web addresses.
@@ -77,6 +89,15 @@ export function markdownHtml(src: string, links: MarkdownLinks = {}): string {
       const t = target(raw);
       return t ? hold(anchor(t, url)) : url;
     });
+    // @mentions, before emphasis so a_name_like_this stays whole: to the person's GitLab page.
+    if (!inLink) s = s.replace(/(^|[^\w./@])@([A-Za-z0-9_](?:[A-Za-z0-9_.-]*[A-Za-z0-9_-])?)/g, (_m, before: string, user: string) =>
+      before + hold(origin
+        ? `<a href="${esc(origin)}/${esc(user)}" class="mdmention" target="_blank" rel="noopener noreferrer">@${esc(user)}</a>`
+        : `<span class="mdmention">@${esc(user)}</span>`));
+    // :name: of a known emoji.
+    const emoji = links.emoji || {};
+    s = s.replace(/:([a-z0-9_+-]+):/g, (m, name: string) =>
+      Object.prototype.hasOwnProperty.call(emoji, name) ? hold(`<span class="mdemoji" title=":${esc(name)}:">${esc(emoji[name])}</span>`) : m);
     s = s
       .replace(/\*\*(?=\S)([\s\S]*?\S)\*\*/g, "<strong>$1</strong>")
       .replace(/(^|[^\w])__(?=\S)([\s\S]*?\S)__(?!\w)/g, "$1<strong>$2</strong>")
@@ -119,7 +140,7 @@ export function markdownHtml(src: string, links: MarkdownLinks = {}): string {
     return out;
   };
   const startsBlock = (l: string, next: string | undefined): boolean =>
-    FENCE.test(l) || HEADING.test(l) || RULE.test(l) || QUOTE.test(l) || ITEM.test(l) || (l.includes("|") && next !== undefined && TABLE_SEP.test(next) && next.includes("-"));
+    FENCE.test(l) || /^ {0,3}<details( open)?>\s*$/i.test(l) || HEADING.test(l) || RULE.test(l) || QUOTE.test(l) || ITEM.test(l) || (l.includes("|") && next !== undefined && TABLE_SEP.test(next) && next.includes("-"));
 
   function blocks(lines: string[], depth: number): string {
     if (depth > 12) return `<p>${inline(lines.join("\n"))}</p>`;
@@ -134,8 +155,37 @@ export function markdownHtml(src: string, links: MarkdownLinks = {}): string {
         const code: string[] = [];
         for (i++; i < lines.length && !close.test(lines[i]); i++) code.push(lines[i]);
         i++;
+        // A suggested change (GitLab's ```suggestion:-0+0): the lines it puts in place of the commented ones.
+        const sug = /^suggestion(?::-(\d+)\+(\d+))?$/.exec(fence[2]);
+        if (sug) {
+          const more = Number(sug[1] || 0) + Number(sug[2] || 0);
+          const what = more ? `Suggested change, for ${more + 1} lines` : "Suggested change";
+          const body = code.length
+            ? code.map((l) => `<span class="mdsa">${esc(l) || " "}</span>`).join("")
+            : `<span class="mdsd">Removes ${more ? "these lines" : "this line"}</span>`;
+          out.push(`<div class="mdsug"><div class="mdsugh">${what}</div><pre><code>${body}</code></pre></div>`);
+          continue;
+        }
         const lang = fence[2] ? ` data-lang="${esc(fence[2])}"` : "";
         out.push(`<pre${lang}><code>${esc(code.join("\n"))}</code></pre>`);
+        continue;
+      }
+      // A collapsible section, as GitLab allows: <details>, an optional <summary>, then Markdown.
+      const det = line.match(/^ {0,3}<details( open)?>\s*$/i);
+      if (det) {
+        const inner: string[] = [];
+        let level = 1;
+        for (i++; i < lines.length; i++) {
+          if (/^ {0,3}<details( open)?>\s*$/i.test(lines[i])) level++;
+          if (/^ {0,3}<\/details>\s*$/i.test(lines[i]) && --level === 0) break;
+          inner.push(lines[i]);
+        }
+        i++;
+        let summary = "Details";
+        const at = inner.findIndex((l) => l.trim());
+        const sm = at >= 0 ? inner[at].match(/^\s*<summary>(.*)<\/summary>\s*$/i) : null;
+        if (sm) { summary = sm[1]; inner.splice(at, 1); }
+        out.push(`<details class="mddet"${det[1] ? " open" : ""}><summary>${inline(summary)}</summary>${blocks(inner, depth + 1)}</details>`);
         continue;
       }
       const heading = line.match(HEADING);

@@ -91,6 +91,12 @@ export interface MergeRequestFilters {
    * becomes approvedBy / notApprovedBy before GitLab is asked.
    */
   myApproval?: "yes" | "no";
+  /**
+   * The signed-in person's own open merge requests that wait on them: a reviewer requested
+   * changes, or threads are unresolved. The list's own button; GitLab can't filter by
+   * these, so diffmap narrows the list itself (see waitingOnMe in the server).
+   */
+  waitingOnMe?: boolean;
   /** Has all of these labels; or ["none"] / ["any"]. */
   labels?: string[];
   /** Has none of these labels. */
@@ -225,6 +231,10 @@ export interface MergeRequestSummary {
   labels: Label[];
   assignees?: UserRef[];
   reviewers?: UserRef[];
+  /** Threads that must be resolved before merging are still open (when GitLab says). */
+  unresolved?: boolean;
+  /** Reviewers who requested changes (only when diffmap asked: the "waiting on me" list). */
+  changesRequestedBy?: string[];
 }
 
 /** One page of a longer list. */
@@ -246,6 +256,15 @@ export interface LinePosition {
   path: string;
   oldLine: number | null; // line in the old file (removed or unchanged lines)
   newLine: number | null; // line in the new file (added or unchanged lines)
+  /**
+   * The version of the change the line numbers belong to, from the host (left out for a
+   * new comment: it is on the version shown). GitLab moves a comment to each new version
+   * while its line can be followed; one it can't follow keeps the commits it was written on.
+   */
+  headSha?: string;
+  baseSha?: string;
+  /** The file's name in the old version, when it was renamed. */
+  oldPath?: string;
 }
 
 /** One emoji reaction on a comment, with everyone who gave it. */
@@ -253,6 +272,16 @@ export interface Award {
   /** GitLab's emoji name, e.g. "thumbsup". */
   name: string;
   users: Person[];
+}
+
+/** A file attached to a comment, as the host keeps it. */
+export interface UploadedFile {
+  /** The file's name, for an image's alt text. */
+  alt: string;
+  /** Where it is, relative to the project, e.g. "/uploads/<secret>/shot.png". */
+  url: string;
+  /** Ready to put in a comment: "![shot](/uploads/...)" for an image, "[notes.pdf](/uploads/...)" otherwise. */
+  markdown: string;
 }
 
 export interface ReviewNote {
@@ -271,6 +300,68 @@ export interface ReviewDiscussion {
   resolvable?: boolean;
   position: LinePosition | null; // null for general MR comments
   notes: ReviewNote[];
+  /**
+   * Written on an earlier version of the change, on a line GitLab could not follow to this
+   * one: its line numbers are those of that version, not of the code shown now.
+   */
+  outdated?: boolean;
+}
+
+/**
+ * Mark the threads written on another version than `headSha` (the merge request's head
+ * now) as outdated. A thread whose position doesn't say its version is taken as current.
+ */
+export function markOutdated(discussions: ReviewDiscussion[], headSha: string): ReviewDiscussion[] {
+  for (const d of discussions) {
+    const at = d.position?.headSha;
+    if (at && headSha && at !== headSha) d.outdated = true;
+    else delete d.outdated;
+  }
+  return discussions;
+}
+
+/**
+ * What an activity event is about, for its icon: commits pushed, labels, people
+ * (assignees), reviews asked for, draft or ready, approvals, the merge request
+ * opened, closed or merged, its milestone, its title or description edited, ...
+ */
+export type ActivityKind =
+  | "commit"
+  | "label"
+  | "milestone"
+  | "state"
+  | "merge"
+  | "approval"
+  | "unapproval"
+  | "review"
+  | "assignee"
+  | "draft"
+  | "edit"
+  | "branch"
+  | "mention"
+  | "resolve"
+  | "other";
+
+/**
+ * One thing that happened to a merge request, besides comments: GitLab's system notes
+ * ("added 2 commits", "approved this merge request"...) and its label, milestone and
+ * state events.
+ */
+export interface ActivityEvent {
+  /** Unique among all of a merge request's events, e.g. "note:12", "label:7". */
+  id: string;
+  kind: ActivityKind;
+  /** Who did it; null when GitLab doesn't say. */
+  author: Person | null;
+  createdAt: string;
+  /** What happened, in GitLab's words (Markdown), e.g. "requested review from @omar". */
+  text?: string;
+  /** Labels added and removed at once. */
+  labels?: { added: Label[]; removed: Label[] };
+  /** The milestone set (`removed`: taken off). */
+  milestone?: { title: string; webUrl: string; removed: boolean };
+  /** The state it was put in: closed, reopened, merged, locked. */
+  state?: string;
 }
 
 export interface Approvals {
@@ -340,6 +431,34 @@ export interface StackEntry {
   webUrl: string;
 }
 
+/**
+ * A pending comment of the signed-in user's review: only they see it until the review is
+ * submitted, when all of them are posted at once (GitLab's draft notes).
+ */
+export interface DraftNote {
+  id: number;
+  body: string;
+  /** Where it goes: a line or a file (like a thread's position), or null for the whole merge request. */
+  position: LinePosition | null;
+  /** The thread it answers, for a pending reply. */
+  discussionId: string | null;
+  /** A reply that resolves its thread when the review is submitted. */
+  resolve: boolean;
+}
+
+/** A pending comment to add to the review. */
+export interface NewDraft {
+  body: string;
+  position?: LinePosition;
+  /** Answer this thread. */
+  discussionId?: string;
+  /** Resolve that thread when the review is submitted. */
+  resolve?: boolean;
+}
+
+/** How a review ends: comments only, an approval, or a request for changes. */
+export type ReviewVerdict = "comment" | "approve" | "request_changes";
+
 export interface NewComment {
   body: string;
   position?: LinePosition; // omit for a general MR comment
@@ -347,6 +466,29 @@ export interface NewComment {
 
 /** Raised when the host refuses a line or file comment (e.g. the line is not part of the diff). */
 export class PositionRejectedError extends Error {}
+
+/** What GitLab did with a comment's quick actions (/label, /approve...). */
+export interface QuickActionsResult {
+  /** GitLab's own words, e.g. ["Added ~bug label."]; empty when it didn't say. */
+  summary: string[];
+  /** What changed, in GitLab's names (e.g. { add_label_ids: [1] }); empty when it didn't say. */
+  changes: Record<string, unknown>;
+}
+
+/** Raised for a comment that held only quick actions: the host ran them and kept no comment. */
+export class QuickActionsOnlyError extends Error {
+  constructor(readonly result: QuickActionsResult) {
+    super("The comment held only quick actions, which were applied.");
+  }
+}
+
+/** An issue of a project, to refer to as #12. */
+export interface IssueRef {
+  iid: number;
+  title: string;
+  state: string; // opened | closed
+  webUrl: string;
+}
 
 /** Raised for a failed call to the host; `status` is the HTTP status. */
 export class HostError extends Error {
@@ -454,10 +596,26 @@ export interface MergeRequestHostPort {
   updateMergeRequest?(mr: MergeRequestInfo, edit: MergeRequestEdit): Promise<MergeRequestPeople>;
   getMergeRequest(projectPath: string, iid: number): Promise<MergeRequestInfo>;
   listDiscussions(projectPath: string, iid: number): Promise<ReviewDiscussion[]>;
+  /**
+   * Everything that happened to the merge request besides comments (commits added, labels,
+   * reviewers, approvals, closed, merged...), oldest first.
+   */
+  listActivity?(projectPath: string, iid: number): Promise<ActivityEvent[]>;
+  /** Start a thread. A comment of quick actions only raises QuickActionsOnlyError (they were run). */
   createDiscussion(mr: MergeRequestInfo, comment: NewComment): Promise<ReviewDiscussion>;
+  /** Answer a thread. A comment of quick actions only raises QuickActionsOnlyError (they were run). */
   reply(projectPath: string, iid: number, discussionId: string, body: string): Promise<ReviewNote>;
+  /**
+   * Post a comment on the whole merge request where the host runs its quick actions and
+   * says what they did. `noteId` is the comment kept, null when it held only quick actions.
+   */
+  postNote?(projectPath: string, iid: number, body: string): Promise<{ noteId: number | null; actions: QuickActionsResult | null }>;
+  /** Issues of the project matching `query` (by words in the title; a number finds that issue too). */
+  searchIssues?(projectPath: string, query: string): Promise<IssueRef[]>;
   /** Change the text of a comment (only its author may). */
   editNote?(projectPath: string, iid: number, noteId: number, body: string): Promise<ReviewNote>;
+  /** Upload a file to attach to a comment; answers how to link to it. */
+  uploadFile?(projectPath: string, name: string, type: string, bytes: Uint8Array): Promise<UploadedFile>;
   /** Delete a comment (its author, or a maintainer). */
   deleteNote?(projectPath: string, iid: number, noteId: number): Promise<void>;
   /** Give (`on`) or take back the signed-in user's reaction; answers the comment's reactions after. */
@@ -482,6 +640,19 @@ export interface MergeRequestHostPort {
    * branch) first, this one included. Just this one when it isn't stacked.
    */
   listStack?(mr: MergeRequestInfo): Promise<StackEntry[]>;
+  /** The signed-in user's pending comments (their review so far). */
+  listDrafts?(projectPath: string, iid: number): Promise<DraftNote[]>;
+  /** Add a pending comment; a line the host can't attach one to raises PositionRejectedError. */
+  createDraft?(mr: MergeRequestInfo, draft: NewDraft): Promise<DraftNote>;
+  editDraft?(projectPath: string, iid: number, id: number, body: string): Promise<DraftNote>;
+  deleteDraft?(projectPath: string, iid: number, id: number): Promise<void>;
+  /**
+   * Post every pending comment at once, with `body` (when given) as a summary, and end the
+   * review: "comment" marks the user as having reviewed, "approve" approves too, and
+   * "request_changes" blocks merging. `applied`: whether the host took the verdict (older
+   * GitLab only posts the comments).
+   */
+  submitReview?(mr: MergeRequestInfo, review: { body?: string; verdict: ReviewVerdict }): Promise<{ applied: boolean }>;
   getApprovals(projectPath: string, iid: number): Promise<Approvals>;
   approve(mr: MergeRequestInfo): Promise<Approvals>;
   unapprove(mr: MergeRequestInfo): Promise<Approvals>;
@@ -515,6 +686,11 @@ export interface RepoCachePort {
    * can't be had any more.
    */
   changesSince?(mr: MergeRequestInfo, token: string, since: ViewedAt, path: string): Promise<ChangesSince | null>;
+  /**
+   * The text of a file at a commit of the project (asked for by id when it isn't here);
+   * null when the code isn't downloaded, or the commit or the file can't be had.
+   */
+  fileAt?(mr: MergeRequestInfo, token: string, sha: string, path: string): Promise<string | null>;
 }
 
 /** The commits a review was at when a file was marked as viewed. */

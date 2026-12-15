@@ -54,6 +54,7 @@ beforeAll(async () => {
     reply: async () => { writes.push("reply"); throw new Error("must not be called"); },
     approve: async () => { writes.push("approve"); throw new Error("must not be called"); },
     unapprove: async () => { writes.push("unapprove"); throw new Error("must not be called"); },
+    uploadFile: async () => { writes.push("upload"); throw new Error("must not be called"); },
     // The lists are not looked at here.
     listProjects: async () => ({ items: [], page: 1, hasMore: false }),
     getProject: async (path) => ({ path, name: path, description: "", webUrl: "", lastActivityAt: "", repositoryBytes: null }),
@@ -139,6 +140,7 @@ describe("view-only mode (no GitLab application)", () => {
     expect(html).not.toContain('class="cbtn fcomment"'); // no "Comment" next to file names
     expect(html).toContain("Looks good"); // existing comments are still shown
     expect(html).toContain('<body class="mr tab-ov">'); // no "mr-write": line numbers are not clickable
+    expect(html).not.toContain('"uploadMax"'); // no attaching files
   });
 
   it("refuses comments, replies, approvals and label or people changes on the server too", async () => {
@@ -154,6 +156,9 @@ describe("view-only mode (no GitLab application)", () => {
       const r = await fetch(base + api + path, { method: "POST", headers: { cookie, "Content-Type": "application/json" }, body: JSON.stringify(body) });
       expect(r.status).toBe(403);
     }
+    // Nor attaching files.
+    const up = await fetch(base + api + "/uploads", { method: "POST", headers: { cookie, "X-File-Name": "a.png", "Content-Type": "image/png" }, body: "png" });
+    expect(up.status).toBe(403);
     expect(writes).toEqual([]);
     // Nor opening new merge requests.
     const made = await fetch(base + "/api/team/api/-/merge_requests", {

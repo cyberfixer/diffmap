@@ -45,6 +45,7 @@ export function readFilters(params: URLSearchParams): MergeRequestFilters {
   }
   const mine = (params.get("my_approval") ?? "").toLowerCase();
   if (mine === "yes" || mine === "no") f.myApproval = mine;
+  if ((params.get("waiting") ?? "").toLowerCase() === "me") f.waitingOnMe = true;
   const labels = (...names: string[]) =>
     [...new Set(names.flatMap((n) => params.getAll(n)).map(clean).map(special).filter((l) => l && !l.includes(",")))].slice(0, 20);
   put("labels", labels("label_name[]", "label_name", "label"));
@@ -114,6 +115,7 @@ export function filterParams(f: MergeRequestFilters): [string, string][] {
   add("updated_after", f.updatedAfter);
   add("updated_before", f.updatedBefore);
   add("my_approval", f.myApproval);
+  if (f.waitingOnMe) add("waiting", "me");
   return out;
 }
 
@@ -159,10 +161,12 @@ export function filterTokens(f: MergeRequestFilters): FilterToken[] {
  */
 export function withMe(f: MergeRequestFilters, username: string): MergeRequestFilters {
   const me = (v: string | undefined) => (v === "me" ? username : v);
-  const { myApproval, ...out } = f;
+  const { myApproval, waitingOnMe, ...out } = f;
   for (const k of ["author", "notAuthor", "assignee", "notAssignee", "reviewer", "notReviewer"] as const) if (out[k]) out[k] = me(out[k]);
   if (myApproval === "yes") out.approvedBy = username;
   if (myApproval === "no") out.notApprovedBy = username;
+  // GitLab is asked for the person's own; what waits on them is picked out afterwards.
+  if (waitingOnMe) out.author = username;
   return out;
 }
 

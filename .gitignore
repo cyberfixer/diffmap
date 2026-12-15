@@ -16,3 +16,6 @@ report.html
 examples/sample-repo/
 
 .DS_Store
+
+# working copies Claude Code makes for agents (the agents themselves, in .claude/agents/, are shared)
+.claude/worktrees/

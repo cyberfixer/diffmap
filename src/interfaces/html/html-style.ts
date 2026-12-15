@@ -146,6 +146,24 @@ export const STYLE = `
   .ovact .ok { flex:none; width:24px; height:24px; border-radius:50%; display:inline-flex; align-items:center; justify-content:center; background:var(--ok-bg); color:var(--ok-fg); }
   .ovact .ok svg { width:14px; height:14px; fill:none; stroke:currentColor; stroke-width:2.6; stroke-linecap:round; stroke-linejoin:round; }
   .ovact .thread { margin:0; max-width:none; }
+  /* The activity's filter, by its heading; and what it hides. */
+  .ovah { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-top:12px; }
+  .ovah .ovh { margin:0; }
+  .ovfilter { padding:3px 6px; border:1px solid var(--line); border-radius:4px; background:var(--panel); color:var(--fg); font:13px var(--sans); }
+  #ovact[data-show="comments"] > li.ev, #ovact[data-show="history"] > li:not(.ev) { display:none; }
+  /* Something that happened (commits pushed, labels, approvals...): a line, like GitLab's system notes. */
+  .ovact .sys { align-items:flex-start; font-size:13px; line-height:20px; }
+  .ovact .evi { flex:none; width:24px; height:24px; border:1px solid var(--line); border-radius:50%; display:inline-flex; align-items:center; justify-content:center; background:var(--panel); color:var(--muted); }
+  .ovact .evi svg { width:14px; height:14px; fill:none; stroke:currentColor; stroke-width:1.5; stroke-linecap:round; stroke-linejoin:round; }
+  .ovact .sys[data-kind="approval"] .evi { border-color:transparent; background:var(--ok-bg); color:var(--ok-fg); }
+  .ovact .sys[data-kind="unapproval"] .evi { border-color:transparent; background:var(--del-bg); color:var(--del-fg); }
+  .ovact .evb { flex:1; min-width:0; padding-top:2px; overflow-wrap:anywhere; }
+  .ovact .evh .av { margin-right:6px; vertical-align:-5px; }
+  .ovact .evx .gl-label { vertical-align:1px; }
+  .ovact .evx a, .ovact .evm { color:var(--accent); text-decoration:none; }
+  .ovact .evx code { padding:1px 4px; border-radius:4px; background:var(--hover); font:.9em var(--mono); }
+  .ovact .evmore { margin-top:4px; color:var(--fg2); }
+  .ovact .evmore ul { padding-left:18px; }
   /* A comment on code: a small window on its file, its line and the lines above it. */
   .ocode { margin:12px 16px 0; border:1px solid var(--line); border-radius:4px; overflow:hidden; background:var(--panel); }
   .och { display:flex; align-items:center; gap:10px; width:100%; min-height:34px; padding:6px 12px; border:0; background:var(--side);
@@ -167,7 +185,7 @@ export const STYLE = `
   body.mr-write .ocb .dl.del .lo:hover, body.mr-write .ocb .dl.del .ln:hover { background:var(--del-gut); color:var(--del-fg); }
   .ovact .nil { color:var(--muted); }
   #ovnew .composer { margin:0; max-width:none; }
-  #ovnew .composer .row .hbtn:not(.primary) { display:none; }
+  #ovnew .composer .row .hbtn.cbtn { display:none; }
   .ovsum { padding:14px 16px; display:flex; flex-direction:column; gap:10px; }
   .ovsum h3 { margin:0; font-size:14px; font-weight:600; color:var(--fg); }
   .ovsum .add, .ovsum .del { font-weight:600; }
@@ -263,6 +281,8 @@ export const STYLE = `
   .ovact .no svg { width:14px; height:14px; fill:none; stroke:currentColor; stroke-width:2.6; stroke-linecap:round; }
   .rqdlg .dbody { padding:16px; display:flex; flex-direction:column; gap:10px; }
   .rqdlg .dbody p { margin:0; padding:0; color:var(--muted); }
+  .rqdlg .dbody .mdprev p { margin:0 0 12px; color:var(--fg); } /* the preview reads as the comment will */
+  .rqdlg .dbody .mdprev > :last-child { margin-bottom:0; }
   .rqdlg textarea { width:100%; min-height:110px; resize:vertical; padding:8px 10px; border:1px solid var(--input); border-radius:4px;
                     background:var(--panel); color:var(--fg); font:14px/20px var(--sans); unicode-bidi:plaintext; }
   .rqdlg .err { color:var(--del-fg); font-size:13px; }
@@ -541,6 +561,46 @@ export const STYLE = `
   .thread, .composer { margin:8px 16px 12px 116px; max-width:720px; border:1px solid var(--line); border-radius:4px; background:var(--panel);
                        font:14px/20px var(--sans); color:var(--fg); cursor:auto; }
   .thread.resolved { opacity:.65; }
+  /* New commits since the page loaded. */
+  .pushbar { position:fixed; z-index:60; top:64px; left:50%; transform:translateX(-50%); display:flex; align-items:center; gap:12px;
+             max-width:min(640px, 92vw); padding:8px 8px 8px 14px; border:1px solid var(--accent); border-radius:6px; background:var(--panel);
+             box-shadow:0 4px 16px rgba(0,0,0,.18); font-size:14px; color:var(--fg); }
+  /* Unresolved threads: how many, the next one, and resolved ones out of the way. */
+  .cbar { display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; font-size:13px; color:var(--muted); }
+  .cbar .cbn { margin-right:auto; } .cbar .cbn b { color:var(--fg); font-weight:600; }
+  .cbar label { display:inline-flex; align-items:center; gap:4px; cursor:pointer; }
+  body.hide-res .thread.resolved, body.hide-res .cpane .ref.resolved, body.hide-res #ovact li:has(> .thread.resolved) { display:none; }
+  footer.status .unres { color:var(--warn-fg, var(--fg)); }
+  .thread.flash { animation:tflash 1.2s ease-out; }
+  @keyframes tflash { from { box-shadow:0 0 0 3px var(--accent); } to { box-shadow:0 0 0 3px transparent; } }
+  @media (prefers-reduced-motion: reduce) { .thread.flash { animation:none; outline:2px solid var(--accent); } }
+  /* Your review: pending comments, and the dialog that submits them. */
+  .thread.pending { border-style:dashed; border-color:var(--line-strong); }
+  .note.pending { background:var(--side); }
+  .thread .note.pending { border-top:1px dashed var(--line-strong); }
+  .pill.pend { margin-left:4px; font-size:11px; vertical-align:1px; }
+  .note.pending .nact .link { font-size:13px; }
+  .composer .row .crsv { display:flex; align-items:center; gap:4px; margin-right:auto; font-size:13px; color:var(--muted); cursor:pointer; }
+  #review .rvn { margin-left:6px; padding:0 6px; border-radius:9px; background:var(--accent); color:#fff; font-style:normal; font-size:12px; }
+  .rvpick { display:flex; flex-direction:column; gap:8px; margin:12px 0 4px; }
+  .rvopt { display:flex; align-items:flex-start; gap:8px; cursor:pointer; }
+  .rvopt input { margin-top:3px; }
+  .rvopt b { display:block; font-weight:600; }
+  .rvopt .rvwhy { display:block; font-size:13px; color:var(--muted); }
+  .rvopt:has(input:disabled) { opacity:.5; cursor:default; }
+  .rvdlg .row .rvdrop { margin-right:auto; }
+  .link.danger { color:var(--del-fg); }
+  /* Written on an earlier version: says so, and shows the code it was about then. */
+  .tout { margin:12px 16px 0; border:1px solid var(--line); border-radius:4px; overflow:hidden; }
+  .tout .toh { display:flex; align-items:center; gap:8px; padding:4px 10px; font-size:13px; color:var(--muted); background:var(--side); }
+  .tout .toh .pill { flex:none; }
+  .tout .toc { margin:0; padding:2px 0; font:12px/18px var(--mono); border-top:1px solid var(--line); overflow-x:auto; }
+  .tout .tol { display:flex; white-space:pre; }
+  .tout .tol .ton { flex:none; width:44px; padding-right:8px; text-align:right; color:var(--faint); user-select:none; }
+  .tout .tol .tot { flex:1; padding-left:8px; unicode-bidi:plaintext; }
+  .tout .tol.here { background:var(--accent-bg); }
+  .tout .tol.here .ton { box-shadow:inset 3px 0 0 var(--accent); }
+  .tout .tom { padding:4px 10px; font-size:12px; color:var(--faint); border-top:1px solid var(--line); }
   /* Comments on a file as a whole: under its name, above its code. */
   .fcs { background:var(--side); border-bottom:1px solid var(--line); }
   .fcs:empty, .fsec.shut .fcs { display:none; }
@@ -568,6 +628,17 @@ export const STYLE = `
   .md a { color:var(--accent); text-decoration:none; } .md a:hover { text-decoration:underline; }
   .md .mdimg::before { content:"🖼 "; }
   .md .mdtable { overflow:auto; }
+  /* Mentions, collapsible sections and suggested changes. */
+  .md .mdmention { padding:0 3px; border-radius:4px; background:var(--accent-bg); color:var(--accent); }
+  .md details.mddet { margin:0 0 12px; }
+  .md details.mddet > summary { cursor:pointer; font-weight:600; }
+  .md details.mddet > summary + * { margin-top:8px; }
+  .md .mdsug { margin:0 0 12px; overflow:hidden; border:1px solid var(--line); border-radius:4px; }
+  .md .mdsugh { padding:4px 10px; border-bottom:1px solid var(--line); background:var(--side); color:var(--muted); font-size:12px; font-weight:600; }
+  .md .mdsug pre { margin:0; padding:2px 0; border:0; border-radius:0; background:var(--panel); }
+  .md .mdsa { display:block; padding:0 10px; background:var(--add-bg); }
+  .md .mdsa::before { content:"+ "; color:var(--add-fg); }
+  .md .mdsd { display:block; padding:0 10px; color:var(--muted); font-style:italic; }
   .md table { border-collapse:collapse; } .md th, .md td { padding:6px 10px; border:1px solid var(--line); text-align:left; }
   .md th { background:var(--side); font-weight:600; color:var(--fg); }
   /* A comment's actions (react, edit, more), at the right of its header, like GitLab's. */
@@ -623,6 +694,50 @@ export const STYLE = `
   .composer .row { display:flex; gap:8px; align-items:center; justify-content:flex-end; }
   .composer .hint { font-size:12px; color:var(--muted); }
   .composer .err { font-size:12px; color:var(--del-fg); margin-right:auto; }
+  /* ── the comment editor, like GitLab's: Write / Preview, the toolbar, suggestions as you type ── */
+  .mded { position:relative; border:1px solid var(--input); border-radius:4px; background:var(--panel); }
+  .mded:focus-within { border-color:var(--accent); box-shadow:0 0 0 1px var(--accent); }
+  .mdhead { display:flex; flex-wrap:wrap; align-items:center; gap:2px 4px; padding:0 6px; border-bottom:1px solid var(--line); }
+  .mdtabs { display:flex; margin-right:auto; }
+  .mdtab { margin-bottom:-1px; padding:7px 10px 6px; border:0; border-bottom:2px solid transparent; background:none; color:var(--muted);
+           font:500 13px var(--sans); cursor:pointer; }
+  .mdtab:hover { color:var(--fg); }
+  .mdtab[aria-selected="true"] { color:var(--fg); border-bottom-color:var(--accent); }
+  .mdtools { display:flex; flex-wrap:wrap; align-items:center; gap:1px; padding:2px 0; }
+  .mdtools[hidden] { display:none; }
+  .mdtool { display:inline-flex; align-items:center; justify-content:center; gap:4px; min-width:28px; height:28px; padding:0 5px; border:0;
+            border-radius:4px; background:none; color:var(--muted); font:13px var(--sans); cursor:pointer; }
+  .mdtool:hover { background:var(--hover); color:var(--fg); }
+  .mdtool:focus-visible { outline:2px solid var(--accent); outline-offset:-1px; }
+  .mdtool svg { width:16px; height:16px; fill:none; stroke:currentColor; stroke-width:1.4; stroke-linecap:round; stroke-linejoin:round; }
+  .mdtool svg .dot { stroke-width:2.6; }
+  .mdtool .tg { font:700 14px/1 var(--sans); } .mdtool i.tg { font:italic 600 15px/1 Georgia, serif; } .mdtool s.tg { font-weight:600; }
+  .mdsep { width:1px; height:16px; margin:0 4px; background:var(--line); }
+  .mded textarea.mdta { display:block; width:100%; min-height:88px; max-height:420px; margin:0; padding:8px 10px; border:0; border-radius:0;
+                        box-shadow:none; outline:none; background:transparent; color:var(--fg); font:14px/20px var(--sans); resize:vertical; }
+  .mdprev { padding:8px 10px; overflow:auto; font:14px/20px var(--sans); color:var(--fg); }
+  .mdprev .mdnone { color:var(--muted); }
+  .mdhint { padding:4px 10px; border-top:1px solid var(--line); font-size:12px; color:var(--faint); }
+  .mdhint[hidden] { display:none; }
+  .mdhint .mdattach { font-size:12px; }
+  /* Files dragged over a comment box: it lights up and says what a drop does. */
+  .mded.dropping { border-color:var(--accent); box-shadow:0 0 0 2px var(--accent); }
+  .mded.dropping::after { content:"Drop files to attach them"; position:absolute; inset:0; z-index:2; display:flex; align-items:center;
+    justify-content:center; border-radius:4px; background:color-mix(in srgb, var(--accent) 12%, var(--panel)); color:var(--accent);
+    font-weight:600; pointer-events:none; }
+  .mdfile { display:none; }
+  .acmenu { position:absolute; z-index:70; min-width:220px; max-width:320px; max-height:264px; overflow:auto; margin:0; padding:4px 0;
+            list-style:none; border:1px solid var(--line-strong); border-radius:6px; background:var(--panel); box-shadow:0 6px 20px rgba(0,0,0,.18); }
+  .acmenu[hidden] { display:none; }
+  .acitem { display:flex; align-items:center; gap:8px; padding:5px 10px; font-size:13px; white-space:nowrap; cursor:pointer; }
+  .acitem:hover { background:var(--hover); }
+  .acitem[aria-selected="true"] { background:var(--accent-bg); }
+  .acitem b { overflow:hidden; text-overflow:ellipsis; font-weight:600; }
+  .acsub { overflow:hidden; text-overflow:ellipsis; color:var(--muted); }
+  .acemoji { font-size:16px; line-height:1; }
+  .acsw { flex:none; width:12px; height:12px; border-radius:3px; }
+  .acmenu.cmds { max-width:440px; }
+  .achint { flex:none; color:var(--faint); font:12px var(--mono); }
   /* ── merge request: pipeline and labels under the title, approvals, the Details panel ── */
   .title .m { display:flex; flex-wrap:wrap; align-items:center; gap:4px 10px; }
   .title .m:empty { display:none; }

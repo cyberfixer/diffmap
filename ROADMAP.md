@@ -2,11 +2,23 @@
 
 **Goal:** make code review feel as close as possible to working in an IDE, but focused on the changes, so the reviewer never gets lost.
 
-**What diffmap does today:** you give it two git refs (CLI) or open a GitLab merge request (service). It finds the changed lines, works out which function, method, class or template each line belongs to, finds who uses them, and shows it all as an interactive map: changed files as cards, callers outside the change shown in full, arrows to the exact lines. On GitLab you can comment, reply, react, edit or delete your comments, resolve threads, approve or request changes, merge (with conflicts shown), see stacked merge requests, and mark functions as viewed.
+**What diffmap does today:** you give it two git refs (CLI) or open a GitLab merge request (service). It finds the changed lines, works out which function, method, class or template each line belongs to, finds who uses them, and shows it all as an interactive map: changed files as cards, callers outside the change shown in full, arrows to the exact lines. On GitLab you can comment, reply, react, edit or delete your comments, resolve threads, keep comments pending and submit them as one review (comment, approve or request changes), see outdated comments with the code they were about, go through unresolved threads, see new comments as they come, find what waits on you as an author, merge (with conflicts shown), see stacked merge requests, and mark functions as viewed.
 
 ---
 
 ## Done
+
+### 53. Closing the review loop — DONE
+- **Outdated comments:** a thread whose position GitLab couldn't carry to the latest push keeps the commits it was written on; it is marked outdated, shown under its file's name with the code it was about then (diffmap's copy at that commit, asked for by id when it isn't there), and not on whatever line now has its number. Its lines no longer stay unfolded in today's code, and the Overview names its file, not a line.
+- **Pending reviews:** GitLab's draft notes. Start a review / Add to review next to Comment on lines, files, the whole merge request and replies (a reply can resolve its thread when posted). Pending comments show dashed where they will go, can be edited or deleted, and outlive a reload. Submit review posts them at once, with a summary, as Comment (GitLab's "reviewed"), Approve or Request changes; Discard review deletes them.
+- **Unresolved threads:** a count in the status bar and the Comments tab, Next unresolved (U), Hide resolved (remembered), a button from the merge box when they block merging, and Resolve thread with a reply.
+- **Waiting on me:** the author's own open merge requests where a reviewer requested changes or threads are unresolved; every list marks open merge requests with Changes requested and Unresolved threads.
+- **Insert suggestion:** a button in the comment box (new line comments, replies and edits on a line of the new code) that puts a ```` ```suggestion:-0+0 ```` block with the line's code at the cursor, as GitLab's does. Not yet: showing a suggestion as a change in diffmap, and Apply suggestion (the author applies it in GitLab).
+- **Comment editor like GitLab's:** Write / Preview, a Markdown toolbar with GitLab's shortcuts (undoable), lists that carry on with Enter, a box that grows, and suggestions as you type (@ people, : emoji, ~ labels), in every box that takes a comment. Markdown now shows @mentions, :emoji:, <details> sections and suggested changes. Then (54, built in parallel by three agents and merged):
+- **Quick actions** (`/`) listed as you type, with their arguments suggested; GitLab runs them (general comments through the Notes API, which answers 202 with a summary for commands only), and the page shows the summary and reloads what changed. **`!` merge requests, `#` issues, `%` milestones** as you type.
+- **Attach files:** paperclip, drop, paste; uploaded through diffmap to GitLab's `POST /projects/:id/uploads`, 10 MB a file, sending held until uploads finish.
+- **All the activity** in the Overview: system notes and the resource label, milestone and state events, in one timeline with the comments, GitLab's activity filter, and live updates.
+- **Live:** an open page asks for the threads every 30 s while in view: new threads and replies, edits, reactions and resolved states show without a reload; a push since the page loaded is said once, with Reload.
 
 ### 52. Delete a project's code from the dashboard — DONE
 - **Delete** on each row of "Code on disk" (admins only, after a confirmation) removes that project's copy from disk at once, instead of waiting for `CACHE_MAX_GB` to push it out.
@@ -261,6 +273,8 @@
 ## Needs a real test
 
 - The service against a real GitLab (sign-in, comments, approve, progress screen on a big project).
+- Against a real GitLab: a quick-actions-only reply or line comment on the discussions API (taken as done on GitLab's 400 `commands_only` / note "can't be blank" answer), the Notes API's 202 body, `/due` on merge requests; uploads through a proxy with a lower body limit; the wording of system notes the activity's icons rely on, and older GitLab writing "merged"/"closed" both as a note and a state event (one is dropped).
+- Pending reviews against a real GitLab: `bulk_publish` with `reviewer_state: "reviewed"` (and how an older GitLab answers it), draft replies that resolve their thread, and `blocking_discussions_resolved` in the merge request list (Waiting on me relies on it for unresolved threads).
 - `ci/diffmap-index.gitlab-ci.yml` in a real pipeline.
 - Real `scip-java` (Java, Kotlin) and `scip-clang` indexes; so far only scip-typescript and rust-analyzer were run for real.
 

@@ -1,6 +1,8 @@
 import { mapLimit } from "../../application/map-limit.js";
 import {
   HostError,
+  type ActivityEvent,
+  type ActivityKind,
   type Award,
   PositionRejectedError,
   type Approvals,
@@ -32,7 +34,16 @@ import {
   type MergeState,
   type ReviewerState,
   type StackEntry,
+  type DraftNote,
+  type LinePosition,
+  type NewDraft,
+  type ReviewVerdict,
+  type UploadedFile,
+  type IssueRef,
+  QuickActionsOnlyError,
+  type QuickActionsResult,
 } from "../../application/ports/merge-request.port.js";
+import { quickActionLines } from "../../application/quick-actions.js";
 
 type Fetch = typeof fetch;
 
@@ -48,9 +59,28 @@ interface GlNote {
   system: boolean;
   resolved?: boolean;
   resolvable?: boolean;
-  position?: { new_path?: string; old_path?: string; new_line?: number | null; old_line?: number | null } | null;
+  position?: {
+    new_path?: string;
+    old_path?: string;
+    new_line?: number | null;
+    old_line?: number | null;
+    head_sha?: string | null;
+    base_sha?: string | null;
+  } | null;
 }
 interface GlDiscussion { id: string; notes: GlNote[] }
+/** GitLab's resource events: labels, milestone and state changes (no system notes are written for those). */
+interface GlLabelEvent { id: number; user: GlUser | null; created_at: string; label: GlLabel | null; action: string }
+interface GlMilestoneEvent { id: number; user: GlUser | null; created_at: string; milestone: GlMilestone | null; action: string }
+interface GlStateEvent { id: number; user: GlUser | null; created_at: string; state: string }
+/** A pending comment (GitLab's draft note); `position` has every field null when it's on the whole merge request. */
+interface GlDraft {
+  id: number;
+  note: string;
+  discussion_id?: string | null;
+  resolve_discussion?: boolean;
+  position?: (NonNullable<GlNote["position"]> & { position_type?: string | null }) | null;
+}
 interface GlAward { id: number; name: string; user: GlUser }
 /** A page of a merge request's comments with their reactions, from GitLab's GraphQL API. */
 interface GqlNotes {
@@ -103,6 +133,8 @@ interface GlMergeRequest {
   target_project_id?: number;
   /** "team/api!42" in `full`. */
   references?: { full?: string };
+  /** False while threads that block merging are unresolved. */
+  blocking_discussions_resolved?: boolean;
 }
 interface GlGroup {
   full_path: string;
@@ -277,6 +309,7 @@ const toMergeRequestSummary = (m: GlMergeRequest): MergeRequestSummary => ({
   labels: (m.labels ?? []).map(toLabel),
   assignees: (m.assignees ?? []).map(userRef),
   reviewers: (m.reviewers ?? []).map(userRef),
+  ...(m.state === "opened" && m.blocking_discussions_resolved === false ? { unresolved: true } : {}),
 });
 
 function toDiscussion(d: GlDiscussion): ReviewDiscussion | null {
@@ -288,9 +321,157 @@ function toDiscussion(d: GlDiscussion): ReviewDiscussion | null {
     resolved: notes.some((n) => n.resolvable) && notes.filter((n) => n.resolvable).every((n) => n.resolved),
     resolvable: notes.some((n) => n.resolvable),
     position: p
-      ? { path: p.new_path ?? p.old_path ?? "", oldLine: p.old_line ?? null, newLine: p.new_line ?? null }
+      ? {
+          path: p.new_path ?? p.old_path ?? "",
+          oldLine: p.old_line ?? null,
+          newLine: p.new_line ?? null,
+          ...(p.head_sha ? { headSha: p.head_sha } : {}),
+          ...(p.base_sha ? { baseSha: p.base_sha } : {}),
+          ...(p.old_path && p.old_path !== p.new_path ? { oldPath: p.old_path } : {}),
+        }
       : null,
     notes: notes.map(toNote),
+  };
+}
+
+function toDraft(d: GlDraft): DraftNote {
+  const p = d.position;
+  const path = p?.new_path ?? p?.old_path ?? null;
+  return {
+    id: d.id,
+    body: d.note,
+    position: p && path
+      ? {
+          path,
+          oldLine: p.old_line ?? null,
+          newLine: p.new_line ?? null,
+          ...(p.head_sha ? { headSha: p.head_sha } : {}),
+          ...(p.base_sha ? { baseSha: p.base_sha } : {}),
+          ...(p.old_path && p.old_path !== p.new_path ? { oldPath: p.old_path } : {}),
+        }
+      : null,
+    discussionId: d.discussion_id || null,
+    resolve: !!d.resolve_discussion,
+  };
+}
+
+/** What each of GitLab's system notes is about, by its first words (GitLab's wording since 9.x). */
+const SYSTEM_KINDS: [RegExp, ActivityKind][] = [
+  [/^added \d+ (new )?commits?\b/, "commit"],
+  [/^approved this merge request/, "approval"],
+  [/^(unapproved this merge request|revoked approval)/, "unapproval"],
+  [/^(requested review|removed review request|requested re-?review|requested changes|reset approvals)/, "review"],
+  [/^(assigned to|unassigned|reassigned)/, "assignee"],
+  [/^(marked (this merge request )?as (\*\*)?(draft|ready)|(un)?marked as a \*\*work in progress)/i, "draft"],
+  [/^(changed (the )?description|changed title|changed (the )?target branch)/, "edit"],
+  [/^(enabled an automatic merge|aborted the automatic merge|canceled the automatic merge|cancelled the automatic merge|set this merge request to auto-merge)/, "merge"],
+  [/^(merged|closed|reopened|locked|unlocked)\b/, "state"],
+  [/^(added|removed) (~|.*\blabels?\b)/, "label"],
+  [/^(changed|removed) milestone/, "milestone"],
+  [/^mentioned in /, "mention"],
+  [/^resolved all (threads|discussions)/, "resolve"],
+  [/^(created|deleted|restored) (the )?(source )?branch/, "branch"],
+];
+
+const ENTITIES: Record<string, string> = { lt: "<", gt: ">", quot: '"', "#39": "'", "#x27": "'", amp: "&" };
+
+/**
+ * A system note's text as Markdown. GitLab writes the commits of "added 2 commits" as an
+ * HTML list (escaped), and a title change with its inline-diff marks ({-old-} {+new+}).
+ * The link to compare with the previous version goes: it is one of GitLab's own pages.
+ */
+export function systemNoteText(body: string): string {
+  return body
+    .replace(/<\/?ul>/g, "\n")
+    .replace(/<li>([\s\S]*?)<\/li>/g, (_m, item: string) => `\n- ${item.trim()}`)
+    .replace(/^- ([0-9a-f]{7,40}(?:\.\.\.[0-9a-f]{7,40})?) - /gm, "- `$1` - ")
+    .replace(/\s*\[Compare with previous version\]\([^)]*\)\s*$/, "")
+    // Struck out what the title lost; the spaces stay outside, for Markdown to see the marks.
+    .replace(/\{-(\s*)([\s\S]*?)(\s*)-\}/g, (_m, a: string, t: string, b: string) => (t ? `${a}~~${t}~~${b}` : a + b))
+    .replace(/\{\+([\s\S]*?)\+\}/g, "$1")
+    .replace(/&(lt|gt|quot|#39|#x27|amp);/g, (_m, e: string) => ENTITIES[e])
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+function systemNoteEvent(n: GlNote): ActivityEvent {
+  const text = systemNoteText(n.body);
+  return {
+    id: `note:${n.id}`,
+    kind: SYSTEM_KINDS.find(([re]) => re.test(text))?.[1] ?? "other",
+    author: person(n.author),
+    createdAt: n.created_at,
+    text,
+  };
+}
+
+/** Labels added and removed by one person at one moment: one event, as GitLab shows them. */
+function labelEvents(list: GlLabelEvent[]): ActivityEvent[] {
+  const out = new Map<string, ActivityEvent & { labels: { added: Label[]; removed: Label[] } }>();
+  for (const e of list) {
+    if (!e.label) continue; // a label deleted since
+    const key = `${e.user?.username ?? ""} ${e.created_at}`;
+    let ev = out.get(key);
+    if (!ev) {
+      ev = { id: `label:${e.id}`, kind: "label", author: e.user ? person(e.user) : null, createdAt: e.created_at, labels: { added: [], removed: [] } };
+      out.set(key, ev);
+    }
+    (e.action === "remove" ? ev.labels.removed : ev.labels.added).push(toLabel(e.label));
+  }
+  return [...out.values()];
+}
+
+const milestoneEvent = (e: GlMilestoneEvent): ActivityEvent | null =>
+  e.milestone
+    ? {
+        id: `milestone:${e.id}`,
+        kind: "milestone",
+        author: e.user ? person(e.user) : null,
+        createdAt: e.created_at,
+        milestone: { title: e.milestone.title, webUrl: e.milestone.web_url ?? "", removed: e.action === "remove" },
+      }
+    : null;
+
+const stateEvent = (e: GlStateEvent): ActivityEvent => ({
+  id: `state:${e.id}`,
+  kind: "state",
+  author: e.user ? person(e.user) : null,
+  createdAt: e.created_at,
+  state: e.state,
+});
+
+const timeOf = (iso: string): number => Date.parse(iso) || 0;
+
+/**
+ * One list, oldest first. Older GitLab wrote "merged" or "closed" as a system note as well
+ * as a state event: the state event saying the same, by the same person then, goes.
+ */
+export function activityTimeline(notes: ActivityEvent[], others: ActivityEvent[]): ActivityEvent[] {
+  const said = notes.filter((n) => n.kind === "state");
+  const same = (e: ActivityEvent): boolean =>
+    e.kind === "state" &&
+    said.some((n) =>
+      (n.text ?? "").split(/\s/)[0] === e.state &&
+      n.author?.username === e.author?.username &&
+      Math.abs(timeOf(n.createdAt) - timeOf(e.createdAt)) < 60_000);
+  return [...notes, ...others.filter((e) => !same(e))]
+    .map((e, i) => ({ e, i }))
+    .sort((a, b) => timeOf(a.e.createdAt) - timeOf(b.e.createdAt) || a.i - b.i)
+    .map((x) => x.e);
+}
+
+/** Where a new comment goes in GitLab's terms: a line, or (both lines null) a file as a whole. */
+function diffPosition(mr: MergeRequestInfo, p: LinePosition): Record<string, unknown> {
+  return {
+    // Both lines null: a comment on the file as a whole (GitLab 16.4 and newer; older ones answer 400).
+    position_type: p.oldLine === null && p.newLine === null ? "file" : "text",
+    base_sha: mr.diffRefs.baseSha,
+    start_sha: mr.diffRefs.startSha,
+    head_sha: mr.diffRefs.headSha,
+    old_path: p.path,
+    new_path: p.path,
+    ...(p.oldLine !== null ? { old_line: p.oldLine } : {}),
+    ...(p.newLine !== null ? { new_line: p.newLine } : {}),
   };
 }
 
@@ -352,6 +533,61 @@ const toStackEntry = (m: GlMergeRequest): StackEntry => ({
   webUrl: m.web_url,
 });
 
+/** GitLab's answer to a note with quick actions; the notes API answers 202 and no `id` when it kept no note. */
+interface GlNoteCommands { id?: number; commands_changes?: Record<string, unknown> | null; summary?: string[] | string | null }
+interface GlIssue { iid: number; title: string; state: string; web_url: string }
+
+const toIssue = (i: GlIssue): IssueRef => ({ iid: i.iid, title: i.title, state: i.state, webUrl: i.web_url });
+
+/** What GitLab said its quick actions did, when its answer says (null when it says nothing of them). */
+function commandsOf(n: GlNoteCommands | null | undefined): QuickActionsResult | null {
+  if (!n || (n.commands_changes === undefined && n.summary === undefined)) return null;
+  const summary = Array.isArray(n.summary) ? n.summary.map(String) : typeof n.summary === "string" && n.summary ? [n.summary] : [];
+  return { summary, changes: n.commands_changes ?? {} };
+}
+
+/** GitLab's own words in a failed call: its "message" (as GitLab wrote it, before JSON). */
+function hostText(err: HostError): string {
+  const raw = err.message.replace(/^[\s\S]*?failed \(\d+\): /, "");
+  try {
+    const m = (JSON.parse(raw) as { message?: unknown }).message;
+    if (typeof m === "string") return m;
+    if (m !== undefined) return JSON.stringify(m);
+  } catch {
+    /* not JSON, or cut short: undo its escapes roughly */
+  }
+  return raw.replace(/\\(["\\])/g, "$1");
+}
+
+/** The texts in a list of GitLab's error hash, e.g. commands_only in `Note {:commands_only=>["Added ~bug label."]}`. */
+function errorList(text: string, key: string): string[] | null {
+  const m = new RegExp(`\\b${key}"?\\s*(?:=>|:)\\s*\\[((?:"(?:[^"\\\\]|\\\\.)*"|[^\\]"])*)\\]`).exec(text);
+  return m ? [...m[1].matchAll(/"((?:[^"\\]|\\.)*)"/g)].map((x) => x[1].replace(/\\(.)/g, "$1")) : null;
+}
+
+/**
+ * The quick actions GitLab ran for a comment that held nothing else, read from the 400 it
+ * answers: it runs them, keeps no comment, and the discussions API then refuses the empty
+ * comment, saying "Note {:commands_only=>[...]}" (what they did), or "Note {:note=>["can't
+ * be blank"]}" where it checks the note again. Null for any other error.
+ */
+export function quickActionsRefusal(err: unknown, body: string): QuickActionsResult | null {
+  if (!(err instanceof HostError) || err.status !== 400 || !quickActionLines(body).length) return null;
+  const text = hostText(err);
+  if (errorList(text, "commands") || /Failed to apply commands/i.test(text)) return null;
+  const only = errorList(text, "commands_only");
+  if (only) return { summary: only, changes: {} };
+  if (errorList(text, "note")?.some((t) => /can.t be blank/.test(t))) return { summary: [], changes: {} };
+  return null;
+}
+
+/** Why a quick action failed, in GitLab's words (e.g. "Could not apply approve command."). */
+function quickActionsFailure(err: HostError): string {
+  const text = hostText(err);
+  const said = [...(errorList(text, "commands_only") ?? []), ...(errorList(text, "commands") ?? [])];
+  return (said.length ? said.join(" ") : text.replace(/^\d{3} [A-Za-z ]+ - /, "")).slice(0, 300);
+}
+
 /** Why GitLab refused a merge, said for people. */
 const MERGE_REFUSED: Record<number, string> = {
   401: "You aren't allowed to merge into this branch.",
@@ -360,6 +596,27 @@ const MERGE_REFUSED: Record<number, string> = {
   409: "New commits were pushed since you opened this page. Reload it, look at the new changes, then merge.",
   422: "GitLab couldn't merge it. Try again, or merge in GitLab to see why.",
 };
+
+/** What to tell the person when GitLab refuses an upload, with GitLab's own reason when it gave one. */
+const UPLOAD_REFUSED: Record<number, (reason: string) => string> = {
+  400: (r) => `GitLab refused the file${r ? `: ${r}` : "."}`,
+  403: () => "GitLab didn't let you upload files to this project.",
+  413: () => "The file is bigger than this GitLab takes.",
+  422: (r) => `GitLab refused the file${r ? `: ${r}` : "."}`,
+};
+
+/** The reason in a GitLab error body ({"message": ...} or {"error": ...}), short; "" when there is none. */
+export function glMessage(text: string): string {
+  try {
+    const j = JSON.parse(text) as { message?: unknown; error?: unknown };
+    const m = j.message ?? j.error;
+    const s = typeof m === "string" ? m : m ? JSON.stringify(m) : "";
+    // "400 Bad request - file is missing": the status is said elsewhere.
+    return s.replace(/^\d{3}\s+[\w ]+?(\s+-\s+|$)/, "").replace(/[\u0000-\u001f]/g, " ").trim().slice(0, 200);
+  } catch {
+    return "";
+  }
+}
 
 /** Reactions grouped by emoji, in the order each emoji was first given. */
 export function groupAwards(list: { name: string; user: GlUser | null }[]): Award[] {
@@ -891,6 +1148,35 @@ export class GitLabClient implements MergeRequestHostPort {
   }
 
   /**
+   * Everything that happened besides comments: system notes, and the label, milestone and
+   * state events (newer GitLab writes no notes for those). A source GitLab can't answer
+   * (an older version: 404) is left out; only when none answers does this fail.
+   */
+  async listActivity(projectPath: string, iid: number): Promise<ActivityEvent[]> {
+    const at = this.mrPath(projectPath, iid);
+    const results = await Promise.allSettled([
+      this.everyPage<GlNote>(`${at}/notes?sort=asc&order_by=created_at`).then((l) => l.filter((n) => n.system).map(systemNoteEvent)),
+      this.everyPage<GlLabelEvent>(`${at}/resource_label_events`).then(labelEvents),
+      this.everyPage<GlMilestoneEvent>(`${at}/resource_milestone_events`).then((l) => l.flatMap((e) => milestoneEvent(e) ?? [])),
+      this.everyPage<GlStateEvent>(`${at}/resource_state_events`).then((l) => l.map(stateEvent)),
+    ]);
+    if (results.every((r) => r.status === "rejected")) throw (results[0] as PromiseRejectedResult).reason;
+    const [notes, ...others] = results.map((r) => (r.status === "fulfilled" ? r.value : []));
+    return activityTimeline(notes, others.flat());
+  }
+
+  /** Every item of a list, 100 a page (at most 50 pages). */
+  private async everyPage<T>(path: string): Promise<T[]> {
+    const out: T[] = [];
+    for (let page = 1; page <= 50; page++) {
+      const batch = await this.call<T[]>("GET", `${path}${path.includes("?") ? "&" : "?"}per_page=100&page=${page}`);
+      out.push(...batch);
+      if (batch.length < 100) break;
+    }
+    return out;
+  }
+
+  /**
    * Reactions on a merge request's comments: all at once from GraphQL, or, where
    * GitLab can't answer that (older versions), one comment at a time. Reactions
    * that can't be read are left out rather than failing the page.
@@ -953,6 +1239,31 @@ export class GitLabClient implements MergeRequestHostPort {
     await this.call("DELETE", `${this.mrPath(projectPath, iid)}/notes/${noteId}`);
   }
 
+  /**
+   * A file for a comment, uploaded to the project (POST /projects/:id/uploads, the form
+   * field "file"). GitLab answers the Markdown that links to it, ready to insert.
+   */
+  async uploadFile(projectPath: string, name: string, type: string, bytes: Uint8Array): Promise<UploadedFile> {
+    const path = `/projects/${encodeURIComponent(projectPath)}/uploads`;
+    const form = new FormData();
+    form.append("file", new Blob([new Uint8Array(bytes)], { type }), name);
+    // Not through request(): that one sends JSON. fetch sets the multipart Content-Type itself.
+    const res = await this.fetchImpl(`${this.baseUrl.replace(/\/$/, "")}/api/v4${path}`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${await this.token()}`, Accept: "application/json" },
+      body: form,
+    });
+    const text = await res.text().catch(() => "");
+    if (!res.ok) {
+      const why = `GitLab POST ${path} failed (${res.status}): ${text.slice(0, 300)}`;
+      throw new HostError(why, res.status, UPLOAD_REFUSED[res.status]?.(glMessage(text)));
+    }
+    const j = JSON.parse(text) as { alt?: string; url?: string; markdown?: string };
+    if (!j.url) throw new HostError(`GitLab POST ${path} answered no url`, 502, "GitLab didn't say where it put the file.");
+    const alt = j.alt ?? name;
+    return { alt, url: j.url, markdown: j.markdown || `${/^image\//.test(type) ? "!" : ""}[${alt}](${j.url})` };
+  }
+
   async resolveDiscussion(projectPath: string, iid: number, discussionId: string, resolved: boolean): Promise<ReviewDiscussion> {
     const d = await this.call<GlDiscussion>(
       "PUT",
@@ -964,36 +1275,73 @@ export class GitLabClient implements MergeRequestHostPort {
   async createDiscussion(mr: MergeRequestInfo, comment: NewComment): Promise<ReviewDiscussion> {
     const p = comment.position;
     const body: Record<string, unknown> = { body: comment.body };
-    if (p) {
-      body.position = {
-        // Both lines null: a comment on the file as a whole (GitLab 16.4 and newer; older ones answer 400).
-        position_type: p.oldLine === null && p.newLine === null ? "file" : "text",
-        base_sha: mr.diffRefs.baseSha,
-        start_sha: mr.diffRefs.startSha,
-        head_sha: mr.diffRefs.headSha,
-        old_path: p.path,
-        new_path: p.path,
-        ...(p.oldLine !== null ? { old_line: p.oldLine } : {}),
-        ...(p.newLine !== null ? { new_line: p.newLine } : {}),
-      };
-    }
+    if (p) body.position = diffPosition(mr, p);
+    let d: GlDiscussion & GlNoteCommands;
     try {
-      const d = await this.call<GlDiscussion>("POST", `${this.mrPath(mr.projectPath, mr.iid)}/discussions`, body);
-      return toDiscussion(d)!;
+      d = await this.call<GlDiscussion & GlNoteCommands>("POST", `${this.mrPath(mr.projectPath, mr.iid)}/discussions`, body);
     } catch (err) {
+      // Only quick actions: GitLab ran them and refuses the empty comment that is left.
+      const done = quickActionsRefusal(err, comment.body);
+      if (done) throw new QuickActionsOnlyError(done);
       // GitLab answers 400 when the line (or, on old versions, a file) cannot carry a diff comment.
       if (p && err instanceof HostError && err.status === 400) throw new PositionRejectedError(err.message);
       throw err;
     }
+    if (!Array.isArray(d?.notes)) throw new QuickActionsOnlyError(commandsOf(d) ?? { summary: [], changes: {} });
+    return toDiscussion(d)!;
   }
 
   async reply(projectPath: string, iid: number, discussionId: string, body: string): Promise<ReviewNote> {
-    const n = await this.call<GlNote>(
-      "POST",
-      `${this.mrPath(projectPath, iid)}/discussions/${encodeURIComponent(discussionId)}/notes`,
-      { body },
-    );
+    let n: GlNote & GlNoteCommands;
+    try {
+      n = await this.call<GlNote & GlNoteCommands>(
+        "POST",
+        `${this.mrPath(projectPath, iid)}/discussions/${encodeURIComponent(discussionId)}/notes`,
+        { body },
+      );
+    } catch (err) {
+      const done = quickActionsRefusal(err, body);
+      if (done) throw new QuickActionsOnlyError(done);
+      throw err;
+    }
+    if (typeof n?.id !== "number") throw new QuickActionsOnlyError(commandsOf(n) ?? { summary: [], changes: {} });
     return toNote(n);
+  }
+
+  /**
+   * A comment on the whole merge request through the notes API, which runs its quick actions:
+   * for a comment of only those GitLab keeps no note and answers 202 with what they did.
+   */
+  async postNote(projectPath: string, iid: number, body: string): Promise<{ noteId: number | null; actions: QuickActionsResult | null }> {
+    let n: GlNoteCommands;
+    try {
+      n = await this.call<GlNoteCommands>("POST", `${this.mrPath(projectPath, iid)}/notes`, { body });
+    } catch (err) {
+      const done = quickActionsRefusal(err, body);
+      if (done) return { noteId: null, actions: done };
+      // A quick action GitLab couldn't apply (no right to approve, an unknown label...): say its words.
+      if (err instanceof HostError && err.status === 400 && quickActionLines(body).length) {
+        throw new HostError(err.message, 400, `GitLab didn't apply the quick actions: ${quickActionsFailure(err)}`);
+      }
+      throw err;
+    }
+    return { noteId: typeof n?.id === "number" ? n.id : null, actions: commandsOf(n) };
+  }
+
+  async searchIssues(projectPath: string, query: string): Promise<IssueRef[]> {
+    const project = `/projects/${encodeURIComponent(projectPath)}`;
+    const q = new URLSearchParams({ per_page: "10", order_by: "updated_at", ...(query ? { search: query } : {}) });
+    // A project with issues turned off, or hidden from the user, has none to offer.
+    const none = <T>(fallback: T) => (err: unknown): T => {
+      if (err instanceof HostError && (err.status === 403 || err.status === 404)) return fallback;
+      throw err;
+    };
+    const [exact, found] = await Promise.all([
+      /^\d+$/.test(query) ? this.call<GlIssue>("GET", `${project}/issues/${Number(query)}`).catch(none(null)) : null,
+      this.call<GlIssue[]>("GET", `${project}/issues?${q}`).catch(none([] as GlIssue[])),
+    ]);
+    const list = [...(exact ? [exact] : []), ...found.filter((i) => i.iid !== exact?.iid)];
+    return list.slice(0, 10).map(toIssue);
   }
 
   async getMergeState(projectPath: string, iid: number): Promise<MergeState> {
@@ -1042,19 +1390,22 @@ export class GitLabClient implements MergeRequestHostPort {
     if (me.id && !reviewers.some((r) => r.username === me.username)) {
       await this.call("PUT", path, { reviewer_ids: [...reviewers.map((r) => r.id), me.id] });
     }
-    let draft: { id: number };
-    try {
-      draft = await this.call<{ id: number }>("POST", `${path}/draft_notes`, { note: body });
-    } catch (err) {
-      // A GitLab without draft notes: the comment still goes in, as a plain one.
-      if (!(err instanceof HostError && err.status === 404)) throw err;
-      await this.createDiscussion(mr, { body });
-      return { applied: false };
+    let draft: { id: number } | null = null;
+    if (body) {
+      try {
+        draft = await this.call<{ id: number }>("POST", `${path}/draft_notes`, { note: body });
+      } catch (err) {
+        // A GitLab without draft notes: the comment still goes in, as a plain one.
+        if (!(err instanceof HostError && err.status === 404)) throw err;
+        await this.createDiscussion(mr, { body });
+        return { applied: false };
+      }
     }
     try {
+      // Publishes the rest of the user's pending comments with it: they are this review's.
       await this.call("POST", `${path}/draft_notes/bulk_publish`, { reviewer_state: "requested_changes" });
     } catch (err) {
-      await this.call("DELETE", `${path}/draft_notes/${draft.id}`).catch(() => {});
+      if (draft) await this.call("DELETE", `${path}/draft_notes/${draft.id}`).catch(() => {});
       throw err;
     }
     const states = await this.reviewerStates(mr.projectPath, mr.iid).catch((): ReviewerState[] => []);
@@ -1118,6 +1469,61 @@ export class GitLabClient implements MergeRequestHostPort {
       required: a.approvals_required ?? 0,
       left: a.approvals_left ?? 0,
     };
+  }
+
+  async listDrafts(projectPath: string, iid: number): Promise<DraftNote[]> {
+    const list = await this.call<GlDraft[]>("GET", `${this.mrPath(projectPath, iid)}/draft_notes?per_page=100`);
+    return list.map(toDraft);
+  }
+
+  async createDraft(mr: MergeRequestInfo, d: NewDraft): Promise<DraftNote> {
+    const body: Record<string, unknown> = { note: d.body };
+    if (d.position) body.position = diffPosition(mr, d.position);
+    if (d.discussionId) body.in_reply_to_discussion_id = d.discussionId;
+    if (d.resolve) body.resolve_discussion = true;
+    try {
+      return toDraft(await this.call<GlDraft>("POST", `${this.mrPath(mr.projectPath, mr.iid)}/draft_notes`, body));
+    } catch (err) {
+      if (d.position && err instanceof HostError && err.status === 400) throw new PositionRejectedError(err.message);
+      throw err;
+    }
+  }
+
+  async editDraft(projectPath: string, iid: number, id: number, body: string): Promise<DraftNote> {
+    return toDraft(await this.call<GlDraft>("PUT", `${this.mrPath(projectPath, iid)}/draft_notes/${id}`, { note: body }));
+  }
+
+  async deleteDraft(projectPath: string, iid: number, id: number): Promise<void> {
+    await this.call("DELETE", `${this.mrPath(projectPath, iid)}/draft_notes/${id}`);
+  }
+
+  /**
+   * Submit the review: the summary goes in as one more pending comment, then GitLab posts
+   * them all. "comment" asks GitLab to show the user as having reviewed (only reviewers
+   * have that state; a GitLab without it just posts); "approve" approves after.
+   */
+  async submitReview(mr: MergeRequestInfo, review: { body?: string; verdict: ReviewVerdict }): Promise<{ applied: boolean }> {
+    if (review.verdict === "request_changes") return this.requestChanges(mr, review.body ?? "");
+    const path = this.mrPath(mr.projectPath, mr.iid);
+    const summary = review.body ? await this.call<{ id: number }>("POST", `${path}/draft_notes`, { note: review.body }) : null;
+    let applied = true;
+    try {
+      if (review.verdict === "comment") {
+        await this.call("POST", `${path}/draft_notes/bulk_publish`, { reviewer_state: "reviewed" }).catch(async (err: unknown) => {
+          // Not a reviewer, or a GitLab that doesn't know the state: post them all the same.
+          if (!(err instanceof HostError && (err.status === 400 || err.status === 422))) throw err;
+          applied = false;
+          await this.call("POST", `${path}/draft_notes/bulk_publish`, {});
+        });
+      } else {
+        await this.call("POST", `${path}/draft_notes/bulk_publish`, {});
+      }
+    } catch (err) {
+      if (summary) await this.call("DELETE", `${path}/draft_notes/${summary.id}`).catch(() => {});
+      throw err;
+    }
+    if (review.verdict === "approve") await this.approve(mr);
+    return { applied };
   }
 
   async approve(mr: MergeRequestInfo): Promise<Approvals> {

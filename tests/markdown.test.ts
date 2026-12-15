@@ -49,6 +49,38 @@ describe("Markdown of descriptions and comments", () => {
     );
   });
 
+  it("links @mentions to the person, and leaves e-mail addresses alone", () => {
+    expect(md("Thanks @sara_k, and @omar.h. Mail a@b.test")).toBe(
+      '<p>Thanks <a href="https://gitlab.test/sara_k" class="mdmention" target="_blank" rel="noopener noreferrer">@sara_k</a>, and ' +
+        '<a href="https://gitlab.test/omar.h" class="mdmention" target="_blank" rel="noopener noreferrer">@omar.h</a>. Mail a@b.test</p>',
+    );
+    expect(markdownHtml("hi @ali")).toBe('<p>hi <span class="mdmention">@ali</span></p>');
+    expect(md("`@not` [@x](https://x.test)")).not.toContain("mdmention");
+  });
+
+  it("shows known :emoji: and leaves the rest as typed", () => {
+    expect(markdownHtml("Ship it :rocket: at 10:30:00 :nope:", { emoji: { rocket: "🚀" } })).toBe(
+      '<p>Ship it <span class="mdemoji" title=":rocket:">🚀</span> at 10:30:00 :nope:</p>',
+    );
+    expect(md("`:rocket:`")).toBe("<p><code>:rocket:</code></p>");
+  });
+
+  it("renders collapsible sections", () => {
+    expect(md("<details>\n<summary>Logs **here**</summary>\n\n- one\n\n</details>\nafter")).toBe(
+      '<details class="mddet"><summary>Logs <strong>here</strong></summary><ul><li>one</li></ul></details><p>after</p>',
+    );
+    expect(md("<details open>\nonly text\n</details>")).toBe('<details class="mddet" open><summary>Details</summary><p>only text</p></details>');
+  });
+
+  it("shows a suggested change as the lines it puts in", () => {
+    expect(md("Try:\n```suggestion:-0+0\n  return <b>;\n```")).toBe(
+      '<p>Try:</p><div class="mdsug"><div class="mdsugh">Suggested change</div><pre><code><span class="mdsa">  return &lt;b&gt;;</span></code></pre></div>',
+    );
+    expect(md("```suggestion:-1+1\n```")).toBe(
+      '<div class="mdsug"><div class="mdsugh">Suggested change, for 3 lines</div><pre><code><span class="mdsd">Removes these lines</span></code></pre></div>',
+    );
+  });
+
   it("can be put in a page as code: it needs nothing from outside itself", () => {
     const again = new Function(`return ${markdownHtml.toString()}`)() as typeof markdownHtml;
     expect(again("**a** !1", LINKS)).toBe(md("**a** !1"));

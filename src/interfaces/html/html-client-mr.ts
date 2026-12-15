@@ -7,7 +7,8 @@
  * Talks to the diffmap server, which calls GitLab as the signed-in user.
  * Kept free of template-literal syntax so it can live in a TS string.
  */
-import { markdownHtml } from "./markdown.js";
+import { EMOJI, markdownHtml } from "./markdown.js";
+import { QUICK_ACTIONS } from "../../application/quick-actions.js";
 
 export const MR_CLIENT_SCRIPT = `
 (function () {
@@ -121,12 +122,7 @@ export const MR_CLIENT_SCRIPT = `
   }
 
   // GitLab's names for emoji, and the ones offered in the picker.
-  var EMOJI = {
-    thumbsup: '👍', '+1': '👍', thumbsdown: '👎', '-1': '👎', smile: '😄', laughing: '😆', joy: '😂', slight_smile: '🙂',
-    sweat_smile: '😅', tada: '🎉', heart: '❤️', rocket: '🚀', eyes: '👀', confused: '😕', thinking: '🤔', sob: '😭',
-    white_check_mark: '✅', x: '❌', '100': '💯', fire: '🔥', pray: '🙏', clap: '👏', raised_hands: '🙌', ok_hand: '👌',
-    muscle: '💪', sparkles: '✨', bulb: '💡', warning: '⚠️', question: '❓', bug: '🐛', star: '⭐', wave: '👋'
-  };
+  var EMOJI = ${JSON.stringify(EMOJI)};
   var PICK = ['thumbsup', 'thumbsdown', 'smile', 'laughing', 'joy', 'tada', 'heart', 'rocket', 'eyes', 'confused',
     'thinking', 'sweat_smile', 'white_check_mark', 'x', '100', 'fire', 'pray', 'clap', 'raised_hands', 'ok_hand',
     'muscle', 'sparkles', 'bulb', 'warning', 'question', 'bug', 'star', 'wave'];
@@ -336,6 +332,7 @@ export const MR_CLIENT_SCRIPT = `
     var c = composer({
       label: 'Save changes',
       value: rec.n.body,
+      suggest: rec.d ? suggestFor(rec.d.position, rec.d.outdated) : null,
       submit: function (body) { return send('PUT', '/notes/' + rec.n.id, { body: body }); },
       done: function (note) {
         rec.n.body = note.body;
@@ -395,6 +392,7 @@ export const MR_CLIENT_SCRIPT = `
       t.title = d.resolved ? 'Resolved' : '';
     });
     rec.rsv.forEach(function (b) { b.textContent = d.resolved ? 'Reopen thread' : 'Resolve thread'; });
+    showUnresolved();
     var first = d.notes[0] && notesById[d.notes[0].id];
     if (first) redraw(first); // its ✓ icon
   }
@@ -417,13 +415,57 @@ export const MR_CLIENT_SCRIPT = `
     });
   }
 
+  /** Where an outdated thread was written: the commit, file and line of that earlier version. */
+  function thenAt(d) {
+    var p = d.position;
+    if (onFile(p)) return null;
+    return p.newLine !== null
+      ? { sha: p.headSha, path: p.path, line: p.newLine }
+      : { sha: p.baseSha, path: p.oldPath || p.path, line: p.oldLine };
+  }
+  var oldCode = {}; // thread id -> the request for its code then (a thread can show twice)
+  /** "Outdated", and the code the thread was written on, as it was then. */
+  function outdatedBox(d) {
+    var box = h('div', 'tout'), at = thenAt(d), hd = h('div', 'toh');
+    hd.appendChild(h('span', 'pill', 'Outdated'));
+    hd.appendChild(h('span', '', d.newer
+      ? (at ? 'On line ' + at.line + ' of a newer version, pushed after this page loaded. Reload to see it.' : 'On this file in a newer version, pushed after this page loaded.')
+      : at
+        ? 'On line ' + at.line + ' of an earlier version. The code has changed since.'
+        : 'On this file in an earlier version. The file has changed since.'));
+    box.appendChild(hd);
+    if (!at || !at.sha) return box;
+    if (!oldCode[d.id]) {
+      oldCode[d.id] = fetch(M.apiBase + '/code?sha=' + encodeURIComponent(at.sha) + '&path=' + encodeURIComponent(at.path) + '&line=' + at.line,
+        { credentials: 'same-origin' }).then(function (r) { return r.ok ? r.json() : {}; }).catch(function () { return {}; });
+    }
+    oldCode[d.id].then(function (c) {
+      if (!c || !c.lines || !c.lines.length) {
+        box.appendChild(h('div', 'tom', 'The code of that version is not available here.'));
+        return;
+      }
+      var pre = h('div', 'toc');
+      c.lines.forEach(function (text, i) {
+        var n = c.start + i, row = h('div', 'tol' + (n === at.line ? ' here' : ''));
+        row.appendChild(h('span', 'ton', String(n)));
+        row.appendChild(h('span', 'tot', text || ' '));
+        pre.appendChild(row);
+      });
+      box.appendChild(pre);
+    });
+    return box;
+  }
+
   function threadEl(d) {
     var rec = threadsById[d.id];
     if (!rec) rec = threadsById[d.id] = { d: d, els: [], rsv: [] };
-    var t = h('div', 'thread');
+    var t = h('div', 'thread' + (d.outdated ? ' outdated' : ''));
     t.dataset.id = d.id;
+    if (d.outdated && d.position) t.appendChild(outdatedBox(d));
     rec.els.push(t);
     d.notes.forEach(function (n) { t.appendChild(noteEl(n, d)); });
+    // Your pending replies to it (shown in each copy of the thread).
+    if (draftsById) Object.keys(draftsById).forEach(function (k) { if (draftsById[k].dr.discussionId === d.id) t.appendChild(draftEl(draftsById[k].dr)); });
     if (!M.readOnly) { // view mode: read the thread, answer on the host
       var foot = h('div', 'tfoot');
       var rb = h('button', 'link', 'Reply…');
@@ -431,15 +473,31 @@ export const MR_CLIENT_SCRIPT = `
       rb.addEventListener('click', function () {
         var c = composer({
           label: 'Reply',
-          submit: function (body) { return post('/discussions/' + encodeURIComponent(d.id) + '/notes', { body: body }); },
+          resolve: d.resolvable && !d.resolved,
+          suggest: suggestFor(d.position, d.outdated),
+          submit: function (body, andResolve) {
+            return post('/discussions/' + encodeURIComponent(d.id) + '/notes', { body: body }).then(function (note) {
+              if (!andResolve) return note;
+              // Answered and settled in one step: the reply is kept even if resolving fails.
+              return send('POST', '/discussions/' + encodeURIComponent(d.id) + '/resolve', { resolved: true }).then(function (r) {
+                d.resolved = r.resolved;
+                return note;
+              }, function (e) { toast(e.message); return note; });
+            });
+          },
           done: function (note) {
             d.notes.push(note);
             t.insertBefore(noteEl(note, d), c);
             addNote(d, note, t);
             c.replaceWith(foot);
+            paintResolved(d);
             indexThreads();
           },
-          cancel: function () { c.replaceWith(foot); }
+          draft: function (body, andResolve) {
+            return post('/drafts', { body: body, discussionId: d.id, resolve: andResolve });
+          },
+          drafted: function (r) { c.replaceWith(foot); addDraft(r.draft); },
+          cancel: function () { c.replaceWith(foot); paintResolved(d); } // quick actions only may still have resolved it
         });
         foot.replaceWith(c);
         c.querySelector('textarea').focus();
@@ -459,6 +517,584 @@ export const MR_CLIENT_SCRIPT = `
   }
 
   /** A comment box. opts: label, hint, value, submit(body) -> Promise, done(result), cancel(). */
+  // ── suggested changes: a block the author can apply in GitLab ──
+  /**
+   * The code of the line a comment is on, for "Insert suggestion": only a line of the new
+   * version shown here (GitLab applies suggestions there), not a removed line, a file, or
+   * a thread written on another version.
+   */
+  function suggestFor(p, outdated) {
+    if (!p || outdated || onFile(p) || p.newLine === null) return null;
+    var row = rowFor(p);
+    var tx = row && row.querySelector('.tx');
+    return tx ? tx.textContent : null;
+  }
+  // ── the comment editor, like GitLab's: Write and Preview, a Markdown toolbar with its
+  // shortcuts, lists that carry on with Enter, and suggestions as you type (@ people,
+  // : emoji, ~ labels). Every box that takes a comment uses it. ──
+  function mdIcon(paths) { return '<svg aria-hidden="true" viewBox="0 0 16 16" width="16" height="16">' + paths + '</svg>'; }
+  var TOOL_ICON = {
+    suggest: mdIcon('<path d="M3 4.5h6M3 8h4"></path><path d="M10.5 6.5l3 3-3 3"></path><path d="M3 11.5h7.5"></path>'),
+    bold: '<b class="tg">B</b>',
+    italic: '<i class="tg">I</i>',
+    strike: '<s class="tg">S</s>',
+    quote: mdIcon('<path d="M6 4.5h8M6 8h8M6 11.5h6"></path><path d="M2.75 3.5v9"></path>'),
+    code: mdIcon('<path d="M5.5 4.5L2 8l3.5 3.5M10.5 4.5L14 8l-3.5 3.5"></path>'),
+    link: mdIcon('<path d="M6.8 9.2a2.6 2.6 0 0 0 3.7 0l2.2-2.2a2.6 2.6 0 0 0-3.7-3.7l-.8.8"></path><path d="M9.2 6.8a2.6 2.6 0 0 0-3.7 0L3.3 9a2.6 2.6 0 0 0 3.7 3.7l.8-.8"></path>'),
+    ul: mdIcon('<path d="M6 4h8M6 8h8M6 12h8"></path><path class="dot" d="M2.5 4h.01M2.5 8h.01M2.5 12h.01"></path>'),
+    ol: mdIcon('<path d="M6.5 4h7.5M6.5 8h7.5M6.5 12h7.5"></path><path d="M2.2 2.9l1-.5v3M2 8.6c.3-.5 1.6-.5 1.6.3 0 .7-1.6 1.2-1.6 1.8h1.7"></path>'),
+    task: mdIcon('<rect x="2" y="2.5" width="4" height="4" rx=".8"></rect><path d="M2.4 11.4l1.1 1.1 2-2.3M8.5 4.5h5.5M8.5 11.5h5.5"></path>'),
+    table: mdIcon('<rect x="2" y="3" width="12" height="10" rx="1"></rect><path d="M2 6.5h12M2 10h12M6.5 3v10"></path>'),
+    details: mdIcon('<path d="M2.5 4.5l2 2 2-2"></path><path d="M9 5.5h4.5M2.5 10h11M2.5 13h8"></path>'),
+    attach: mdIcon('<path d="M13 7.6l-5.3 5.3a3.2 3.2 0 0 1-4.6-4.6l5.6-5.6a2.1 2.1 0 0 1 3 3l-5.5 5.5a1 1 0 0 1-1.5-1.5l5-5"></path>')
+  };
+  var MAC = /Mac|iPhone|iPad/.test(navigator.platform || '');
+  var MOD = MAC ? '⌘' : 'Ctrl+';
+
+  /** Put text in place of start..end and select selA..selB, keeping the browser's undo where it can. */
+  function replaceRange(ta, start, end, text, selA, selB) {
+    ta.focus();
+    ta.setSelectionRange(start, end);
+    var want = ta.value.slice(0, start) + text + ta.value.slice(end);
+    if (typeof document.execCommand === 'function') {
+      try { document.execCommand(text ? 'insertText' : 'delete', false, text); } catch (e) { /* set below */ }
+    }
+    if (ta.value !== want) ta.value = want; // no undo there, but the right text
+    ta.setSelectionRange(selA, selB === undefined ? selA : selB);
+    ta.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+  /** Bold, italic and the like: marks round the selection (or a word to type over); again takes them off. */
+  function wrapSel(ta, pre, post, placeholder) {
+    var a = ta.selectionStart, b = ta.selectionEnd, v = ta.value, sel = v.slice(a, b);
+    if (v.slice(a - pre.length, a) === pre && v.slice(b, b + post.length) === post) {
+      replaceRange(ta, a - pre.length, b + post.length, sel, a - pre.length, b - pre.length);
+      return;
+    }
+    if (sel.length > pre.length + post.length && sel.indexOf(pre) === 0 && sel.slice(sel.length - post.length) === post) {
+      var inner = sel.slice(pre.length, sel.length - post.length);
+      replaceRange(ta, a, b, inner, a, a + inner.length);
+      return;
+    }
+    var text = sel || placeholder;
+    replaceRange(ta, a, b, pre + text + post, a + pre.length, a + pre.length + text.length);
+  }
+  /** A block (a table, a code block...) on lines of its own; sel is what to select in it. */
+  function insertBlock(ta, text, selFrom, selTo, blankAround) {
+    var a = ta.selectionStart, b = ta.selectionEnd, v = ta.value;
+    var before = v.slice(0, a), after = v.slice(b);
+    var lead = !before || /\\n\\n$/.test(before) ? '' : /\\n$/.test(before) ? (blankAround ? '\\n' : '') : (blankAround ? '\\n\\n' : '\\n');
+    var tail = !after ? '' : /^\\n/.test(after) ? '' : '\\n';
+    replaceRange(ta, a, b, lead + text + tail, a + lead.length + selFrom, a + lead.length + selTo);
+  }
+  var LIST_MARK = /^(\\s*)(> ?|[-*+] \\[[ xX]\\] |[-*+] |\\d+[.)] )/;
+  /** Quote, bulleted, numbered and task lists: on each line of the selection; again takes them off. */
+  function prefixLines(ta, kind) {
+    var v = ta.value, a = ta.selectionStart, b = ta.selectionEnd;
+    var s = v.lastIndexOf('\\n', a - 1) + 1;
+    var e = v.indexOf('\\n', b > a && v.charAt(b - 1) === '\\n' ? b - 1 : b);
+    if (e < 0) e = v.length;
+    var lines = v.slice(s, e).split('\\n');
+    var is = {
+      quote: /^\\s*> ?/, ul: /^\\s*[-*+] (?!\\[[ xX]\\] )/, ol: /^\\s*\\d+[.)] /, task: /^\\s*[-*+] \\[[ xX]\\] /
+    }[kind];
+    var all = lines.every(function (l) { return is.test(l); });
+    var n = 0;
+    var out = lines.map(function (l) {
+      if (all) return l.replace(is, function (m) { return m.match(/^\\s*/)[0]; });
+      if (kind === 'quote') return '> ' + l;
+      var m = l.match(LIST_MARK), indent = m ? m[1] : l.match(/^\\s*/)[0];
+      var bare = m && !/^>/.test(m[2]) ? l.slice(m[0].length) : l.slice(indent.length);
+      if (!bare && lines.length > 1) return l;
+      n++;
+      return indent + (kind === 'ul' ? '- ' : kind === 'ol' ? n + '. ' : '- [ ] ') + bare;
+    }).join('\\n');
+    if (a === b) replaceRange(ta, s, e, out, s + out.length);
+    else replaceRange(ta, s, e, out, s, s + out.length);
+  }
+  var FENCE3 = '\\u0060\\u0060\\u0060';
+  var TOOLS = [
+    { k: 'bold', t: 'Bold', key: 'b', run: function (ta) { wrapSel(ta, '**', '**', 'bold text'); } },
+    { k: 'italic', t: 'Italic', key: 'i', run: function (ta) { wrapSel(ta, '_', '_', 'italic text'); } },
+    { k: 'strike', t: 'Strikethrough', key: 'X', run: function (ta) { wrapSel(ta, '~~', '~~', 'strikethrough'); } },
+    { k: 'quote', t: 'Insert a quote', run: function (ta) { prefixLines(ta, 'quote'); } },
+    { k: 'code', t: 'Insert code', key: 'e', run: function (ta) {
+      var sel = ta.value.slice(ta.selectionStart, ta.selectionEnd);
+      if (sel.indexOf('\\n') < 0 && (sel || ta.value.charAt(ta.selectionStart - 1) !== '\\n' && ta.selectionStart > 0)) wrapSel(ta, '\\u0060', '\\u0060', 'code');
+      else insertBlock(ta, FENCE3 + '\\n' + sel + '\\n' + FENCE3, 4, 4 + sel.length);
+    } },
+    { k: 'link', t: 'Add a link', key: 'k', run: function (ta) {
+      var a = ta.selectionStart, b = ta.selectionEnd, sel = ta.value.slice(a, b);
+      if (/^https?:\\/\\/\\S+$/.test(sel)) replaceRange(ta, a, b, '[text](' + sel + ')', a + 1, a + 5);
+      else replaceRange(ta, a, b, '[' + sel + '](url)', a + sel.length + 3, a + sel.length + 6);
+    } },
+    { k: 'ul', t: 'Add a bullet list', run: function (ta) { prefixLines(ta, 'ul'); } },
+    { k: 'ol', t: 'Add a numbered list', run: function (ta) { prefixLines(ta, 'ol'); } },
+    { k: 'task', t: 'Add a checklist', run: function (ta) { prefixLines(ta, 'task'); } },
+    { k: 'details', t: 'Add a collapsible section', run: function (ta) {
+      var sel = ta.value.slice(ta.selectionStart, ta.selectionEnd), open = '<details>\\n<summary>';
+      var text = open + 'Click to expand</summary>\\n\\n' + sel + '\\n\\n</details>';
+      insertBlock(ta, text, open.length, open.length + 15, true);
+    } },
+    { k: 'table', t: 'Add a table', run: function (ta) {
+      insertBlock(ta, '| header | header |\\n| ------ | ------ |\\n| cell | cell |\\n| cell | cell |', 2, 8, true);
+    } }
+  ];
+
+  /** The paperclip: pick files to attach (shown only where diffmap can upload them). */
+  var ATTACH_TOOL = { k: 'attach', t: 'Attach a file or image', run: function (ta) {
+    var f = ta.parentNode.querySelector('.mdfile');
+    if (f) f.click();
+  } };
+
+  // ── attaching files: the paperclip, files dropped on the box, an image pasted ──
+  // Each file goes to GitLab through diffmap. Meanwhile "{Uploading name…}" holds its place
+  // in the text; then it becomes GitLab's Markdown for the file, or goes if the upload fails.
+  /** Send one file; answers what GitLab said: { markdown, url, alt }. */
+  function uploadFile(file, name) {
+    return fetch(M.apiBase + '/uploads', {
+      method: 'POST',
+      credentials: 'same-origin',
+      // X-File-Name is also how diffmap knows the request comes from its own page (see the server).
+      headers: { 'Content-Type': file.type || 'application/octet-stream', 'X-File-Name': encodeURIComponent(name) },
+      body: file
+    }).then(function (r) {
+      return r.json().catch(function () { return {}; }).then(function (j) {
+        if (r.status === 401) throw new Error('Your sign-in has expired. Reload the page to sign in again.');
+        if (!r.ok || !j.markdown) throw new Error(j.error || ('Could not attach ' + name + ' (' + r.status + ').'));
+        return j;
+      });
+    }, function () { throw new Error('Could not attach ' + name + ': diffmap could not be reached.'); });
+  }
+  function sizeText(n) { return n >= 1048576 ? Math.round(n / 104857.6) / 10 + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB'; }
+  /** Put text in place of "old", wherever it is now (the person may have typed meanwhile), keeping their cursor. */
+  function swapText(ta, old, text) {
+    var at = ta.value.indexOf(old);
+    if (at < 0) return; // they deleted it
+    var d = text.length - old.length;
+    function moved(p) { return p >= at + old.length ? p + d : p > at ? at + text.length : p; }
+    var a = moved(ta.selectionStart), b = moved(ta.selectionEnd);
+    if (document.activeElement === ta) { replaceRange(ta, at, at + old.length, text, a, b); return; }
+    ta.value = ta.value.slice(0, at) + text + ta.value.slice(at + old.length); // not where they are typing: don't take the focus
+    ta.setSelectionRange(a, b);
+    ta.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+  /** A failed upload: said under the box (its .err), else in a toast; '' clears it. */
+  function attachError(ta, msg) {
+    var wrap = ta.parentNode, e = wrap.parentNode ? wrap.parentNode.querySelector('.err') : null;
+    if (e && !wrap.contains(e)) e.textContent = msg;
+    else if (msg) toast(msg);
+  }
+  function attachFiles(ta, files) {
+    var wrap = ta.parentNode, big = [], ok = [];
+    [].forEach.call(files || [], function (f) { (f.size > M.uploadMax ? big : ok).push(f); });
+    attachError(ta, big.length ? big.map(function (f) { return f.name; }).join(', ') + (big.length === 1 ? ' is' : ' are') +
+      ' too big: files up to ' + sizeText(M.uploadMax) + ' can be attached.' : '');
+    ok.forEach(function (file, i) {
+      var name = file.name || 'image.png', mark = '{Uploading ' + name + '…}';
+      for (var n = 2; ta.value.indexOf(mark) >= 0; n++) mark = '{Uploading ' + name + ' (' + n + ')…}';
+      var a = ta.selectionStart, ins = mark + (i < ok.length - 1 ? '\\n' : '');
+      replaceRange(ta, a, ta.selectionEnd, ins, a + ins.length);
+      ta.uploading = (ta.uploading || 0) + 1;
+      wrap.classList.add('uploading');
+      uploadFile(file, name).then(function (j) { swapText(ta, mark, j.markdown); }, function (e) {
+        swapText(ta, mark, '');
+        attachError(ta, e.message);
+      }).then(function () {
+        if (!--ta.uploading) wrap.classList.remove('uploading');
+      });
+    });
+  }
+  /** Sending waits for the box's uploads: true (and says so) while some are still going. */
+  function stillUploading(ta, err) {
+    if (!ta.uploading) return false;
+    var msg = 'Wait for the files to finish uploading, then send.';
+    if (err) err.textContent = msg; else toast(msg);
+    return true;
+  }
+
+  /** A suggestion block holding the line's code where the cursor is, the cursor after the code. */
+  function insertSuggestion(ta, code) {
+    var open = FENCE3 + 'suggestion:-0+0\\n';
+    insertBlock(ta, open + code + '\\n' + FENCE3, open.length + code.length, open.length + code.length);
+  }
+
+  // ── suggestions as you type ──
+  function knownPeople() {
+    var seen = {}, out = [];
+    [M.author].concat(M.participants || [], M.reviewers || [], M.assignees || []).forEach(function (u) {
+      if (u && u.username && !seen[u.username] && !mine(u)) { seen[u.username] = true; out.push(u); }
+    });
+    return out;
+  }
+  var memberAsks = {}, labelAsk = null;
+  function askMembers(q) {
+    if (!memberAsks[q]) {
+      memberAsks[q] = fetch(M.apiBase + '/members?q=' + encodeURIComponent(q), { credentials: 'same-origin' })
+        .then(function (r) { return r.ok ? r.json() : {}; }).then(function (j) { return j.users || []; }, function () { return []; });
+    }
+    return memberAsks[q];
+  }
+  function askLabels() {
+    if (!labelAsk) {
+      labelAsk = fetch(M.apiBase + '/labels', { credentials: 'same-origin' })
+        .then(function (r) { return r.ok ? r.json() : {}; }).then(function (j) { return j.labels || M.labels || []; }, function () { return M.labels || []; });
+    }
+    return labelAsk;
+  }
+  var milestoneAsk = null, refAsks = {};
+  function askMilestones() {
+    if (!milestoneAsk) {
+      milestoneAsk = fetch(M.apiBase + '/milestones', { credentials: 'same-origin' })
+        .then(function (r) { return r.ok ? r.json() : {}; }).then(function (j) { return j.milestones || []; }, function () { return []; });
+    }
+    return milestoneAsk;
+  }
+  /** The project's merge requests ('merge_requests', for !) or issues ('issues', for #) matching q. */
+  function askRefs(what, q) {
+    var k = what + ' ' + q;
+    if (!refAsks[k]) {
+      refAsks[k] = fetch(M.apiBase + '/' + what + '?q=' + encodeURIComponent(q), { credentials: 'same-origin' })
+        .then(function (r) { return r.ok ? r.json() : {}; })
+        .then(function (j) { return j.mergeRequests || j.issues || []; }, function () { return []; });
+    }
+    return refAsks[k];
+  }
+  /** %title, or %"title" when it holds more than letters, digits, _ and - (or only digits, which GitLab reads as a number). */
+  function milestoneRef(t) { return '%' + (/^[\\w-]+$/.test(t) && !/^\\d+$/.test(t) ? t : '"' + t + '"'); }
+  // GitLab's quick actions for merge requests: { name, hint, text, aliases }.
+  var QUICK_ACTIONS = ${JSON.stringify(QUICK_ACTIONS).replace(/</g, "\\u003c")};
+  /** The quick actions in a comment, e.g. ['label', 'assign']: lines that start with one, outside code blocks. */
+  function actionNames(body) {
+    var known = {}, out = [], fence = false;
+    QUICK_ACTIONS.forEach(function (a) { [a.name].concat(a.aliases || []).forEach(function (n) { known[n] = a.name; }); });
+    String(body || '').split('\\n').forEach(function (l) {
+      if (/^ {0,3}(\\u0060{3,}|~{3,})/.test(l)) { fence = !fence; return; }
+      var m = !fence && /^\\/([a-z_]+)(\\s|$)/.exec(l);
+      if (m && known[m[1]]) out.push(known[m[1]]);
+    });
+    return out;
+  }
+  /** Where the cursor is in a textarea, in pixels from its top left (for the list of suggestions). */
+  function caretAt(ta) {
+    var cs = window.getComputedStyle(ta), m = h('div');
+    ['boxSizing', 'width', 'fontFamily', 'fontSize', 'fontWeight', 'lineHeight', 'letterSpacing', 'paddingTop', 'paddingRight',
+      'paddingBottom', 'paddingLeft', 'borderTopWidth', 'borderRightWidth', 'borderBottomWidth', 'borderLeftWidth', 'tabSize'
+    ].forEach(function (k) { m.style[k] = cs[k]; });
+    m.style.position = 'absolute'; m.style.visibility = 'hidden'; m.style.whiteSpace = 'pre-wrap'; m.style.overflowWrap = 'break-word';
+    m.style.top = '0'; m.style.left = '-9999px';
+    m.textContent = ta.value.slice(0, ta.selectionStart);
+    var mark = h('span', '', '\\u200b');
+    m.appendChild(mark);
+    document.body.appendChild(m);
+    var at = { x: mark.offsetLeft - ta.scrollLeft, y: mark.offsetTop + mark.offsetHeight - ta.scrollTop };
+    m.remove();
+    return at;
+  }
+  function autocomplete(ta, wrap) {
+    var menu = h('ul', 'acmenu');
+    menu.setAttribute('role', 'listbox');
+    menu.hidden = true;
+    wrap.appendChild(menu);
+    var items = [], at = 0, tok = null, seq = 0;
+    function close() { menu.hidden = true; items = []; tok = null; }
+    function tokenAt() {
+      if (ta.selectionStart !== ta.selectionEnd) return null;
+      var a = ta.selectionStart, before = ta.value.slice(0, a), ls = before.lastIndexOf('\\n') + 1;
+      // A quick action: / at the start of a line, outside a code block.
+      var c = /^\\/(\\w*)$/.exec(before.slice(ls));
+      if (c) {
+        if ((before.slice(0, ls).match(/^ {0,3}(\\u0060{3,}|~{3,})/gm) || []).length % 2) return null;
+        return { kind: '/', q: c[1], start: ls, end: a };
+      }
+      var m = /(^|[\\s(\\[])([@:~%!#])([\\w.+-]*)$/.exec(before);
+      if (!m || (m[2] === ':' && m[3].length < 2)) return null;
+      // The quick action of the line, if any: /unassign @ offers the assignees there are.
+      var cmd = /^\\/([a-z_]+)\\s/.exec(before.slice(ls));
+      return { kind: m[2], q: m[3], start: a - m[3].length - 1, end: a, cmd: cmd ? cmd[1] : '' };
+    }
+    function show(list, max) {
+      items = list.slice(0, max || 8);
+      if (!items.length) { menu.hidden = true; return; }
+      at = 0;
+      menu.textContent = '';
+      menu.classList.toggle('cmds', !!(tok && tok.kind === '/'));
+      items.forEach(function (it, i) {
+        var li = h('li', 'acitem');
+        li.setAttribute('role', 'option');
+        if (it.user && window.diffmapBadges) li.appendChild(window.diffmapBadges.avatar(it.user, 'sm'));
+        if (it.emoji) li.appendChild(h('span', 'acemoji', it.emoji));
+        if (it.color) { var sw = h('span', 'acsw'); sw.style.background = it.color; li.appendChild(sw); }
+        li.appendChild(h('b', '', it.main));
+        if (it.hint) li.appendChild(h('span', 'achint', it.hint));
+        if (it.sub) li.appendChild(h('span', 'acsub', it.sub));
+        li.addEventListener('mousedown', function (e) { e.preventDefault(); pick(i); });
+        menu.appendChild(li);
+      });
+      mark();
+      var c = caretAt(ta);
+      menu.style.left = Math.max(0, Math.min(ta.offsetLeft + c.x, ta.offsetLeft + ta.clientWidth - 260)) + 'px';
+      menu.style.top = (ta.offsetTop + Math.min(c.y, ta.clientHeight) + 4) + 'px';
+      menu.hidden = false;
+    }
+    function mark() {
+      [].forEach.call(menu.children, function (li, i) { li.setAttribute('aria-selected', String(i === at)); });
+    }
+    function pick(i) {
+      var it = items[i], t = tok;
+      close();
+      if (it && t) replaceRange(ta, t.start, t.end, it.insert, t.start + it.insert.length);
+    }
+    function has(s, q) { return String(s || '').toLowerCase().indexOf(q) >= 0; }
+    function update() {
+      tok = tokenAt();
+      if (!tok) { close(); return; }
+      var q = tok.q.toLowerCase(), my = ++seq, kind = tok.kind;
+      if (kind === '/') {
+        // Names that start with what was typed first, then those that have it; picking one
+        // writes its sign (@, ~, %...) after it, so the next list comes up at once.
+        var starts = [], within = [];
+        QUICK_ACTIONS.forEach(function (c) {
+          var all = [c.name].concat(c.aliases || []);
+          if (all.some(function (n) { return n.indexOf(q) === 0; })) starts.push(c);
+          else if (all.some(function (n) { return n.indexOf(q) > 0; })) within.push(c);
+        });
+        show(starts.concat(within).map(function (c) {
+          var sign = /^[@~%!:]/.test(c.hint) ? c.hint.charAt(0) : '';
+          return { main: '/' + c.name, hint: c.hint, sub: c.text, insert: '/' + c.name + ' ' + sign };
+        }), 40);
+        return;
+      }
+      if (kind === '@') {
+        var person = function (u) { return { user: u, main: u.name, sub: '@' + u.username, insert: '@' + u.username + ' ' }; };
+        // After /unassign or /unassign_reviewer: the people who are assignees or reviewers now.
+        var now = tok.cmd === 'unassign' ? M.assignees : /^(unassign_reviewer|remove_reviewer)$/.test(tok.cmd) ? M.reviewers : null;
+        if (now) {
+          show((now || []).filter(function (u) { return has(u.username, q) || has(u.name, q); }).map(person));
+          return;
+        }
+        var local = knownPeople().filter(function (u) { return has(u.username, q) || has(u.name, q); });
+        show(local.map(person));
+        if (q) askMembers(q).then(function (found) {
+          if (my !== seq) return;
+          var seen = {};
+          show(local.concat(found).filter(function (u) {
+            if (seen[u.username] || mine(u)) return false;
+            return (seen[u.username] = true);
+          }).map(person));
+        });
+      } else if (kind === ':') {
+        var names = Object.keys(EMOJI), first = names.filter(function (n) { return n.indexOf(q) === 0; });
+        show(first.concat(names.filter(function (n) { return n.indexOf(q) > 0; })).map(function (n) {
+          return { emoji: EMOJI[n], main: ':' + n + ':', insert: ':' + n + ': ' };
+        }));
+      } else if (kind === '~') {
+        // After /unlabel: the labels it has.
+        (/^(unlabel|remove_label)$/.test(tok.cmd) ? Promise.resolve(M.labels || []) : askLabels()).then(function (labels) {
+          if (my !== seq) return;
+          show(labels.filter(function (l) { return has(l.name, q); }).map(function (l) {
+            return { color: l.color, main: l.name, insert: '~' + (/[\\s~"]/.test(l.name) ? '"' + l.name + '"' : l.name) + ' ' };
+          }));
+        });
+      } else if (kind === '%') {
+        askMilestones().then(function (list) {
+          if (my !== seq) return;
+          show(list.filter(function (m) { return has(m.title, q); }).map(function (m) {
+            return { main: m.title, sub: m.dueDate ? 'due ' + m.dueDate : '', insert: milestoneRef(m.title) + ' ' };
+          }));
+        });
+      } else {
+        // ! a merge request, # an issue: by number or by words of the title, from GitLab.
+        askRefs(kind === '!' ? 'merge_requests' : 'issues', tok.q).then(function (list) {
+          if (my !== seq) return;
+          show(list.map(function (x) {
+            var st = x.state === 'opened' ? (x.draft ? 'draft' : '') : x.state;
+            return { main: kind + x.iid, sub: x.title + (st ? ' · ' + st : ''), insert: kind + x.iid + ' ' };
+          }));
+        });
+      }
+    }
+    ta.addEventListener('input', update);
+    ta.addEventListener('click', update);
+    ta.addEventListener('blur', function () { setTimeout(close, 150); });
+    ta.addEventListener('keydown', function (e) {
+      if (menu.hidden || !items.length) return;
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        at = (at + (e.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length;
+        mark();
+        var cur = menu.children[at]; // a long list (quick actions) scrolls to it
+        if (cur && cur.scrollIntoView) cur.scrollIntoView({ block: 'nearest' });
+      } else if ((e.key === 'Enter' || e.key === 'Tab') && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+        pick(at);
+      } else if (e.key === 'Escape') {
+        close();
+        e.stopPropagation();
+      } else return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+    });
+  }
+
+  /**
+   * Make a textarea a comment editor: Write / Preview, the toolbar (and Insert suggestion
+   * when opts.suggest holds the line's code), shortcuts, lists that carry on, a box that
+   * grows with its text, and suggestions as you type. Answers the element to put in its place.
+   */
+  function mdEditor(ta, opts) {
+    opts = opts || {};
+    var wrap = h('div', 'mded');
+    var head = h('div', 'mdhead'), tabs = h('div', 'mdtabs'), tools = h('div', 'mdtools');
+    tabs.setAttribute('role', 'tablist');
+    var wTab = h('button', 'mdtab', 'Write'), pTab = h('button', 'mdtab', 'Preview');
+    [wTab, pTab].forEach(function (b, i) {
+      b.type = 'button';
+      b.setAttribute('role', 'tab');
+      b.setAttribute('aria-selected', String(i === 0));
+      tabs.appendChild(b);
+    });
+    pTab.title = 'Preview (' + MOD + (MAC ? '⇧P' : 'Shift+P') + ')';
+    head.appendChild(tabs);
+    var list = (typeof opts.suggest === 'string' ? [{ k: 'suggest', t: 'Insert suggestion', run: function (t) { insertSuggestion(t, opts.suggest); } }] : []).concat(TOOLS);
+    if (M.uploadMax) list = list.concat([ATTACH_TOOL]);
+    list.forEach(function (tool) {
+      var b = h('button', 'mdtool tool-' + tool.k);
+      b.type = 'button';
+      var keys = tool.key ? ' (' + MOD + (tool.key === 'X' ? (MAC ? '⇧X' : 'Shift+X') : tool.key.toUpperCase()) + ')' : '';
+      b.title = tool.t + keys;
+      b.setAttribute('aria-label', tool.t);
+      b.innerHTML = TOOL_ICON[tool.k];
+      if (tool.k === 'suggest') b.appendChild(h('span', 'mdtl', 'Insert suggestion'));
+      b.addEventListener('mousedown', function (e) { e.preventDefault(); }); // keep the selection in the text
+      b.addEventListener('click', function () { tool.run(ta); });
+      if (tool.k === 'attach') tools.appendChild(h('span', 'mdsep'));
+      tools.appendChild(b);
+      if (tool.k === 'suggest' || tool.k === 'strike' || tool.k === 'link') tools.appendChild(h('span', 'mdsep'));
+    });
+    head.appendChild(tools);
+    wrap.appendChild(head);
+    ta.classList.add('mdta');
+    wrap.appendChild(ta);
+    var pv = h('div', 'mdprev md');
+    pv.hidden = true;
+    pv.dir = 'auto';
+    wrap.appendChild(pv);
+    var hint = h('div', 'mdhint', 'Markdown is supported. Type / for a quick action, @ to mention someone, # for an issue, ! for a merge request, ~ for a label, % for a milestone, : for an emoji.');
+    wrap.appendChild(hint);
+    function preview(on) {
+      wTab.setAttribute('aria-selected', String(!on));
+      pTab.setAttribute('aria-selected', String(on));
+      wrap.classList.toggle('previewing', on);
+      if (on) {
+        pv.style.minHeight = (ta.offsetHeight || 80) + 'px';
+        pv.innerHTML = ta.value.trim() ? markdownHtml(ta.value, M.md) : '<p class="mdnone">Nothing to preview.</p>';
+      }
+      ta.hidden = tools.hidden = hint.hidden = on;
+      pv.hidden = !on;
+      if (on) pTab.focus(); else ta.focus();
+    }
+    wTab.addEventListener('click', function () { preview(false); });
+    pTab.addEventListener('click', function () { preview(true); });
+    if (M.uploadMax) attachable(ta, wrap, hint, preview);
+    wrap.addEventListener('keydown', function (e) {
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.key === 'p' || e.key === 'P')) { e.preventDefault(); preview(!wrap.classList.contains('previewing')); }
+    });
+    function grow() {
+      ta.style.height = '';
+      if (ta.scrollHeight > ta.clientHeight) ta.style.height = Math.min(ta.scrollHeight + 2, 420) + 'px';
+    }
+    ta.addEventListener('input', grow);
+    autocomplete(ta, wrap); // before the keys below, so its Enter and arrows come first
+    ta.addEventListener('keydown', function (e) {
+      var mod = e.ctrlKey || e.metaKey;
+      if (mod && !e.altKey) {
+        var key = e.shiftKey ? e.key.toUpperCase() : e.key.toLowerCase();
+        var tool = TOOLS.filter(function (x) { return x.key && (x.key === 'X' ? e.shiftKey && key === 'X' : !e.shiftKey && x.key === key); })[0];
+        if (tool) { e.preventDefault(); tool.run(ta); }
+        return;
+      }
+      if (e.key !== 'Enter' || e.shiftKey || e.altKey || e.isComposing) return;
+      // A list carries on: the next item gets the same mark (the next number; an empty box).
+      var v = ta.value, a = ta.selectionStart;
+      if (a !== ta.selectionEnd) return;
+      var ls = v.lastIndexOf('\\n', a - 1) + 1;
+      var fences = (v.slice(0, ls).match(/^ {0,3}(\\u0060{3,}|~{3,})/gm) || []).length;
+      if (fences % 2) return; // inside a code block
+      var m = /^(\\s*)(> |[-*+] |\\d+[.)] )(\\[[ xX]\\] )?(.*)$/.exec(v.slice(ls, a));
+      if (!m) return;
+      e.preventDefault();
+      if (!m[4].trim()) { // an empty item: the list ends here
+        replaceRange(ta, ls, a, m[1], ls + m[1].length);
+        return;
+      }
+      var num = /^\\d/.test(m[2]) ? (parseInt(m[2], 10) + 1) + m[2].replace(/^\\d+/, '') : m[2];
+      var ins = '\\n' + m[1] + num + (m[3] ? '[ ] ' : '');
+      replaceRange(ta, a, a, ins, a + ins.length);
+    });
+    setTimeout(grow, 0);
+    return wrap;
+  }
+
+  /** Files into the box: the paperclip's file picker, dropping files on it, pasting an image. */
+  function attachable(ta, wrap, hint, preview) {
+    var picker = h('input', 'mdfile');
+    picker.type = 'file';
+    picker.multiple = true;
+    picker.hidden = true;
+    picker.tabIndex = -1;
+    picker.addEventListener('change', function () {
+      attachFiles(ta, picker.files);
+      picker.value = ''; // the same file again is a change too
+    });
+    wrap.appendChild(picker);
+    hint.appendChild(document.createTextNode(' Drag files here, paste an image, or '));
+    var pick = h('button', 'link mdattach', 'attach a file');
+    pick.type = 'button';
+    pick.addEventListener('click', function () { picker.click(); });
+    hint.appendChild(pick);
+    hint.appendChild(document.createTextNode('.'));
+    // The box lights up while files are dragged over it (counted: dragging over its parts enters and leaves them).
+    var over = 0;
+    function files(e) { return !!(e.dataTransfer && [].indexOf.call(e.dataTransfer.types || [], 'Files') >= 0); }
+    wrap.addEventListener('dragenter', function (e) {
+      if (!files(e)) return;
+      e.preventDefault();
+      over++;
+      wrap.classList.add('dropping');
+    });
+    wrap.addEventListener('dragover', function (e) {
+      if (!files(e)) return;
+      e.preventDefault(); // allows the drop
+      e.dataTransfer.dropEffect = 'copy';
+    });
+    wrap.addEventListener('dragleave', function (e) {
+      if (files(e) && --over <= 0) { over = 0; wrap.classList.remove('dropping'); }
+    });
+    wrap.addEventListener('drop', function (e) {
+      if (!files(e)) return;
+      e.preventDefault(); // not opened by the browser
+      over = 0;
+      wrap.classList.remove('dropping');
+      if (wrap.classList.contains('previewing')) preview(false);
+      attachFiles(ta, e.dataTransfer.files);
+    });
+    ta.addEventListener('paste', function (e) {
+      var cd = e.clipboardData;
+      // Text copied from a spreadsheet or a document often comes with a picture of it: the text is what was meant.
+      if (!cd || [].indexOf.call(cd.types || [], 'text/plain') >= 0) return;
+      var images = [].filter.call(cd.files || [], function (f) { return /^image\\//.test(f.type); });
+      if (!images.length) return;
+      e.preventDefault();
+      attachFiles(ta, images);
+    });
+  }
+
+  // The signed-in user's pending comments (their review so far); null where they can't be kept.
+  var DRAFTS = M.readOnly ? null : M.drafts;
+  function reviewing() { return !!(DRAFTS && DRAFTS.length); }
+  /**
+   * A box to write a comment in. opts.submit posts it now; with opts.draft it can also be
+   * added to the review (pending until the review is submitted), which is what Ctrl+Enter
+   * does while a review is under way. opts.resolve offers "Resolve thread" with it.
+   */
   function composer(opts) {
     var c = h('div', 'composer');
     var ta = h('textarea');
@@ -466,29 +1102,68 @@ export const MR_CLIENT_SCRIPT = `
     ta.setAttribute('aria-label', 'Comment');
     ta.dir = 'auto';
     if (opts.value) ta.value = opts.value;
-    c.appendChild(ta);
+    c.appendChild(mdEditor(ta, { suggest: opts.suggest }));
     if (opts.hint) c.appendChild(h('div', 'hint', opts.hint));
     var row = h('div', 'row');
     var err = h('span', 'err');
-    var cancel = h('button', 'hbtn', 'Cancel');
+    var cancel = h('button', 'hbtn cbtn', 'Cancel');
     var send = h('button', 'hbtn primary', opts.label || 'Comment');
+    var later = null, rsv = null;
     cancel.type = send.type = 'button';
-    row.appendChild(err); row.appendChild(cancel); row.appendChild(send);
+    row.appendChild(err);
+    if (opts.resolve) {
+      var lab = h('label', 'crsv');
+      rsv = h('input');
+      rsv.type = 'checkbox';
+      lab.appendChild(rsv);
+      lab.appendChild(document.createTextNode(' Resolve thread'));
+      row.appendChild(lab);
+    }
+    row.appendChild(cancel);
+    if (opts.draft && DRAFTS) {
+      later = h('button', 'hbtn draftbtn', reviewing() ? 'Add to review' : 'Start a review');
+      later.type = 'button';
+      later.title = 'Keep it pending: only you see it until you submit your review, then it is posted with the rest';
+      if (reviewing()) { // a review is under way: adding to it is the usual step
+        later.className = 'hbtn primary draftbtn';
+        send.className = 'hbtn';
+        send.textContent = (opts.label || 'Comment') + ' now';
+      }
+      row.appendChild(later);
+    }
+    row.appendChild(send);
     c.appendChild(row);
-    function go() {
+    function go(asDraft) {
       var body = ta.value.trim();
       if (!body) { ta.focus(); return; }
+      if (stillUploading(ta, err)) return;
       send.disabled = cancel.disabled = true;
+      if (later) later.disabled = true;
       err.textContent = '';
-      opts.submit(body).then(opts.done, function (e) {
+      (asDraft ? opts.draft : opts.submit)(body, !!(rsv && rsv.checked)).then(function (r) {
+        if (!asDraft && r && r.actions) {
+          ranActions(r.actions, body);
+          // Only quick actions: no comment was kept, so the box closes (one kept but not given back comes with the threads).
+          if (!r.discussion && typeof r.id !== 'number') {
+            send.disabled = cancel.disabled = false;
+            if (later) later.disabled = false;
+            ta.value = '';
+            opts.cancel();
+            return;
+          }
+        }
+        (asDraft ? opts.drafted : opts.done)(r);
+      }, function (e) {
         err.textContent = e.message;
         send.disabled = cancel.disabled = false;
+        if (later) later.disabled = false;
       });
     }
-    send.addEventListener('click', go);
+    send.addEventListener('click', function () { go(false); });
+    if (later) later.addEventListener('click', function () { go(true); });
     cancel.addEventListener('click', opts.cancel);
     ta.addEventListener('keydown', function (e) {
-      if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) go();
+      if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) go(!!later && reviewing());
       if (e.key === 'Escape') { e.stopPropagation(); opts.cancel(); }
     });
     return c;
@@ -512,10 +1187,29 @@ export const MR_CLIENT_SCRIPT = `
     how.appendChild(document.createTextNode('To comment on a line, point at it in the code and click the blue + or its line number. To comment on a whole file, click Comment next to its name. Click Reply under a thread to answer it; the buttons at the right of a comment react to it, or edit or delete your own.'));
   }
   pane.appendChild(how);
+  // How many threads are still open, the next one, and resolved ones out of the way.
+  var cbar = h('div', 'cbar'), cbn = h('span', 'cbn'), cbNext = h('button', 'hbtn', 'Next unresolved'), hideLab = h('label'), hideBox = h('input');
+  cbNext.type = 'button';
+  cbNext.title = 'Go to the next unresolved thread (U)';
+  cbNext.addEventListener('click', function () { nextUnresolved(); });
+  hideBox.type = 'checkbox';
+  hideLab.appendChild(hideBox);
+  hideLab.appendChild(document.createTextNode(' Hide resolved'));
+  cbar.appendChild(cbn); cbar.appendChild(cbNext); cbar.appendChild(hideLab);
+  pane.appendChild(cbar);
+  var HIDE_KEY = 'diffmap:hideResolved';
+  function hideResolved(on) {
+    hideBox.checked = on;
+    document.body.classList.toggle('hide-res', on);
+    try { if (on) localStorage.setItem(HIDE_KEY, '1'); else localStorage.removeItem(HIDE_KEY); } catch (e) { /* not kept */ }
+  }
+  hideBox.addEventListener('change', function () { hideResolved(hideBox.checked); });
+  try { if (localStorage.getItem(HIDE_KEY)) hideResolved(true); } catch (e) { /* not kept */ }
   var onLines = h('div');
   pane.appendChild(onLines);
   /** One line per thread that sits on a file or on a code line, in file order. */
   function indexThreads() {
+    showUnresolved();
     onLines.textContent = '';
     var n = 0;
     function entry(t, where, target) {
@@ -524,7 +1218,7 @@ export const MR_CLIENT_SCRIPT = `
       if (!n++) onLines.appendChild(h('h3', '', 'On files and lines'));
       var b = h('button', 'ref' + (t.classList.contains('resolved') ? ' resolved' : ''));
       b.type = 'button';
-      b.appendChild(h('span', 'rn', where));
+      b.appendChild(h('span', 'rn', where + (t.classList.contains('outdated') ? ' · outdated' : '')));
       b.appendChild(h('span', 'rt', first.querySelector('.nh b').textContent + ': ' + first.querySelector('.nb').textContent));
       b.addEventListener('click', function () { G.setShut(target.closest('.fsec'), false); G.reveal(target); });
       onLines.appendChild(b);
@@ -550,6 +1244,8 @@ export const MR_CLIENT_SCRIPT = `
     var c = composer({
       submit: function (body) { return post('/discussions', { body: body }); },
       done: function (r) { genList.appendChild(threadEl(r.discussion)); c.replaceWith(newGen); bump(); ovAdd(r.discussion); },
+      draft: function (body) { return post('/drafts', { body: body }); },
+      drafted: function (r) { c.replaceWith(newGen); addDraft(r.draft); },
       cancel: function () { c.replaceWith(newGen); }
     });
     newGen.replaceWith(c);
@@ -559,14 +1255,178 @@ export const MR_CLIENT_SCRIPT = `
   pane.appendChild(gen);
 
   // ── place existing threads ──
-  M.discussions.forEach(function (d) {
-    var row = d.position ? rowFor(d.position) : null;
-    var card = d.position && onFile(d.position) ? cardByPath[d.position.path] : null;
+  /** Threads that can be resolved and aren't: their count is shown, and U goes through them. */
+  function openCount() {
+    var n = 0, all = 0;
+    Object.keys(threadsById).forEach(function (k) {
+      var d = threadsById[k].d;
+      if (!d.resolvable) return;
+      all++;
+      if (!d.resolved) n++;
+    });
+    return { open: n, all: all };
+  }
+  function showUnresolved() {
+    var c = openCount(), btn = byId('unres');
+    cbn.textContent = '';
+    if (!c.all) cbn.textContent = 'No threads to resolve.';
+    else if (!c.open) cbn.textContent = 'All ' + c.all + (c.all === 1 ? ' thread' : ' threads') + ' resolved.';
+    else {
+      cbn.appendChild(h('b', '', String(c.open)));
+      cbn.appendChild(document.createTextNode(' of ' + c.all + (c.all === 1 ? ' thread' : ' threads') + ' unresolved'));
+    }
+    cbNext.hidden = !c.open;
+    if (btn) {
+      btn.hidden = !c.open;
+      btn.textContent = c.open + ' unresolved ' + (c.open === 1 ? 'thread' : 'threads') + ' ↓';
+    }
+  }
+  var lastOpen = null; // the thread "next unresolved" went to last
+  /**
+   * Go to the next unresolved thread after the last one gone to: in the Overview, its
+   * activity; in Changes, the threads in the code (file order), then the general ones.
+   */
+  function nextUnresolved() {
+    var ov = document.body.classList.contains('tab-ov');
+    var seen = {}, list = qa(ov ? '#ovact .thread[data-id]' : '#ed .thread[data-id], #cpane .thread[data-id]').filter(function (t) {
+      var rec = threadsById[t.dataset.id];
+      if (!rec || seen[t.dataset.id] || !rec.d.resolvable || rec.d.resolved) return false;
+      return (seen[t.dataset.id] = true);
+    });
+    if (!list.length) { toast('No unresolved threads.'); return; }
+    var at = -1;
+    list.forEach(function (t, i) { if (t.dataset.id === lastOpen) at = i; });
+    var t = list[(at + 1) % list.length];
+    lastOpen = t.dataset.id;
+    if (!ov && t.closest('#cpane') && byId('cpane').hidden && byId('tabc')) byId('tabc').click();
+    if (!ov && t.closest('#ed')) G.reveal(t);
+    else if (t.scrollIntoView) t.scrollIntoView({ block: 'center', behavior: 'smooth' });
+    t.classList.remove('flash'); void t.offsetWidth; t.classList.add('flash');
+    var first = t.querySelector('.tfoot .link');
+    if (first && first.focus) first.focus({ preventScroll: true });
+  }
+  var unresBtn = byId('unres');
+  if (unresBtn) unresBtn.addEventListener('click', function () { nextUnresolved(); });
+  document.addEventListener('keydown', function (e) {
+    if (e.key !== 'u' && e.key !== 'U') return;
+    if (/^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName) || e.target.isContentEditable || e.ctrlKey || e.metaKey || e.altKey) return;
+    if (document.querySelector('dialog[open]')) return;
+    nextUnresolved();
+  });
+
+  function placeThread(d) {
+    // An outdated thread's line numbers are another version's: it goes under its file's name.
+    var row = d.position && !d.outdated ? rowFor(d.position) : null;
+    var card = d.position && (d.outdated || onFile(d.position)) ? cardByPath[d.position.path] : null;
     if (row) { insertAfterRow(row, threadEl(d)); row.classList.add('has-c'); }
     else if (card) fileBox(card).appendChild(threadEl(d));
     else genList.appendChild(threadEl(d));
-  });
+  }
+  M.discussions.forEach(placeThread);
   indexThreads();
+
+  // ── your review: pending comments, posted together when you submit it ──
+  var draftsById = {}; // id -> { dr: pending comment, els: [elements] }
+  function draftEl(dr) {
+    var rec = draftsById[dr.id];
+    var el = h('div', 'note pending');
+    el.dataset.draft = dr.id;
+    rec.els.push(el);
+    fillDraft(el, rec);
+    return el;
+  }
+  function fillDraft(el, rec) {
+    var dr = rec.dr;
+    el.textContent = '';
+    var hd = h('div', 'nh'), who = h('span', 'who');
+    if (window.diffmapBadges && M.user) who.appendChild(window.diffmapBadges.avatar(M.user, 'sm'));
+    who.appendChild(h('b', '', M.user ? M.user.name : 'You'));
+    who.appendChild(document.createTextNode(' '));
+    who.appendChild(h('span', 'pill pend', 'Pending'));
+    if (dr.resolve) who.appendChild(h('span', 'pill pend', 'Resolves the thread'));
+    hd.appendChild(who);
+    var acts = h('span', 'nact');
+    var ed = iconBtn('', 'Edit pending comment', ICON.edit);
+    ed.addEventListener('click', function () {
+      if (el.classList.contains('editing')) return;
+      el.classList.add('editing');
+      body.hidden = true;
+      var c = composer({
+        value: dr.body,
+        label: 'Save',
+        suggest: suggestFor(dr.position || (dr.discussionId && threadsById[dr.discussionId] && threadsById[dr.discussionId].d.position),
+          dr.discussionId && threadsById[dr.discussionId] && threadsById[dr.discussionId].d.outdated),
+        submit: function (text) { return send('PUT', '/drafts/' + dr.id, { body: text }); },
+        done: function (saved) {
+          rec.dr.body = saved.body;
+          rec.els.forEach(function (x) { fillDraft(x, rec); });
+        },
+        cancel: function () { fillDraft(el, rec); }
+      });
+      el.appendChild(c);
+      c.querySelector('textarea').focus();
+    });
+    acts.appendChild(ed);
+    var del = h('button', 'link', 'Delete');
+    del.type = 'button';
+    del.addEventListener('click', function () {
+      confirmBox('Delete pending comment?', 'It has not been posted. It will be gone for good.', 'Delete').then(function (ok) {
+        if (!ok) return;
+        send('DELETE', '/drafts/' + dr.id, {}).then(function () { dropDraft(dr.id); }, function (e) { toast(e.message); });
+      });
+    });
+    acts.appendChild(del);
+    hd.appendChild(acts);
+    el.appendChild(hd);
+    var body = h('div', 'nb md');
+    body.innerHTML = markdownHtml(dr.body, M.md); // every character escaped; only its own markup is HTML
+    body.dir = 'auto';
+    el.appendChild(body);
+  }
+  /** Show a pending comment where it will go: in its thread, on its line or file, or with the general comments. */
+  function placeDraft(dr) {
+    draftsById[dr.id] = { dr: dr, els: [] };
+    var p = dr.position, rec = dr.discussionId && threadsById[dr.discussionId];
+    if (rec) {
+      rec.els.forEach(function (t) { t.insertBefore(draftEl(dr), t.querySelector(':scope > .tfoot, :scope > .composer')); });
+      return;
+    }
+    var box = h('div', 'thread pending');
+    box.appendChild(draftEl(dr));
+    var old = p && p.headSha && p.headSha !== M.headSha; // added before the latest push
+    var row = p && !old ? rowFor(p) : null, card = p && cardByPath[p.path];
+    if (row) insertAfterRow(row, box);
+    else if (card) fileBox(card).appendChild(box);
+    else genList.appendChild(box);
+  }
+  function addDraft(dr) {
+    DRAFTS.push(dr);
+    placeDraft(dr);
+    showReview();
+    toast(DRAFTS.length === 1 ? 'Review started: your comment is pending until you submit the review.' : 'Added to your review.');
+  }
+  function dropDraft(id) {
+    var rec = draftsById[id];
+    if (rec) rec.els.forEach(function (el) {
+      var box = el.parentNode;
+      el.remove();
+      if (box && box.classList.contains('pending') && !box.children.length) box.remove();
+    });
+    delete draftsById[id];
+    DRAFTS = DRAFTS.filter(function (x) { return x.id !== id; });
+    showReview();
+  }
+  var rvBtn = byId('review');
+  /** The header's "Submit review" says how many comments are pending, and only shows while some are. */
+  function showReview() {
+    if (!rvBtn) return;
+    var n = DRAFTS ? DRAFTS.length : 0;
+    rvBtn.hidden = !n;
+    rvBtn.textContent = 'Submit review';
+    if (n) rvBtn.appendChild(h('em', 'rvn', String(n)));
+    rvBtn.title = n === 1 ? '1 pending comment: post it as your review' : n + ' pending comments: post them together, as your review';
+  }
+  if (DRAFTS) { DRAFTS.forEach(placeDraft); showReview(); }
 
   // Collapsed large files say how many comments they hide.
   qa('.fsec.big').forEach(function (c) {
@@ -585,6 +1445,7 @@ export const MR_CLIENT_SCRIPT = `
     qa('.composer.new').forEach(function (c) { c.remove(); });
     var info = lineInfo(row);
     var c = composer({
+      suggest: !info.outside && info.newLine !== null ? info.code : null,
       hint: info.outside ? 'This file is not part of the merge request, so this is posted as a general comment that quotes the line.' : null,
       submit: function (body) {
         return post('/discussions', {
@@ -600,6 +1461,14 @@ export const MR_CLIENT_SCRIPT = `
         bump();
         ovAdd(r.discussion);
         if (r.fallback && !info.outside) toast(M.hostName + " can't attach a comment to this line, so it was posted as a general comment that quotes it.");
+      },
+      draft: function (body) {
+        return post('/drafts', { body: body, code: info.code, position: { path: info.path, oldLine: info.oldLine, newLine: info.newLine }, outside: info.outside });
+      },
+      drafted: function (r) {
+        c.remove();
+        addDraft(r.draft);
+        if (r.fallback && !info.outside) toast(M.hostName + " can't attach a comment to this line, so it will be posted as a general comment that quotes it.");
       },
       cancel: function () { c.remove(); }
     });
@@ -625,6 +1494,14 @@ export const MR_CLIENT_SCRIPT = `
         bump();
         ovAdd(r.discussion);
         if (r.fallback) toast(M.hostName + " can't attach a comment to a file here, so it was posted as a general comment that names the file.");
+      },
+      draft: function (body) {
+        return post('/drafts', { body: body, position: { path: card.dataset.path, oldLine: null, newLine: null } });
+      },
+      drafted: function (r) {
+        c.remove();
+        addDraft(r.draft);
+        if (r.fallback) toast(M.hostName + " can't attach a comment to a file here, so it will be posted as a general comment that names the file.");
       },
       cancel: function () { c.remove(); }
     });
@@ -658,7 +1535,10 @@ export const MR_CLIENT_SCRIPT = `
   }
   if (ab) ab.addEventListener('click', function () {
     ab.disabled = true;
-    post(M.approvals.userHasApproved ? '/unapprove' : '/approve', {}).then(showApprovals, function (e) {
+    post(M.approvals.userHasApproved ? '/unapprove' : '/approve', {}).then(function (a) {
+      showApprovals(a);
+      live(); // its line in the activity, with its time
+    }, function (e) {
       toast(e.message);
       showApprovals(M.approvals);
     });
@@ -1172,6 +2052,42 @@ export const MR_CLIENT_SCRIPT = `
     });
     codeWaiting = [];
   }
+  /**
+   * Bring the threads on the page up to date with list (from GitLab): new threads are
+   * placed, new replies added, edited comments, reactions and resolved states redrawn.
+   * Answers how many threads and replies are new.
+   */
+  function mergeDiscussions(list) {
+    var threads = 0, replies = 0, others = 0;
+    list.forEach(function (d) {
+      var rec = threadsById[d.id];
+      if (!rec) {
+        placeThread(d);
+        ovAdd(d);
+        threads++;
+        others += d.notes.filter(function (n) { return !mine(n.author); }).length;
+        return;
+      }
+      var known = rec.d;
+      d.notes.forEach(function (n) {
+        var nr = notesById[n.id];
+        if (!nr) {
+          known.notes.push(n);
+          addNote(known, n);
+          replies++;
+          if (!mine(n.author)) others++;
+        } else if (nr.n.body !== n.body || JSON.stringify(nr.n.awards || []) !== JSON.stringify(n.awards || [])) {
+          if (nr.n.body !== n.body) nr.edited = true;
+          nr.n.body = n.body;
+          nr.n.awards = n.awards;
+          redraw(nr);
+        }
+      });
+      if (!!known.resolved !== !!d.resolved) { known.resolved = d.resolved; paintResolved(known); }
+    });
+    if (threads) bump(threads); else indexThreads();
+    return { threads: threads, replies: replies, others: others };
+  }
   /** One comment thread in the activity; one on code says where, shows it, and goes there. */
   function ovAdd(d) {
     if (!act) return;
@@ -1179,15 +2095,17 @@ export const MR_CLIENT_SCRIPT = `
     if (empty) empty.remove();
     var li = h('li'), t = threadEl(d);
     if (d.position) {
-      var p = d.position, line = onFile(p) ? null : p.newLine !== null ? p.newLine : p.oldLine;
+      // An outdated thread carries the code it was written on; its line isn't one of today's.
+      var p = d.position, line = onFile(p) || d.outdated ? null : p.newLine !== null ? p.newLine : p.oldLine;
       var box = h('div', 'ocode'), head = h('button', 'och');
       head.type = 'button';
       head.title = 'Open ' + (line === null ? 'this file' : 'this line') + ' in Changes';
       head.appendChild(h('span', 'ocp', G.lp(p.path)));
       if (line !== null) head.appendChild(h('span', 'ocl', 'line ' + line));
+      var to = d.outdated ? { path: p.path, oldLine: null, newLine: null } : p; // its file: the line is another version's
       var goThere = function () {
-        setTab('ch', p, 'push');
-        var target = rowFor(p) || cardByPath[p.path];
+        setTab('ch', to, 'push');
+        var target = rowFor(to) || cardByPath[p.path];
         if (!target) return;
         G.setShut(target.closest('.fsec'), false);
         G.reveal(target);
@@ -1207,22 +2125,162 @@ export const MR_CLIENT_SCRIPT = `
       t.insertBefore(box, t.firstChild);
     }
     li.appendChild(t);
-    act.appendChild(li);
+    li.setAttribute('data-at', (d.notes[0] && d.notes[0].createdAt) || '');
+    placeByTime(li);
   }
-  if (act) {
-    M.approvals.approvedBy.forEach(function (u) {
-      var li = h('li', 'ev'), ok = h('span', 'ok');
+
+  // ── the rest of the activity: commits pushed, labels, reviewers, approvals, merged... ──
+  // GitLab's system notes and its label, milestone and state events: each a line with an
+  // icon for its kind, who did it, what (in GitLab's words) and when, among the threads.
+  var EV_ICON = {
+    commit: '<circle cx="8" cy="8" r="2.5"></circle><path d="M1.5 8h4M10.5 8h4"></path>',
+    label: '<path d="M2.5 2.5h5.25l5.75 5.75-5.25 5.25L2.5 7.75z"></path><circle cx="5.5" cy="5.5" r=".75"></circle>',
+    milestone: '<path d="M8 14.5v-13"></path><path d="M8 3h4.25l1.5 2-1.5 2H8"></path>',
+    assignee: '<circle cx="8" cy="5.5" r="2.75"></circle><path d="M2.75 14c.6-2.9 2.7-4.5 5.25-4.5s4.65 1.6 5.25 4.5"></path>',
+    review: '<path d="M1.5 8s2.4-4.5 6.5-4.5S14.5 8 14.5 8s-2.4 4.5-6.5 4.5S1.5 8 1.5 8z"></path><circle cx="8" cy="8" r="2"></circle>',
+    draft: '<path d="M3.5 1.5h6l3 3v10h-9z"></path><path d="M9.5 1.5v3h3"></path>',
+    edit: '<path d="M10.5 2.5l3 3L6 13H3v-3z"></path><path d="M9 4l3 3"></path>',
+    approval: '<path d="M3.5 8.5l3 3 6-6.5"></path>',
+    unapproval: '<path d="M4.5 4.5l7 7M11.5 4.5l-7 7"></path>',
+    merge: '<circle cx="4.5" cy="3.5" r="1.75"></circle><circle cx="4.5" cy="12.5" r="1.75"></circle><circle cx="11.5" cy="8.5" r="1.75"></circle><path d="M4.5 5.25v5.5M4.5 5.5c0 2 2 3 5.25 3"></path>',
+    closed: '<circle cx="8" cy="8" r="6.25"></circle><path d="M5.75 5.75l4.5 4.5M10.25 5.75l-4.5 4.5"></path>',
+    reopened: '<circle cx="8" cy="8" r="6.25"></circle><circle cx="8" cy="8" r="1.5"></circle>',
+    branch: '<circle cx="4.5" cy="3.5" r="1.75"></circle><circle cx="4.5" cy="12.5" r="1.75"></circle><circle cx="11.5" cy="4.5" r="1.75"></circle><path d="M4.5 5.25v5.5M11.5 6.25c0 3-3 3.5-6.5 5"></path>',
+    mention: '<path d="M6.5 9.5l3-3"></path><path d="M7 4.5L8.5 3A2.5 2.5 0 0 1 12 6.5L10.5 8M9 11.5L7.5 13A2.5 2.5 0 0 1 4 9.5L5.5 8"></path>',
+    resolve: '<circle cx="8" cy="8" r="6.25"></circle><path d="M5.4 8.2l1.8 1.8 3.5-3.7"></path>',
+    other: '<circle cx="8" cy="8" r="2"></circle>'
+  };
+  var STATE_ICON = { merged: 'merge', closed: 'closed', reopened: 'reopened' };
+  var STATE_TEXT = { locked: 'locked this merge request', unlocked: 'unlocked this merge request' };
+  var eventsById = {}; // event id -> event, for the ones shown
+  /** When something happened, to place it; an unknown time goes last. */
+  function atOf(iso) { var t = Date.parse(iso || ''); return isNaN(t) ? Infinity : t; }
+  /** Put a line of the activity (a thread or an event) where its time says. */
+  function placeByTime(li) {
+    var at = atOf(li.getAttribute('data-at')), k = act.lastElementChild;
+    // From the end, as the newest come last; the lines without a time stay at the top.
+    while (k && k.hasAttribute('data-at') && atOf(k.getAttribute('data-at')) > at) k = k.previousElementSibling;
+    act.insertBefore(li, k ? k.nextSibling : act.firstChild);
+  }
+  function evIcon(e) {
+    if (e.kind === 'state') return STATE_ICON[e.state || (e.text || '').split(' ')[0]] || 'other';
+    return EV_ICON[e.kind] ? e.kind : 'other';
+  }
+  /** "added bug and removed wip labels", the labels in their colours. */
+  function labelText(box, l) {
+    [['added', l.added], ['removed', l.removed]].filter(function (p) { return p[1].length; }).forEach(function (p, i) {
+      box.appendChild(document.createTextNode((i ? ' and ' : '') + p[0] + ' '));
+      p[1].forEach(function (lab) {
+        box.appendChild(window.diffmapBadges ? window.diffmapBadges.label(lab) : h('b', '', lab.name));
+        box.appendChild(document.createTextNode(' '));
+      });
+      box.appendChild(document.createTextNode(p[1].length === 1 ? 'label' : 'labels'));
+    });
+  }
+  function milestoneText(box, m) {
+    box.appendChild(document.createTextNode(m.removed ? 'removed milestone ' : 'changed milestone to '));
+    var link = /^https?:/i.test(m.webUrl || '');
+    var a = h(link ? 'a' : 'b', 'evm', '%' + m.title);
+    if (link) { a.href = m.webUrl; a.target = '_blank'; a.rel = 'noopener'; }
+    box.appendChild(a);
+  }
+  /** One event: its icon, who, what and when; what GitLab lists under it (commits) below. */
+  function evEl(e) {
+    var li = h('li', 'ev sys'), ic = h('span', 'evi');
+    li.setAttribute('data-id', e.id);
+    li.setAttribute('data-kind', e.kind);
+    li.setAttribute('data-at', e.createdAt || '');
+    ic.innerHTML = svg(EV_ICON[evIcon(e)]);
+    li.appendChild(ic);
+    var body = h('div', 'evb'), head = h('div', 'evh'), x = h('span', 'evx'), more = null;
+    if (e.author && window.diffmapBadges) head.appendChild(window.diffmapBadges.avatar(e.author, 'sm'));
+    head.appendChild(h('b', '', e.author ? e.author.name : 'Someone'));
+    head.appendChild(document.createTextNode(' '));
+    head.appendChild(x);
+    if (e.labels) labelText(x, e.labels);
+    else if (e.milestone) milestoneText(x, e.milestone);
+    else if (e.text) {
+      more = h('div', 'evmore md');
+      more.innerHTML = markdownHtml(e.text, M.md); // every character escaped; only its own markup is HTML
+      var first = more.firstElementChild;
+      if (first && first.tagName === 'P') {
+        while (first.firstChild) x.appendChild(first.firstChild);
+        first.remove();
+      }
+      if (!more.children.length) more = null;
+    } else x.textContent = STATE_TEXT[e.state] || e.state || '';
+    if (e.createdAt) {
+      var t = h('time', 'evt', when(e.createdAt));
+      t.setAttribute('datetime', e.createdAt);
+      head.appendChild(document.createTextNode(' · '));
+      head.appendChild(t);
+    }
+    body.appendChild(head);
+    if (more) body.appendChild(more);
+    li.appendChild(body);
+    return li;
+  }
+  /** Add an event to the activity, once. Answers whether it is new. */
+  function evAdd(e) {
+    if (!act || !e || !e.id || eventsById[e.id]) return false;
+    var empty = act.querySelector('li.nil');
+    if (empty) empty.remove();
+    eventsById[e.id] = e;
+    placeByTime(evEl(e));
+    return true;
+  }
+  /** The events GitLab has now: the new ones (by id) go where their time says. Answers how many. */
+  function mergeActivity(list) {
+    var n = 0;
+    list.forEach(function (e) { if (evAdd(e)) n++; });
+    if (n) approvalLines();
+    return n;
+  }
+  /** Whether the activity says it with its time: an event of this kind (by this person). */
+  function inActivity(kind, user, re) {
+    return Object.keys(eventsById).some(function (id) {
+      var e = eventsById[id];
+      return e.kind === kind && (!user || (e.author && e.author.username === user.username)) && (!re || re.test(e.text || ''));
+    });
+  }
+  /**
+   * Approvals come from the activity, with their time. Where it has none (an older GitLab,
+   * or the activity couldn't be read), those who approved are listed at the top, as before.
+   */
+  function approvalLines() {
+    qa('li.ev.appr', act).forEach(function (li) { li.remove(); });
+    if (inActivity('approval')) return;
+    M.approvals.approvedBy.slice().reverse().forEach(function (u) {
+      var li = h('li', 'ev appr'), ok = h('span', 'ok');
       ok.innerHTML = '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"></path></svg>';
       li.appendChild(ok);
       var txt = h('span');
       txt.appendChild(h('b', '', u.name));
       txt.appendChild(document.createTextNode(' approved this merge request'));
       li.appendChild(txt);
-      act.appendChild(li);
+      act.insertBefore(li, act.firstChild);
     });
-    M.discussions.slice().sort(function (a, b) {
-      return String(a.notes[0] && a.notes[0].createdAt).localeCompare(String(b.notes[0] && b.notes[0].createdAt));
-    }).forEach(ovAdd);
+  }
+  // Which of it to show, as GitLab's filter has it: everything, the comments, or the history.
+  var ovFilter = byId('ovfilter'), SHOW_KEY = 'diffmap:activity';
+  function showActivity(v) {
+    if (v !== 'comments' && v !== 'history') v = 'all';
+    if (ovFilter) ovFilter.value = v;
+    if (act) act.setAttribute('data-show', v);
+  }
+  if (ovFilter) ovFilter.addEventListener('change', function () {
+    showActivity(ovFilter.value);
+    try { localStorage.setItem(SHOW_KEY, ovFilter.value); } catch (e) { /* not kept */ }
+  });
+  try { showActivity(localStorage.getItem(SHOW_KEY)); } catch (e) { showActivity('all'); }
+  if (act) {
+    // One timeline, oldest first like GitLab's: the threads and the events by time.
+    var acts = M.activity || [];
+    M.discussions.map(function (d) { return { at: atOf(d.notes[0] && d.notes[0].createdAt), d: d }; })
+      .concat(acts.map(function (e) { return { at: atOf(e.createdAt), e: e }; }))
+      .sort(function (a, b) { return (a.at - b.at) || 0; })
+      .forEach(function (it) { if (it.d) ovAdd(it.d); else evAdd(it.e); });
+    approvalLines();
     if (!act.children.length) act.appendChild(h('li', 'nil', 'No comments or approvals yet.'));
   }
   // A comment on the whole merge request, straight from the Overview.
@@ -1235,6 +2293,8 @@ export const MR_CLIENT_SCRIPT = `
         ovAdd(r.discussion);
         c.replaceWith(ovBox());
       },
+      draft: function (body) { return post('/drafts', { body: body }); },
+      drafted: function (r) { addDraft(r.draft); c.replaceWith(ovBox()); },
       cancel: function () { c.querySelector('textarea').value = ''; }
     });
     return c;
@@ -1272,7 +2332,10 @@ export const MR_CLIENT_SCRIPT = `
   function reviewEvents(list) {
     if (!act) return;
     qa('li.ev.rc', act).forEach(function (li) { li.remove(); });
-    list.filter(function (r) { return r.state === 'requested_changes'; }).forEach(function (r) {
+    list.filter(function (r) {
+      // Said in the activity already, with its time.
+      return r.state === 'requested_changes' && !inActivity('review', r.user, /^requested changes/);
+    }).forEach(function (r) {
       var empty = act.querySelector('li.nil');
       if (empty) empty.remove();
       var li = h('li', 'ev rc'), ic = h('span', 'no');
@@ -1429,6 +2492,13 @@ export const MR_CLIENT_SCRIPT = `
     mbox.appendChild(ready
       ? mrow('ok', 'Ready to merge into ' + ms.targetBranch)
       : mrow(pipeline ? 'wait' : 'warn', 'Merge blocked', BLOCKED[ms.status] || (M.hostName + " says it can't be merged yet (" + ms.status.replace(/_/g, ' ') + ').')));
+    if (ms.status === 'discussions_not_resolved' && openCount().open) {
+      var gu = h('div', 'mact'), gb = h('button', 'hbtn', 'Show the unresolved threads');
+      gb.type = 'button';
+      gb.addEventListener('click', function () { nextUnresolved(); });
+      gu.appendChild(gb);
+      mbox.appendChild(gu);
+    }
     if (newer) {
       mbox.appendChild(h('p', 'mnote', 'New commits were pushed since this page loaded. Reload it and review them before merging.'));
       return;
@@ -1611,6 +2681,40 @@ export const MR_CLIENT_SCRIPT = `
     }, function () { renderMerge(null); });
   }
 
+  // ── quick actions: GitLab ran them when the comment was posted; show what they did ──
+  /** Say what GitLab did (in its own words when it gives them), and show again what may have changed. */
+  function ranActions(a, body) {
+    var said = (a.summary || []).filter(function (x) { return x; }).join(' ');
+    var list = actionNames(body).map(function (n) { return '/' + n; });
+    toast(said || (list.length ? 'Quick actions sent to ' + M.hostName + ': ' + list.join(', ') + '.' : 'Quick actions sent to ' + M.hostName + '.'));
+    refreshDetails();
+    if (DRAFTS && list.indexOf('/submit_review') >= 0) reloadDrafts();
+    live(); // a comment kept with them, and anything else that came in
+  }
+  /** Labels, people, milestone, title and approvals as GitLab has them now; the merge box and reviewers too. */
+  function refreshDetails() {
+    loadState();
+    get('/details').then(function (d) {
+      M.labels = d.labels || [];
+      M.assignees = d.assignees || [];
+      M.reviewers = d.reviewers || [];
+      M.milestone = d.milestone || null;
+      var t = byId('mrtitle'), tb = t && t.querySelector('bdi');
+      if (tb && d.title) tb.textContent = d.title;
+      if (B) refreshMeta();
+      if (d.approvals) showApprovals(d.approvals);
+      if (side && B) render();
+    }, function () { /* the page keeps what it shows */ });
+  }
+  /** /submit_review posted the pending comments: those GitLab no longer has go (they come back as threads). */
+  function reloadDrafts() {
+    get('/drafts').then(function (j) {
+      var still = {};
+      (j.drafts || []).forEach(function (d) { still[d.id] = true; });
+      (DRAFTS || []).slice().forEach(function (d) { if (!still[d.id]) dropDraft(d.id); });
+    }, function () { /* kept as they are */ });
+  }
+
   // ── Request changes: a comment that says what must change, posted as a review ──
   var rq = byId('reqchg');
   if (rq) rq.addEventListener('click', function () {
@@ -1619,12 +2723,13 @@ export const MR_CLIENT_SCRIPT = `
     dlg.appendChild(h('h2', '', 'Request changes'));
     var body = h('div', 'dbody');
     body.appendChild(h('p', '', 'Say what needs to change. It is posted as a comment, and ' + M.hostName +
-      ' shows you as requesting changes, which blocks merging until you approve. You are added as a reviewer if you aren’t one.'));
+      ' shows you as requesting changes, which blocks merging until you approve. You are added as a reviewer if you aren’t one.' +
+      (reviewing() ? ' Your ' + (DRAFTS.length === 1 ? 'pending comment is' : DRAFTS.length + ' pending comments are') + ' posted with it.' : '')));
     var ta = h('textarea');
     ta.placeholder = 'What needs to change? (Markdown)';
     ta.setAttribute('aria-label', 'What needs to change');
     ta.dir = 'auto';
-    body.appendChild(ta);
+    body.appendChild(mdEditor(ta));
     var err = h('div', 'err');
     body.appendChild(err);
     dlg.appendChild(body);
@@ -1637,15 +2742,20 @@ export const MR_CLIENT_SCRIPT = `
     function send() {
       var text = ta.value.trim();
       if (!text) { err.textContent = 'Say what needs to change.'; ta.focus(); return; }
+      if (stillUploading(ta, err)) return;
       ok.disabled = no.disabled = true;
       ok.textContent = 'Sending…';
       err.textContent = '';
-      post('/request_changes', { body: text }).then(function (r) {
+      // With a review under way, its pending comments go with it (GitLab posts them all).
+      (reviewing() ? post('/review', { verdict: 'request_changes', body: text }) : post('/request_changes', { body: text })).then(function (r) {
         close();
-        if (r.discussion) { genList.appendChild(threadEl(r.discussion)); bump(); ovAdd(r.discussion); }
-        if (r.approvals) showApprovals(r.approvals);
-        setReviewers(r.reviewers);
-        loadState();
+        if (r.discussions) afterReview(r);
+        else {
+          if (r.discussion) { genList.appendChild(threadEl(r.discussion)); bump(); ovAdd(r.discussion); }
+          if (r.approvals) showApprovals(r.approvals);
+          setReviewers(r.reviewers);
+          loadState();
+        }
         toast(r.applied ? 'Changes requested.' : 'Your comment is posted, but this ' + M.hostName + " can't mark it as requesting changes (that needs a newer " + M.hostName + ').');
       }, function (e) {
         err.textContent = e.message;
@@ -1662,6 +2772,159 @@ export const MR_CLIENT_SCRIPT = `
     dlg.showModal();
     ta.focus();
   });
+
+  // ── submit your review: the pending comments at once, with a summary and a verdict ──
+  /** Bring the page up to date after a review was posted: pending comments became comments. */
+  function afterReview(r) {
+    // GitLab runs the quick actions of the pending comments as it posts them.
+    var acted = (DRAFTS || []).some(function (d) { return actionNames(d.body).length; });
+    Object.keys(draftsById).forEach(function (id) { dropDraft(Number(id)); });
+    if (DRAFTS) DRAFTS = [];
+    showReview();
+    if (r.discussions) mergeDiscussions(r.discussions);
+    if (r.approvals) showApprovals(r.approvals);
+    setReviewers(r.reviewers);
+    if (acted) refreshDetails(); else loadState();
+  }
+  if (rvBtn) rvBtn.addEventListener('click', function () {
+    var n = DRAFTS ? DRAFTS.length : 0;
+    var dlg = h('dialog', 'cdlg rqdlg rvdlg');
+    dlg.setAttribute('aria-label', 'Submit your review');
+    dlg.appendChild(h('h2', '', 'Submit your review'));
+    var body = h('div', 'dbody');
+    body.appendChild(h('p', '', (n === 1 ? 'Your pending comment is' : 'Your ' + n + ' pending comments are') +
+      ' posted together, and ' + M.hostName + ' lets the author know once.'));
+    var ta = h('textarea');
+    ta.placeholder = 'Summary (optional, Markdown)';
+    ta.setAttribute('aria-label', 'Summary');
+    ta.dir = 'auto';
+    body.appendChild(mdEditor(ta));
+    var picks = h('div', 'rvpick');
+    picks.setAttribute('role', 'radiogroup');
+    picks.setAttribute('aria-label', 'Your verdict');
+    [
+      ['comment', 'Comment', 'Post the comments without approving.'],
+      ['approve', 'Approve', 'Post the comments and approve the changes.'],
+      ['request_changes', 'Request changes', 'Post the comments and block merging until you approve. You are added as a reviewer if you aren’t one.']
+    ].forEach(function (o, i) {
+      var lab = h('label', 'rvopt'), r = h('input');
+      r.type = 'radio'; r.name = 'verdict'; r.value = o[0]; r.checked = i === 0;
+      if (o[0] === 'approve' && ((M.approvals.userHasApproved) || !M.approvals.userCanApprove)) r.disabled = true;
+      lab.appendChild(r);
+      var txt = h('span');
+      txt.appendChild(h('b', '', o[1]));
+      txt.appendChild(h('span', 'rvwhy', o[2]));
+      lab.appendChild(txt);
+      picks.appendChild(lab);
+    });
+    body.appendChild(picks);
+    var err = h('div', 'err');
+    body.appendChild(err);
+    dlg.appendChild(body);
+    var row = h('div', 'row');
+    var drop = h('button', 'link danger rvdrop', 'Discard review');
+    var no = h('button', 'hbtn', 'Cancel'), ok = h('button', 'hbtn primary', 'Submit review');
+    drop.type = no.type = ok.type = 'button';
+    row.appendChild(drop); row.appendChild(no); row.appendChild(ok);
+    dlg.appendChild(row);
+    function close() { if (dlg.open && dlg.close) dlg.close(); else dlg.remove(); }
+    function busy(on) { ok.disabled = no.disabled = drop.disabled = on; }
+    function submit() {
+      if (stillUploading(ta, err)) return;
+      var v = picks.querySelector('input:checked').value;
+      busy(true);
+      ok.textContent = 'Submitting…';
+      err.textContent = '';
+      post('/review', { verdict: v, body: ta.value.trim() }).then(function (r) {
+        close();
+        afterReview(r);
+        toast(v === 'request_changes' && !r.applied
+          ? 'Your comments are posted, but this ' + M.hostName + " can't mark them as requesting changes (that needs a newer " + M.hostName + ').'
+          : v === 'approve' ? 'Review submitted, and approved.' : v === 'request_changes' ? 'Review submitted: changes requested.' : 'Review submitted.');
+      }, function (e) {
+        err.textContent = e.message;
+        busy(false);
+        ok.textContent = 'Submit review';
+      });
+    }
+    function discard() {
+      confirmBox('Discard your review?', 'Your pending comments have not been posted. They will be gone for good.', 'Discard review').then(function (yes) {
+        if (!yes) return;
+        busy(true);
+        var ids = (DRAFTS || []).map(function (x) { return x.id; });
+        // One at a time: each deleted is gone from the page at once, so a failure leaves the rest to try again.
+        ids.reduce(function (p, id) {
+          return p.then(function () { return send('DELETE', '/drafts/' + id, {}).then(function () { dropDraft(id); }); });
+        }, Promise.resolve()).then(function () { close(); toast('Review discarded.'); }, function (e) {
+          err.textContent = e.message;
+          busy(false);
+        });
+      });
+    }
+    drop.addEventListener('click', discard);
+    no.addEventListener('click', close);
+    ok.addEventListener('click', submit);
+    ta.addEventListener('keydown', function (e) { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) submit(); });
+    dlg.addEventListener('keydown', function (e) { if (e.key === 'Escape') e.stopPropagation(); });
+    dlg.addEventListener('close', function () { dlg.remove(); });
+    document.body.appendChild(dlg);
+    if (dlg.showModal) dlg.showModal();
+    ta.focus();
+  });
+
+  // ── live: what others write, and new pushes, while the page is open ──
+  // Every 30 s while the page is in view (at once when it comes back into view), the threads
+  // are asked for again: new ones and new replies show where they belong, and edits,
+  // reactions and resolved states are redrawn; so is the activity, whose new events are
+  // put where their time says. A push since the page loaded is said once.
+  var LIVE_MS = 30000, liveTimer = 0, liveFails = 0, pushShown = false;
+  function liveSoon() {
+    if (!liveTimer && !swapped) liveTimer = setTimeout(live, LIVE_MS * Math.min(4, 1 + liveFails));
+  }
+  function live() {
+    clearTimeout(liveTimer);
+    liveTimer = 0;
+    if (swapped || document.visibilityState === 'hidden') return; // picked up again when in view
+    fetch(M.apiBase + '/discussions', { credentials: 'same-origin' }).then(function (r) {
+      if (!r.ok) throw new Error('status ' + r.status);
+      return r.json();
+    }).then(function (j) {
+      if (swapped || !j || !j.discussions) return;
+      liveFails = 0;
+      var pushed = !!(j.headSha && M.headSha && j.headSha !== M.headSha);
+      // Lines of another version than the code shown here are not today's lines.
+      j.discussions.forEach(function (d) {
+        var at = d.position && d.position.headSha;
+        if (at && at !== M.headSha && !threadsById[d.id]) { d.outdated = true; if (at === j.headSha) d.newer = true; }
+      });
+      var got = mergeDiscussions(j.discussions);
+      var events = j.activity ? mergeActivity(j.activity) : 0; // commits, labels, approvals... since
+      if (got.others) toast(got.others === 1 ? 'A new comment came in.' : got.others + ' new comments came in.');
+      if (pushed && !pushShown) { pushShown = true; showPushed(); }
+      if (got.threads || got.replies || pushed || events) loadState();
+    }).catch(function () { liveFails++; }).then(liveSoon);
+  }
+  /** New commits came after the page loaded: say so, with a way to load them. */
+  function showPushed() {
+    var bar = h('div', 'pushbar');
+    bar.setAttribute('role', 'status');
+    bar.appendChild(h('span', '', 'New commits were pushed since this page loaded.'));
+    var go = h('button', 'hbtn primary', 'Reload to review them');
+    go.type = 'button';
+    go.addEventListener('click', function () {
+      var unsent = qa('textarea').filter(function (t) { return t.value.trim(); });
+      if (!unsent.length) { location.reload(); return; }
+      confirmBox('Reload the page?', 'A comment you have not sent will be lost.', 'Reload').then(function (ok) { if (ok) location.reload(); });
+    });
+    var x = h('button', 'link', 'Later');
+    x.type = 'button';
+    x.addEventListener('click', function () { bar.remove(); });
+    bar.appendChild(go);
+    bar.appendChild(x);
+    document.body.appendChild(bar);
+  }
+  document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'visible') live(); });
+  liveSoon();
 
   if (M.stack) renderStack(M.stack);
   loadState(); // answers after this script has run, so everything below is set up

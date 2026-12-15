@@ -231,6 +231,12 @@ bar; anything else you type is searched for in titles and descriptions.
   the ones you approved and leaves them out. (On GitLab FOSS, which ignores approval
   filters, it checks each merge request's approvals instead: slower, and the tabs
   show no counts.)
+- **Waiting on me**, beside them, is the author's side: your own open merge
+  requests where a reviewer requested changes or threads that block merging are
+  unresolved. GitLab can't filter by either, so diffmap asks for your 100 most
+  recently updated open ones and picks these out (the tabs show no counts then).
+  In every list, an open merge request says **Changes requested** and
+  **Unresolved threads** when that is so.
 - The keyboard works throughout: ↑ ↓ and Enter pick, Esc goes back, Backspace in
   an empty bar takes the last token back to change it, and typing a filter's name
   with `:` (`author:`, `label:`) picks it. `/` jumps to the bar.
@@ -281,6 +287,57 @@ In full mode you can also:
   line comment. A line in a file that isn't part of the review (a caller
   somewhere else) is posted as a general comment that quotes the line, because
   GitLab can't attach a comment there.
+- **Writing a comment** works like GitLab's box, in every box that takes one (line,
+  file and general comments, replies, edits, Request changes, Submit review):
+  - **Write / Preview** tabs: Preview shows the comment as it will look
+    (Ctrl+Shift+P switches).
+  - A toolbar: Insert suggestion (on a line), **bold** (Ctrl+B), *italic*
+    (Ctrl+I), ~~strikethrough~~ (Ctrl+Shift+X), quote, code (Ctrl+E; a code block
+    for several lines), link (Ctrl+K), bulleted, numbered and task lists, a
+    collapsible section and a table. A button again takes its marks off. On a Mac,
+    ⌘ instead of Ctrl. Ctrl+Z undoes them.
+  - Lists carry on: Enter on a list item starts the next (the next number, an
+    empty box); Enter on an empty item ends the list.
+  - Suggestions as you type: `@` people (those taking part first, then the
+    project's members), `:` emoji (after two letters), `~` labels. ↑ ↓ to pick,
+    Enter or Tab to put it in, Esc to close.
+  - The box grows with the text. Comments show @mentions (linked to the person in
+    GitLab), `:emoji:`, `<details>` collapsible sections and suggested changes
+    the way GitLab does.
+  - **Quick actions:** start a line with `/` to pick one of GitLab's (`/approve`,
+    `/assign @…`, `/assign_reviewer @…`, `/label ~…`, `/milestone %…`, `/draft`,
+    `/ready`, `/merge`, `/title`, `/rebase`, `/submit_review`, `/estimate`,
+    `/spend` and more), each shown with what it takes and what it does; its
+    argument then gets its own suggestions. GitLab runs them when you post: a
+    comment of quick actions only leaves no comment, diffmap shows GitLab's summary
+    ("Added ~bug label.") and updates the title, labels, assignees, reviewers,
+    milestone, approvals and merge state at once. Text around them is posted as a
+    normal comment. In a pending review they run when you submit it.
+  - **References as you type:** `!` the project's merge requests, `#` its issues
+    (by number or words in the title), `%` its milestones.
+  - **Attach files:** the paperclip in the toolbar picks one or more files; you can
+    also drop files on the box or paste a screenshot. While a file uploads,
+    `{Uploading name…}` holds its place; then it becomes GitLab's link to it
+    (`![name](/uploads/…)` for images), stored by GitLab in the project. Up to
+    10 MB a file (GitLab's own limit still applies). A comment can't be sent until
+    its uploads are done. Images show as links in diffmap, which loads no images
+    from GitLab. Not in view-only mode.
+- **All the activity:** the Overview's Activity shows everything that happened to
+  the merge request, like GitLab's: commits pushed (ids and titles), title and
+  description edits, draft and ready, reviewers and assignees, approvals and
+  revoked approvals, labels in their colours, milestone, closed, reopened and
+  merged, mentions and more, each a compact line with who and when, in one
+  timeline with the comment threads, oldest first. **Show all activity / Show
+  comments only / Show history only** above it, as in GitLab (remembered). New
+  activity appears with new comments while the page is open. A GitLab without some
+  of these lists shows what it has.
+- **Suggest a change:** in the box of a comment on a line of the new code (or a
+  reply, or an edit, on such a line), **Insert suggestion** puts a
+  ```` ```suggestion ```` block with the line as it is now where the cursor is;
+  edit it to what the line should be. In GitLab the author sees it as a change
+  and can apply it with one click. `suggestion:-0+0` covers just that line: make
+  it `-1+2` for one line above and two below. Not offered on removed lines,
+  files, or outdated threads, where GitLab can't apply one.
 - **Comment on a file:** click **Comment** next to the file's name to comment on
   the file as a whole. It shows under the name, above the code, and in GitLab
   as a file comment (GitLab 16.4 or newer; an older GitLab gets a
@@ -291,7 +348,28 @@ In full mode you can also:
   it back), the pencil edits your own comment, and **⋮** has **Copy link** and
   **Delete comment**. The ✓ on a thread's first comment resolves it (green once
   resolved; click again to reopen), like GitLab; **Resolve thread** beside the
-  reply box does the same. The same thread in the Overview and in the code changes together.
+  reply box does the same, and ticking **Resolve thread** while replying answers
+  and resolves in one step. The same thread in the Overview and in the code changes together.
+- **Review in one go:** next to **Comment**, **Start a review** keeps the comment
+  pending (only you see it, GitLab keeps it: GitLab's draft notes); after that,
+  **Add to review** is the main button and Ctrl+Enter adds to the review. Pending
+  comments show dashed where they will go, and can be edited or deleted.
+  **Submit review** in the top bar (with how many are pending) posts them all at
+  once, with an optional summary, as **Comment**, **Approve** or **Request
+  changes**; **Discard review** deletes them. Request changes while a review is
+  under way posts its pending comments with it.
+- **Unresolved threads:** the status bar and the **Comments** tab say how many are
+  left; **Next unresolved** (or **U**) goes to each in turn, and **Hide resolved**
+  (remembered) puts resolved ones out of the way. When unresolved threads block
+  merging, the merge box has a button to them.
+- **Outdated comments:** a comment GitLab couldn't carry to the latest push (its
+  line changed) is marked **Outdated** and shown under its file's name with the
+  code it was written on, read from diffmap's copy at that commit, instead of on
+  whatever line now has its number.
+- **Live:** while the page is in view it asks GitLab every 30 seconds (and at once
+  when you come back to it) for new comments and replies, edits, reactions and
+  resolved threads, and shows them where they belong. A push since the page loaded
+  is said once, with a button to reload.
 - **Request changes:** next to **Approve**. Say what must change; it's posted
   as a review that marks you as requesting changes, which blocks merging until
   you approve (you're added as a reviewer if you aren't one). Needs a GitLab with

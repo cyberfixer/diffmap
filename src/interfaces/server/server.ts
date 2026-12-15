@@ -4,6 +4,7 @@ import { fontFile, fontsCss } from "./fonts.js";
 import { describeReport, readReport, reportsText, type LinkReport, type StoredReport } from "../../application/link-report.js";
 import {
   HostError,
+  formatBytes,
   RepoTooBigError,
   type Label,
   type LinePosition,
@@ -18,6 +19,8 @@ import {
   type MergeRequestHostPort,
   type ReviewProgressPort,
   type UserRef,
+  type MergeRequestFilters,
+  type Page,
 } from "../../application/ports/merge-request.port.js";
 import type { ReviewMergeRequestUseCase } from "../../application/use-cases/review-merge-request.js";
 import type { AnalysisResult } from "../../domain/analysis-result.js";
@@ -72,9 +75,14 @@ export interface AppDeps {
 }
 
 const COOKIE = "diffmap_session";
-const MR_API = /^\/api\/(.+?)\/-\/merge_requests\/(\d+)\/(discussions|approve|unapprove|viewed|since|status|labels|members|milestones|details|discussions\/([^/]+)\/notes)$/;
+const MR_API = /^\/api\/(.+?)\/-\/merge_requests\/(\d+)\/(discussions|approve|unapprove|viewed|since|code|status|labels|members|milestones|details|issues|merge_requests|discussions\/([^/]+)\/notes)$/;
+/** What the comment box suggests as you type (GET): issues for #, merge requests for !. */
+const LOOKUPS = ["labels", "members", "milestones", "issues", "merge_requests"];
 /** Merging, requesting changes, and what the Overview shows about them (the stack, reviewers, conflicts). */
-const REVIEW_API = /^\/api\/(.+?)\/-\/merge_requests\/(\d+)\/(merge|cancel_auto_merge|request_changes|state|conflicts|blame|subscribe|rereview)$/;
+const REVIEW_API = /^\/api\/(.+?)\/-\/merge_requests\/(\d+)\/(merge|cancel_auto_merge|request_changes|review|state|conflicts|blame|subscribe|rereview)$/;
+/** The signed-in user's pending comments: GET the list, POST one, PUT (edit) or DELETE one. */
+const DRAFT_API = /^\/api\/(.+?)\/-\/merge_requests\/(\d+)\/drafts(?:\/(\d+))?$/;
+const VERDICTS = ["comment", "approve", "request_changes"] as const;
 /** One comment (PUT: edit, DELETE: delete, POST …/award: react), or one thread (POST …/resolve). */
 const NOTE_API = /^\/api\/(.+?)\/-\/merge_requests\/(\d+)\/(?:notes\/(\d+)(\/award)?|discussions\/([^/]+)\/resolve)$/;
 /** GitLab's emoji names, e.g. "thumbsup", "+1", "white_check_mark". */
@@ -91,6 +99,13 @@ const branchName = (v: unknown): string | null =>
 /** The same for a group's list of merge requests. */
 const GROUP_LIST_API = /^\/api\/groups\/(.+?)\/-\/merge_requests\/(counts|users|branches)$/;
 const MAX_BODY = 64 * 1024;
+/** A file attached to a comment (POST: the file's bytes as the body, its name in X-File-Name). */
+const UPLOAD_API = /^\/api\/(.+?)\/-\/merge_requests\/(\d+)\/uploads$/;
+/**
+ * The biggest file diffmap passes on to GitLab: GitLab's own default limit. A GitLab whose
+ * admins raised theirs still gets at most this from diffmap; one with a lower limit says so (413).
+ */
+export const UPLOAD_MAX_BYTES = 10 * 1024 * 1024;
 
 class HttpError extends Error {
   constructor(readonly status: number, message: string) {
@@ -216,6 +231,24 @@ function readIds(v: unknown, name: string): number[] | undefined {
   return v as number[];
 }
 
+/**
+ * The project's merge requests for `!` in a comment: matching words of the title, and the
+ * one of that number when `q` is one (first). Most recently updated first, any state.
+ */
+async function findMergeRequests(
+  client: MergeRequestHostPort,
+  projectPath: string,
+  q: string,
+): Promise<{ iid: number; title: string; state: string; draft: boolean }[]> {
+  const n = /^\d+$/.test(q) ? Number(q) : 0;
+  const [exact, page] = await Promise.all([
+    n ? client.getMergeRequest(projectPath, n).catch(() => null) : null,
+    client.listMergeRequests(projectPath, { state: "all", perPage: 10, ...(q ? { search: q } : {}) }),
+  ]);
+  const all = [...(exact ? [exact] : []), ...page.items.filter((m) => m.iid !== exact?.iid)];
+  return all.slice(0, 10).map((m) => ({ iid: m.iid, title: m.title, state: m.state, draft: !!m.draft }));
+}
+
 function cookies(req: IncomingMessage): Record<string, string> {
   const out: Record<string, string> = {};
   for (const part of (req.headers.cookie ?? "").split(";")) {
@@ -266,6 +299,51 @@ async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> 
   }
 }
 
+/**
+ * A file name from the browser, made safe to pass on: what follows the last folder
+ * separator, without control characters, at most 200 characters (its extension kept).
+ * Null when nothing usable is left.
+ */
+export function uploadName(raw: string): string | null {
+  let name: string;
+  try {
+    name = decodeURIComponent(raw);
+  } catch {
+    return null;
+  }
+  name = name.split(/[/\\]/).pop()!.replace(/[\u0000-\u001f\u007f]/g, "").trim();
+  if (!name || name === "." || name === "..") return null;
+  if (name.length > 200) {
+    const ext = /\.[\w-]{1,16}$/.exec(name)?.[0] ?? "";
+    name = name.slice(0, 200 - ext.length) + ext;
+  }
+  return name;
+}
+
+/** A media type like "image/png" (parameters dropped), or a generic one when it isn't one. */
+const mediaType = (v: string | undefined): string => {
+  const t = (v ?? "").split(";")[0].trim().toLowerCase();
+  return /^[\w.+-]{1,64}\/[\w.+-]{1,128}$/.test(t) ? t : "application/octet-stream";
+};
+
+const tooBig = () => new HttpError(413, `The file is too big: diffmap attaches files up to ${formatBytes(UPLOAD_MAX_BYTES)}.`);
+
+/**
+ * The raw body of an upload, refused (413) as soon as it passes `max` bytes. The stream is
+ * left open when it is refused, so the answer still reaches the browser.
+ */
+async function readUpload(req: IncomingMessage, max: number): Promise<Buffer> {
+  if (Number(req.headers["content-length"]) > max) throw tooBig();
+  let size = 0;
+  const chunks: Buffer[] = [];
+  for await (const c of req.iterator({ destroyOnReturn: false })) {
+    size += (c as Buffer).length;
+    if (size > max) throw tooBig();
+    chunks.push(c as Buffer);
+  }
+  return Buffer.concat(chunks);
+}
+
 function readPosition(v: unknown): LinePosition | undefined {
   if (v === undefined || v === null) return undefined;
   const p = v as Record<string, unknown>;
@@ -278,6 +356,31 @@ function readPosition(v: unknown): LinePosition | undefined {
   }
   return { path: p.path, oldLine, newLine };
 }
+
+/**
+ * Of a person's own open merge requests, the ones that wait on them: a reviewer requested
+ * changes, or threads that block merging are unresolved. GitLab's list can't be filtered by
+ * either, so each one's reviewers are asked for (a few at a time); the order is kept.
+ */
+async function narrowToWaiting(
+  client: MergeRequestHostPort,
+  list: Page<MergeRequestSummary>,
+  projectPath?: string,
+): Promise<Page<MergeRequestSummary> & { partial?: boolean }> {
+  const keep = new Set<MergeRequestSummary>();
+  await mapLimit(list.items, 6, async (m) => {
+    if (m.state !== "opened") return;
+    const states = client.reviewerStates ? await client.reviewerStates(m.projectPath ?? projectPath ?? "", m.iid).catch(() => []) : [];
+    const by = states.filter((r) => r.state === "requested_changes").map((r) => r.user.name);
+    m.changesRequestedBy = by;
+    if (by.length || m.unresolved) keep.add(m);
+  });
+  return { items: list.items.filter((m) => keep.has(m)), page: 1, hasMore: false, ...(list.hasMore ? { partial: true } : {}) };
+}
+
+/** What a list asks GitLab for: "waiting on me" looks through one page of the person's open ones. */
+const waitingAsk = <T extends { state: MergeRequestState; page: number; perPage?: number }>(ask: T, f: MergeRequestFilters): T =>
+  f.waitingOnMe ? { ...ask, state: "opened", page: 1, perPage: 100 } : ask;
 
 /** The diffmap web service: sign-in with the code host, review maps, comments and approvals. */
 export function createApp(deps: AppDeps): Server {
@@ -670,14 +773,14 @@ export function createApp(deps: AppDeps): Server {
       const { order, cookie: sortCookie } = sortOf(req, url, "mrs", MR_ORDERS);
       const filters = readFilters(url.searchParams);
       const perPage = readPerPage(url.searchParams);
-      const ask = {
+      const ask = waitingAsk({
         state,
         order,
         page: pageOf(url.searchParams.get("page")),
         ...(perPage !== PER_PAGE[0] ? { perPage } : {}),
         ...(hasFilters(filters) ? { filters: withMe(filters, session.user.username) } : {}),
-      };
-      const [g, mergeRequests, labels, milestones, members] = await Promise.all([
+      }, filters);
+      const [g, listed, labels, milestones, members] = await Promise.all([
         client.getGroup(groupList).catch((err: unknown) => {
           if (err instanceof HostError && err.status === 404) throw new HttpError(404, `There is no group ${groupList} that you can see.`);
           throw err;
@@ -692,13 +795,15 @@ export function createApp(deps: AppDeps): Server {
       ]);
       // GitLab also finds a group by other letter case; show the real one.
       if (g.path !== groupList) return redirect(res, host.groupListPathFor(g.path) + url.search);
+      const mergeRequests = filters.waitingOnMe && !("refused" in listed) ? await narrowToWaiting(client, listed) : listed;
       return send(
         res,
         200,
         mergeRequestsPage({
-          user: session.user, host, group: g, state, order, mergeRequests, maxRepoBytes: deps.review.sizeLimit, admin: isAdmin(session),
+          user: session.user, host, group: g, state: ask.state, order, mergeRequests, maxRepoBytes: deps.review.sizeLimit, admin: isAdmin(session),
           filters, perPage, choices: { labels, milestones, members }, canCreate: !viewOnly,
           ...("refused" in mergeRequests ? { refused: true } : {}),
+          ...("partial" in mergeRequests && mergeRequests.partial ? { partial: true } : {}),
         }),
         undefined,
         sortCookie ? { "Set-Cookie": sortCookie } : {},
@@ -786,7 +891,8 @@ export function createApp(deps: AppDeps): Server {
       const client = deps.hostFor(tokenFor(session));
       const q = (url.searchParams.get("q") ?? "").trim().slice(0, 100);
       if (groupApi[2] === "counts") {
-        if (!client.countGroupMergeRequests) return json(res, 200, { counts: null });
+        // "Waiting on me" is narrowed by diffmap after GitLab answers: GitLab can't count it.
+        if (!client.countGroupMergeRequests || readFilters(url.searchParams).waitingOnMe) return json(res, 200, { counts: null });
         const counts = await client.countGroupMergeRequests(groupPath, withMe(readFilters(url.searchParams), session.user.username)).catch(() => null);
         return json(res, 200, { counts });
       }
@@ -804,7 +910,7 @@ export function createApp(deps: AppDeps): Server {
       const client = deps.hostFor(tokenFor(session));
       const q = (url.searchParams.get("q") ?? "").trim().slice(0, 100);
       if (listApi[2] === "counts") {
-        if (!client.countMergeRequests) return json(res, 200, { counts: null });
+        if (!client.countMergeRequests || readFilters(url.searchParams).waitingOnMe) return json(res, 200, { counts: null });
         const counts = await client.countMergeRequests(projectPath, withMe(readFilters(url.searchParams), session.user.username)).catch(() => null);
         return json(res, 200, { counts });
       }
@@ -822,19 +928,31 @@ export function createApp(deps: AppDeps): Server {
       const projectPath = decodePath(summary[1]);
       const iids = [...new Set((url.searchParams.get("iids") ?? "").split(",").map(Number).filter((n) => Number.isInteger(n) && n > 0))].slice(0, 50);
       const client = deps.hostFor(tokenFor(session));
-      const items: Record<number, { approvals: { count: number; required: number; left: number } | null; pipeline: Pipeline | null }> = {};
+      // ?ask=: the open ones, whose reviewers' requests for changes are shown too.
+      const ask = new Set((url.searchParams.get("ask") ?? "").split(",").map(Number));
+      const items: Record<number, {
+        approvals: { count: number; required: number; left: number } | null;
+        pipeline: Pipeline | null;
+        changesRequestedBy?: string[];
+      }> = {};
       await mapLimit(iids, 6, async (iid) => {
-        const [a, pipeline] = await Promise.all([
+        const [a, pipeline, reviewers] = await Promise.all([
           client.getApprovals(projectPath, iid).catch(() => null),
           client.getPipeline ? client.getPipeline(projectPath, iid).catch(() => null) : null,
+          ask.has(iid) && client.reviewerStates ? client.reviewerStates(projectPath, iid).catch(() => null) : null,
         ]);
-        items[iid] = { approvals: a ? { count: a.approvedBy.length, required: a.required ?? 0, left: a.left ?? 0 } : null, pipeline };
+        const asking = reviewers?.filter((r) => r.state === "requested_changes").map((r) => r.user.name);
+        items[iid] = {
+          approvals: a ? { count: a.approvedBy.length, required: a.required ?? 0, left: a.left ?? 0 } : null,
+          pipeline,
+          ...(asking?.length ? { changesRequestedBy: asking } : {}),
+        };
       });
       return json(res, 200, { items });
     }
 
     const api = path.match(MR_API);
-    if (api && method === "GET" && (api[3] === "labels" || api[3] === "members" || api[3] === "milestones")) {
+    if (api && method === "GET" && LOOKUPS.includes(api[3])) {
       if (!session) return json(res, 401, { error: "Not signed in." });
       const projectPath = decodePath(api[1]);
       const client = deps.hostFor(tokenFor(session));
@@ -843,9 +961,28 @@ export function createApp(deps: AppDeps): Server {
         if (!client.listMilestones) throw new HttpError(501, "Not available.");
         return json(res, 200, { milestones: await client.listMilestones(projectPath) });
       }
-      if (!client.searchMembers) throw new HttpError(501, "Not available.");
       const q = (url.searchParams.get("q") ?? "").trim().slice(0, 100);
+      if (api[3] === "issues") {
+        if (!client.searchIssues) throw new HttpError(501, "Not available.");
+        return json(res, 200, { issues: await client.searchIssues(projectPath, q) });
+      }
+      if (api[3] === "merge_requests") return json(res, 200, { mergeRequests: await findMergeRequests(client, projectPath, q) });
+      if (!client.searchMembers) throw new HttpError(501, "Not available.");
       return json(res, 200, { users: await client.searchMembers(projectPath, q) });
+    }
+    if (api && method === "GET" && api[3] === "details") {
+      // What quick actions may have changed: the page shows it again after a comment that held some.
+      if (!session) return json(res, 401, { error: "Not signed in." });
+      const client = deps.hostFor(tokenFor(session));
+      const mr = await client.getMergeRequest(decodePath(api[1]), Number(api[2]));
+      const [labels, approvals] = await Promise.all([
+        withColors(session, mr.projectPath, mr.labels ?? []),
+        client.getApprovals(mr.projectPath, mr.iid).catch(() => null),
+      ]);
+      return json(res, 200, {
+        title: mr.title, draft: !!mr.draft, state: mr.state, targetBranch: mr.targetBranch,
+        labels, assignees: mr.assignees ?? [], reviewers: mr.reviewers ?? [], milestone: mr.milestone ?? null, approvals,
+      });
     }
     if (api && method === "GET" && api[3] === "since") {
       if (!session) return json(res, 401, { error: "Not signed in." });
@@ -864,6 +1001,31 @@ export function createApp(deps: AppDeps): Server {
         ...(since.binary ? { binary: true } : {}),
         ...(since.rebased !== undefined ? { rebased: since.rebased } : {}),
       });
+    }
+    if (api && method === "GET" && api[3] === "discussions") {
+      // What an open page polls for: the threads and the activity now, and the head, so it can say a push came.
+      if (!session) return json(res, 401, { error: "Not signed in." });
+      const client = deps.hostFor(tokenFor(session));
+      const mr = await client.getMergeRequest(decodePath(api[1]), Number(api[2]));
+      const [discussions, activity] = await Promise.all([
+        deps.review.discussions(client, mr),
+        // null: not known (the page keeps what it has).
+        client.listActivity ? client.listActivity(mr.projectPath, mr.iid).catch(() => null) : null,
+      ]);
+      return json(res, 200, { headSha: mr.diffRefs.headSha, discussions, activity });
+    }
+    if (api && method === "GET" && api[3] === "code") {
+      // The code an outdated comment was written on: a few lines of a file at an earlier version.
+      if (!session) return json(res, 401, { error: "Not signed in." });
+      const sha = url.searchParams.get("sha") ?? "";
+      const file = url.searchParams.get("path") ?? "";
+      const line = Number(url.searchParams.get("line"));
+      if (!SHA.test(sha) || !file || file.length > 4096 || file.includes("\0") || !Number.isInteger(line) || line < 1) {
+        throw new HttpError(400, "Expected sha, path and line.");
+      }
+      const token = tokenFor(session);
+      const code = await deps.review.codeAt(deps.hostFor(token), await token(), decodePath(api[1]), Number(api[2]), { sha, path: file, line, above: 3 });
+      return json(res, 200, code ?? { unavailable: true });
     }
     if (api && method === "GET" && api[3] === "status") {
       if (!session) return json(res, 401, { error: "Not signed in." });
@@ -920,14 +1082,17 @@ export function createApp(deps: AppDeps): Server {
         log(`details: ${mr.projectPath}!${iid} by @${session.user.username}`);
         return json(res, 200, { ...people, labels: await withColors(session, mr.projectPath, people.labels) });
       }
-      if (api[3] === "labels" || api[3] === "members" || api[3] === "status") throw new HttpError(405, "Use GET.");
+      if ([...LOOKUPS, "status", "since", "code"].includes(api[3])) throw new HttpError(405, "Use GET.");
       if (api[3] === "approve" || api[3] === "unapprove") {
         return json(res, 200, await deps.review.setApproval(host, projectPath, iid, api[3] === "approve"));
       }
       const text = typeof body.body === "string" ? body.body.trim() : "";
       if (!text) throw new HttpError(400, "The comment is empty.");
       if (api[4]) {
-        return json(res, 201, await host.reply(projectPath, iid, decodeURIComponent(api[4]), text));
+        // The reply; with quick actions, what they did too (no reply is kept for quick actions only).
+        const r = await deps.review.reply(host, projectPath, iid, decodeURIComponent(api[4]), text);
+        if (!r.note) return json(res, 200, { actions: r.actions });
+        return json(res, 201, r.actions ? { ...r.note, actions: r.actions } : r.note);
       }
       const position = readPosition(body.position);
       const code = typeof body.code === "string" ? body.code.slice(0, 2000) : undefined;
@@ -1006,6 +1171,24 @@ export function createApp(deps: AppDeps): Server {
         log(`cancel auto-merge: ${who}`);
         return json(res, 200, { merge });
       }
+      if (what === "review") {
+        // Submit the review: every pending comment at once, with a summary and a verdict.
+        if (!client.submitReview) throw new HttpError(501, "Not available.");
+        const verdict = VERDICTS.find((v) => v === body.verdict);
+        if (!verdict) throw new HttpError(400, "Expected { verdict: comment | approve | request_changes }.");
+        if (body.body !== undefined && typeof body.body !== "string") throw new HttpError(400, "body must be text.");
+        const text = typeof body.body === "string" ? body.body.trim() : "";
+        const pending = client.listDrafts ? await client.listDrafts(mr.projectPath, iid) : [];
+        if (!pending.length && !text && verdict !== "approve") throw new HttpError(400, "There is nothing to submit: add a comment or a summary.");
+        const { applied } = await client.submitReview(mr, { ...(text ? { body: text } : {}), verdict });
+        log(`review (${verdict}, ${pending.length} pending): ${who}${applied ? "" : " (comments only)"}`);
+        const [discussions, approvals, reviewers] = await Promise.all([
+          deps.review.discussions(client, mr),
+          client.getApprovals(mr.projectPath, iid),
+          client.reviewerStates ? client.reviewerStates(mr.projectPath, iid).catch(() => null) : null,
+        ]);
+        return json(res, 200, { applied, discussions, approvals, reviewers });
+      }
       // request_changes
       if (!client.requestChanges) throw new HttpError(501, "Not available.");
       const text = typeof body.body === "string" ? body.body.trim() : "";
@@ -1013,13 +1196,76 @@ export function createApp(deps: AppDeps): Server {
       const { applied } = await client.requestChanges(mr, text);
       log(`request changes: ${who}${applied ? "" : " (comment only)"}`);
       const [discussions, approvals, reviewers] = await Promise.all([
-        client.listDiscussions(mr.projectPath, iid),
+        deps.review.discussions(client, mr),
         client.getApprovals(mr.projectPath, iid),
         client.reviewerStates ? client.reviewerStates(mr.projectPath, iid).catch(() => null) : null,
       ]);
       // The new comment: the latest of this user's with this text.
       const discussion = [...discussions].reverse().find((d) => d.notes.some((n) => n.author.username === session.user.username && n.body.trim() === text)) ?? null;
       return json(res, 200, { applied, discussion, approvals, reviewers });
+    }
+
+    const draftApi = path.match(DRAFT_API);
+    if (draftApi) {
+      if (!session) return json(res, 401, { error: "Not signed in." });
+      if (viewOnly) throw new HttpError(403, "View-only mode: comments and approvals are turned off.");
+      const projectPath = decodePath(draftApi[1]);
+      const iid = Number(draftApi[2]);
+      const client = deps.hostFor(tokenFor(session));
+      if (!client.listDrafts || !client.createDraft || !client.editDraft || !client.deleteDraft) throw new HttpError(501, "Not available.");
+      const id = draftApi[3] ? Number(draftApi[3]) : null;
+      if (id === null && method === "GET") return json(res, 200, { drafts: await client.listDrafts(projectPath, iid) });
+      const body = await readJson(req); // JSON only, so other sites can't send these from a form
+      const text = typeof body.body === "string" ? body.body.trim() : "";
+      if (id === null) {
+        if (method !== "POST") throw new HttpError(405, "Use GET or POST.");
+        if (!text) throw new HttpError(400, "The comment is empty.");
+        if (body.discussionId !== undefined && (typeof body.discussionId !== "string" || !/^[0-9a-f]{1,64}$/i.test(body.discussionId))) {
+          throw new HttpError(400, "discussionId must be a thread's id.");
+        }
+        const made = await deps.review.draft(client, projectPath, iid, {
+          body: text,
+          position: readPosition(body.position),
+          ...(typeof body.code === "string" ? { code: body.code.slice(0, 2000) } : {}),
+          general: body.outside === true,
+          ...(body.discussionId ? { discussionId: body.discussionId as string } : {}),
+          resolve: body.resolve === true,
+        });
+        return json(res, 201, made);
+      }
+      if (method === "PUT") {
+        if (!text) throw new HttpError(400, "The comment is empty.");
+        return json(res, 200, await client.editDraft(projectPath, iid, id, text));
+      }
+      if (method === "DELETE") {
+        await client.deleteDraft(projectPath, iid, id);
+        return json(res, 200, { deleted: true });
+      }
+      throw new HttpError(405, "Use PUT or DELETE.");
+    }
+
+    // ── a file attached to a comment, passed on to GitLab ──
+    const upload = path.match(UPLOAD_API);
+    if (upload) {
+      if (!session) return json(res, 401, { error: "Not signed in." });
+      if (method !== "POST") throw new HttpError(405, "Use POST.");
+      if (viewOnly) throw new HttpError(403, "View-only mode: comments and approvals are turned off.");
+      // The body is the file itself, so the JSON check that keeps other sites out of the other
+      // routes doesn't apply. This custom header does it instead: a form on another site can't
+      // set one, and a script there can't either without a CORS preflight, which diffmap never allows.
+      const rawName = req.headers["x-file-name"];
+      if (typeof rawName !== "string") throw new HttpError(400, "Expected the file's name in X-File-Name.");
+      const name = uploadName(rawName);
+      if (!name) throw new HttpError(400, "That file name can't be used.");
+      if (Number(req.headers["content-length"]) > UPLOAD_MAX_BYTES) throw tooBig(); // before asking GitLab anything
+      const client = deps.hostFor(tokenFor(session));
+      if (!client.uploadFile) throw new HttpError(501, "Not available.");
+      const mr = await client.getMergeRequest(decodePath(upload[1]), Number(upload[2])); // checks access, gives the canonical path
+      const bytes = await readUpload(req, UPLOAD_MAX_BYTES);
+      if (!bytes.length) throw new HttpError(400, "The file is empty.");
+      const file = await client.uploadFile(mr.projectPath, name, mediaType(req.headers["content-type"]), bytes);
+      log(`upload: ${mr.projectPath}!${mr.iid} by @${session.user.username} (${formatBytes(bytes.length)})`);
+      return json(res, 201, { alt: file.alt, url: file.url, markdown: file.markdown });
     }
 
     const noteApi = path.match(NOTE_API);
@@ -1177,15 +1423,15 @@ export function createApp(deps: AppDeps): Server {
       const client = deps.hostFor(tokenFor(session));
       const filters = readFilters(url.searchParams);
       const perPage = readPerPage(url.searchParams);
-      const ask = {
+      const ask = waitingAsk({
         state,
         order,
         page: pageOf(url.searchParams.get("page")),
         ...(perPage !== PER_PAGE[0] ? { perPage } : {}),
         ...(hasFilters(filters) ? { filters: withMe(filters, session.user.username) } : {}),
-      };
+      }, filters);
       // What the filters offer to pick from; a list that fails just offers less.
-      const [project, mergeRequests, labels, milestones, members] = await Promise.all([
+      const [project, listed, labels, milestones, members] = await Promise.all([
         client.getProject(listOf),
         client.listMergeRequests(listOf, ask).catch((err: unknown) => {
           // A filter GitLab refuses (an old GitLab, say) shouldn't lose the page.
@@ -1198,13 +1444,15 @@ export function createApp(deps: AppDeps): Server {
       ]);
       // GitLab also finds a project by an old path or other letter case; show the real one.
       if (project.path !== listOf) return redirect(res, host.projectPathFor(project.path) + url.search);
+      const mergeRequests = filters.waitingOnMe && !("refused" in listed) ? await narrowToWaiting(client, listed, project.path) : listed;
       return send(
         res,
         200,
         mergeRequestsPage({
-          user: session.user, host, project, state, order, mergeRequests, maxRepoBytes: deps.review.sizeLimit, admin: isAdmin(session),
+          user: session.user, host, project, state: ask.state, order, mergeRequests, maxRepoBytes: deps.review.sizeLimit, admin: isAdmin(session),
           filters, perPage, choices: { labels, milestones, members }, canCreate: !viewOnly,
           ...("refused" in mergeRequests ? { refused: true } : {}),
+          ...("partial" in mergeRequests && mergeRequests.partial ? { partial: true } : {}),
         }),
         undefined,
         sortCookie ? { "Set-Cookie": sortCookie } : {},
@@ -1224,13 +1472,17 @@ export function createApp(deps: AppDeps): Server {
       // merging. While the code is fetched and analysed, the Changes tab shows how far it
       // is, and the page loads the changes in the background once they are ready.
       // The stack comes with the page (one request to GitLab), so it shows with everything else.
-      const [discussions, approvals, viewed, participants, labels, stack] = await Promise.all([
-        review.ready ? review.discussions : client.listDiscussions(review.mr.projectPath, iid),
+      const [discussions, approvals, viewed, participants, labels, stack, drafts, activity] = await Promise.all([
+        review.ready ? review.discussions : deps.review.discussions(client, review.mr),
         review.ready ? review.approvals : client.getApprovals(review.mr.projectPath, iid),
         deps.viewed.getViewed(session.user.username, review.mr.projectPath, iid),
         client.listParticipants ? client.listParticipants(review.mr.projectPath, iid).catch(() => []) : [],
         withColors(session, review.mr.projectPath, review.mr.labels ?? []),
         client.listStack ? client.listStack(review.mr).catch(() => null) : null,
+        // The signed-in user's review so far: pending comments are kept by GitLab until submitted.
+        client.listDrafts && !viewOnly ? client.listDrafts(review.mr.projectPath, iid).catch(() => null) : null,
+        // Commits pushed, labels, reviewers, approvals, merged...: the Overview's activity with the comments.
+        client.listActivity ? client.listActivity(review.mr.projectPath, iid).catch(() => []) : [],
       ]);
       // The others of the stack, nearest first, are got ready in the background: moving to one
       // of them (‹ ›, or the Stack card) then opens its changes at once.
@@ -1266,6 +1518,9 @@ export function createApp(deps: AppDeps): Server {
           labels,
           participants,
           stack,
+          drafts,
+          ...(!viewOnly && client.uploadFile ? { uploadMax: UPLOAD_MAX_BYTES } : {}),
+          activity,
           ...(review.ready ? {} : { pending: { statusUrl: `${apiBase}/status`, status: review.status } }),
         },
       });

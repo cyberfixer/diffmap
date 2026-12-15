@@ -12,8 +12,9 @@ import { FAVICON_INLINE, FAVICON_LINK, STYLE_BUTTON, THEME_BOOT, THEME_BUTTON } 
 import { MR_CLIENT_SCRIPT } from "./html-client-mr.js";
 import { TOUR_BUTTON, TOUR_SCRIPT, TOUR_STYLE } from "./html-tour.js";
 import { BADGE_SCRIPT, BADGE_STYLE, avatarHtml, labelPill, pipelineBadge } from "./badges.js";
-import { markdownHtml, type MarkdownLinks } from "./markdown.js";
+import { EMOJI, markdownHtml, type MarkdownLinks } from "./markdown.js";
 import type {
+  ActivityEvent,
   Approvals,
   Label,
   MergeRequestInfo,
@@ -22,6 +23,7 @@ import type {
   ReviewDiscussion,
   StackEntry,
   ViewedMarks,
+  DraftNote,
 } from "../../application/ports/merge-request.port.js";
 import type { PreparingStatus } from "../../application/use-cases/review-merge-request.js";
 
@@ -52,6 +54,12 @@ export interface MrPage {
   pending?: { statusUrl: string; status: PreparingStatus };
   /** The stack it is part of, bottom first, when known as the page is made (else the page asks for it). */
   stack?: StackEntry[] | null;
+  /** The signed-in user's pending comments (their review so far); null when the host can't keep them. */
+  drafts?: DraftNote[] | null;
+  /** Files can be attached to comments, up to this many bytes; absent: they can't. */
+  uploadMax?: number;
+  /** What happened besides comments (commits, labels, approvals...), oldest first. */
+  activity?: ActivityEvent[];
 }
 
 /**
@@ -436,9 +444,9 @@ export function renderHtml(
   // Lines in changed files that must stay visible when folded (call sites, comments).
   const keepLines = new Map<string, Set<number>>();
   const keepOld = new Map<string, Set<number>>();
-  for (const d of mrPage?.discussions ?? []) {
+  for (const d of [...(mrPage?.discussions ?? []), ...(mrPage?.drafts ?? [])]) {
     const p = d.position;
-    if (!p) continue;
+    if (!p || ("outdated" in d && d.outdated)) continue; // an outdated comment's numbers are another version's lines
     if (p.newLine !== null) (keepLines.get(p.path) ?? keepLines.set(p.path, new Set()).get(p.path)!).add(p.newLine);
     else if (p.oldLine !== null) (keepOld.get(p.path) ?? keepOld.set(p.path, new Set()).get(p.path)!).add(p.oldLine);
   }
@@ -630,6 +638,7 @@ export function renderHtml(
           user: mrPage.user,
           approvals: mrPage.approvals,
           discussions: mrPage.discussions,
+          activity: mrPage.activity ?? [],
           viewed: mrPage.viewed,
           readOnly: !!mrPage.readOnly,
           indexState: mrPage.indexState ?? "none",
@@ -642,6 +651,8 @@ export function renderHtml(
           author: mrPage.mr.author,
           md: markdownLinks(mrPage),
           ...(mrPage.stack ? { stack: mrPage.stack } : {}),
+          drafts: mrPage.readOnly ? null : mrPage.drafts ?? null,
+          ...(mrPage.uploadMax && !mrPage.readOnly ? { uploadMax: mrPage.uploadMax } : {}),
           ...(mrPage.pending ? { pending: mrPage.pending } : {}),
         }
       : null,
@@ -731,7 +742,8 @@ ${mrPage?.pending ? prepHtml(mrPage.pending.status) : ""}
     </section>
   <footer class="status">
     ${mrPage && !mrPage.readOnly ? `<span class="chint"><span class="plus" aria-hidden="true">+</span>Click a line number to comment on that line</span>` : ""}
-    <span class="keys" title="Keyboard shortcuts. The up and down arrows move through usages while a symbol is selected; otherwise they scroll."><span><kbd>←</kbd><kbd>→</kbd> back / forward</span><span><kbd>↑</kbd><kbd>↓</kbd> usages</span><span><kbd>N</kbd><kbd>P</kbd> next / previous file</span><span><kbd>/</kbd> search</span><span><kbd>V</kbd> viewed</span><span><kbd>C</kbd> collapse</span>${mrPage ? `<span><kbd>B</kbd> blame</span>` : ""}<span><kbd>Esc</kbd> close</span></span>
+    ${mrPage ? `<button class="mini unres" id="unres" type="button" hidden title="Go to the next unresolved thread (U)"></button>` : ""}
+    <span class="keys" title="Keyboard shortcuts. The up and down arrows move through usages while a symbol is selected; otherwise they scroll."><span><kbd>←</kbd><kbd>→</kbd> back / forward</span><span><kbd>↑</kbd><kbd>↓</kbd> usages</span><span><kbd>N</kbd><kbd>P</kbd> next / previous file</span><span><kbd>/</kbd> search</span><span><kbd>V</kbd> viewed</span><span><kbd>C</kbd> collapse</span>${mrPage ? `<span><kbd>B</kbd> blame</span><span><kbd>U</kbd> unresolved</span>` : ""}<span><kbd>Esc</kbd> close</span></span>
   </footer>
   </main>
 </div>
@@ -771,6 +783,7 @@ function markdownLinks(p: MrPage): MarkdownLinks {
     ...(project !== p.mr.webUrl ? { project } : {}),
     ...(at > 0 ? { origin: project.slice(0, at) } : {}),
     ...(p.projectUrl ? { mergeRequests: p.projectUrl } : {}),
+    emoji: EMOJI,
   };
 }
 
@@ -789,7 +802,7 @@ function mrActions(p: MrPage): string {
   const disabled = !a.userHasApproved && !a.userCanApprove ? " disabled title=\"You can't approve this merge request\"" : "";
   return `${approvedNote}
     <a class="hbtn" href="${esc(p.mr.webUrl)}">Open in ${esc(p.hostName ?? "GitLab")}</a>
-    ${p.readOnly ? `<span class="pill" title="This diffmap is view-only: comment and approve in ${esc(p.hostName ?? "GitLab")}">View only</span>` : `<button class="hbtn" id="reqchg" type="button" title="Post a comment that says what must change, and block merging until it does">Request changes</button><button class="hbtn ${a.userHasApproved ? "" : "primary"}" id="approve" type="button" aria-pressed="${a.userHasApproved}"${disabled}>${label}</button>`}`;
+    ${p.readOnly ? `<span class="pill" title="This diffmap is view-only: comment and approve in ${esc(p.hostName ?? "GitLab")}">View only</span>` : `<button class="hbtn" id="review" type="button" title="Post your pending comments together, as one review" hidden>Submit review</button><button class="hbtn" id="reqchg" type="button" title="Post a comment that says what must change, and block merging until it does">Request changes</button><button class="hbtn ${a.userHasApproved ? "" : "primary"}" id="approve" type="button" aria-pressed="${a.userHasApproved}"${disabled}>${label}</button>`}`;
 }
 
 /**
@@ -811,7 +824,14 @@ function overviewHtml(p: MrPage, n: { files: number; add: number; del: number; s
         <div class="msec" id="ovappr"></div>
         <div class="msec mbox" id="ovmerge" aria-live="polite"><div class="mrow"><span class="mic wait" aria-hidden="true"></span><div class="mtx"><b>Checking whether it can be merged…</b></div></div></div>
       </section>
-      <h2 class="ovh">Activity</h2>
+      <div class="ovah">
+        <h2 class="ovh">Activity</h2>
+        <select class="ovfilter" id="ovfilter" aria-label="Activity to show">
+          <option value="all">Show all activity</option>
+          <option value="comments">Show comments only</option>
+          <option value="history">Show history only</option>
+        </select>
+      </div>
       <ol class="ovact" id="ovact"></ol>
       <div id="ovnew"></div>
     </div>
