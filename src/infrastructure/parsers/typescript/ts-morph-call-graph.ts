@@ -9,8 +9,13 @@ import { CallCollector, walkNeighbourhood } from "../../../application/call-grap
 import { listSymbolNodes } from "./symbols.js";
 import { TsConfigResolution, isResolutionConfig } from "./tsconfig-resolution.js";
 
-/** How imports are resolved before the repo's own configs are asked (see TsConfigResolution). */
-export const BASE_RESOLUTION = ts.ModuleResolutionKind.Node10;
+/**
+ * How imports are resolved before the repo's own configs are asked (see TsConfigResolution):
+ * as a bundler does, which is how most TypeScript code today is built (Node10 is deprecated
+ * in TypeScript 6). `./x.js` finds x.ts either way; `exports` and `imports` of the repo's
+ * packages are read by WorkspaceResolution, since node_modules is not loaded.
+ */
+export const BASE_RESOLUTION = ts.ModuleResolutionKind.Bundler;
 
 export class TsMorphCallGraph implements CallGraphPort {
   readonly supportedExtensions = [".ts", ".tsx"] as const;

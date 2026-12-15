@@ -27,7 +27,7 @@ export interface WorkspacePackage {
 export class Workspace {
   /** Packages by name: workspace members first, then the shallowest. */
   readonly packages = new Map<string, WorkspacePackage>();
-  /** Every package.json by folder, named or not. */
+  /** Every package.json by folder, named or not (for `imports`, which reads the nearest one). */
   readonly manifests = new Map<string, Record<string, unknown>>();
 
   constructor(configs: { path: string; source: string }[]) {

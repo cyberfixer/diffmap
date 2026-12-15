@@ -9,7 +9,8 @@ const EXTENSION = /(\.d)?\.([cm]?[jt]sx?)$/;
 
 /**
  * Finds the packages of a monorepo in the repo itself, where Node would look in node_modules:
- * `import { x } from "@org/shared"` (a workspace package). Reads `types`, `typings`, `module`, `main`,
+ * `import { x } from "@org/shared"` (a workspace package) and `import "#utils"` (package.json
+ * `imports`). Reads `exports` (conditions and `./*` patterns), `types`, `typings`, `module`, `main`,
  * and when they point at a build that is not in the repo (dist/, build/, lib/...), takes the source
  * it was built from (src/...). Files are mounted at "/" + their path in the repo.
  */
@@ -20,11 +21,21 @@ export class WorkspaceResolution {
 
   /** Whether there is anything to resolve this way. */
   get any(): boolean {
-    return this.workspace.packages.size > 0;
+    return this.workspace.packages.size > 0 || [...this.workspace.manifests.values()].some((m) => m.imports !== undefined);
   }
 
-  /** The source file an import of a workspace package points at, if the repo has it. */
+  /** The source file an import of a workspace package (or a `#` import) points at, if the repo has it. */
   resolve(name: string, fromFile: string, exists: (path: string) => boolean): ts.ResolvedModuleFull | undefined {
+    if (name.startsWith("#")) {
+      const owner = this.nearestWithImports(fromFile);
+      if (!owner) return undefined;
+      return this.cached(`${owner.dir}|${name}`, () => {
+        // `"#db": "./src/db.ts"`, or a package: `"#db": "@org/db"`.
+        const targets = mapTargets(owner.manifest.imports, name);
+        const packages = targets.filter((t) => !t.startsWith(".") && !t.startsWith("#"));
+        return this.first(targets.flatMap((t) => candidates(owner.dir, t)), exists) ?? this.firstBare(packages, fromFile, exists);
+      });
+    }
     if (name.startsWith(".") || name.startsWith("/")) return undefined;
     return this.cached(name, () => {
       const at = this.packageOf(name);
@@ -42,6 +53,25 @@ export class WorkspaceResolution {
     return { pkg, sub: rest ? `./${rest}` : "." };
   }
 
+  private nearestWithImports(file: string): { dir: string; manifest: Record<string, unknown> } | undefined {
+    let dir = posix.dirname(file.replace(/^\//, ""));
+    for (;;) {
+      const key = dir === "." ? "" : dir;
+      const manifest = this.workspace.manifests.get(key);
+      if (manifest) return manifest.imports && typeof manifest.imports === "object" ? { dir: key, manifest } : undefined; // the nearest package.json decides
+      if (key === "") return undefined;
+      dir = posix.dirname(dir);
+    }
+  }
+
+  private firstBare(names: string[], fromFile: string, exists: (path: string) => boolean): ts.ResolvedModuleFull | undefined {
+    for (const n of names) {
+      const r = this.resolve(n, fromFile, exists);
+      if (r) return r;
+    }
+    return undefined;
+  }
+
   private first(paths: string[], exists: (path: string) => boolean): ts.ResolvedModuleFull | undefined {
     const found = paths.find(exists);
     if (!found) return undefined;
@@ -55,10 +85,10 @@ export class WorkspaceResolution {
   }
 }
 
-/** Where a package's subpath may be written, best first: the classic fields, then the folder itself. */
+/** Where a package's subpath may be written, best first: its `exports`, then the classic fields, then the folder itself. */
 function packageTargets(pkg: WorkspacePackage, sub: string): string[] {
   const m = pkg.manifest;
-  const out: string[] = [];
+  const out = m.exports !== undefined ? mapTargets(m.exports, sub) : [];
   if (sub === ".") {
     for (const field of ["source", "types", "typings", "module", "main"]) if (typeof m[field] === "string") out.push(m[field]);
     out.push("./src/index", "./index");
@@ -66,6 +96,39 @@ function packageTargets(pkg: WorkspacePackage, sub: string): string[] {
     out.push(sub, `./src/${sub.slice(2)}`);
   }
   return out;
+}
+
+/**
+ * The targets an `exports` or `imports` map gives for a subpath (`.`, `./utils`, `#db`): the exact
+ * key, else the `*` pattern with the longest prefix. Every condition's target is kept, in the
+ * order written (types, import, require, default...): built files of each lead to the same source.
+ */
+export function mapTargets(map: unknown, sub: string): string[] {
+  if (map === null || map === undefined) return [];
+  // `"exports": "./index.js"` or `{ "import": ..., "require": ... }`: the package's main entry.
+  const isMap = typeof map === "object" && !Array.isArray(map) && Object.keys(map).some((k) => k.startsWith(".") || k.startsWith("#"));
+  if (!isMap) return sub === "." ? conditionTargets(map) : [];
+  const entries = map as Record<string, unknown>;
+  if (sub in entries) return conditionTargets(entries[sub]);
+  let best: { prefix: string; value: unknown; star: string } | undefined;
+  for (const [key, value] of Object.entries(entries)) {
+    const star = key.indexOf("*");
+    const prefix = star >= 0 ? key.slice(0, star) : key.endsWith("/") ? key : null;
+    if (prefix === null) continue;
+    const suffix = star >= 0 ? key.slice(star + 1) : "";
+    if (!sub.startsWith(prefix) || !sub.endsWith(suffix) || sub.length < prefix.length + suffix.length) continue;
+    if (!best || prefix.length > best.prefix.length) best = { prefix, value, star: sub.slice(prefix.length, sub.length - suffix.length) };
+  }
+  if (!best) return [];
+  const { star, prefix } = best;
+  return conditionTargets(best.value).map((t) => (t.includes("*") ? t.split("*").join(star) : prefix.endsWith("/") && t.endsWith("/") ? t + star : t));
+}
+
+function conditionTargets(value: unknown): string[] {
+  if (typeof value === "string") return [value];
+  if (Array.isArray(value)) return value.flatMap(conditionTargets);
+  if (value && typeof value === "object") return Object.values(value).flatMap(conditionTargets);
+  return []; // null: not exported
 }
 
 /**
