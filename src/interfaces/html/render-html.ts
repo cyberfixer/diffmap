@@ -55,6 +55,8 @@ export interface MrPage {
   stack?: StackEntry[] | null;
   /** The signed-in user's pending comments (their review so far); null when the host can't keep them. */
   drafts?: DraftNote[] | null;
+  /** Files can be attached to comments, up to this many bytes; absent: they can't. */
+  uploadMax?: number;
 }
 
 /**
@@ -646,6 +648,7 @@ export function renderHtml(
           md: markdownLinks(mrPage),
           ...(mrPage.stack ? { stack: mrPage.stack } : {}),
           drafts: mrPage.readOnly ? null : mrPage.drafts ?? null,
+          ...(mrPage.uploadMax && !mrPage.readOnly ? { uploadMax: mrPage.uploadMax } : {}),
           ...(mrPage.pending ? { pending: mrPage.pending } : {}),
         }
       : null,

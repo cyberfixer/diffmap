@@ -274,6 +274,16 @@ export interface Award {
   users: Person[];
 }
 
+/** A file attached to a comment, as the host keeps it. */
+export interface UploadedFile {
+  /** The file's name, for an image's alt text. */
+  alt: string;
+  /** Where it is, relative to the project, e.g. "/uploads/<secret>/shot.png". */
+  url: string;
+  /** Ready to put in a comment: "![shot](/uploads/...)" for an image, "[notes.pdf](/uploads/...)" otherwise. */
+  markdown: string;
+}
+
 export interface ReviewNote {
   id: number;
   author: Person;
@@ -523,6 +533,8 @@ export interface MergeRequestHostPort {
   reply(projectPath: string, iid: number, discussionId: string, body: string): Promise<ReviewNote>;
   /** Change the text of a comment (only its author may). */
   editNote?(projectPath: string, iid: number, noteId: number, body: string): Promise<ReviewNote>;
+  /** Upload a file to attach to a comment; answers how to link to it. */
+  uploadFile?(projectPath: string, name: string, type: string, bytes: Uint8Array): Promise<UploadedFile>;
   /** Delete a comment (its author, or a maintainer). */
   deleteNote?(projectPath: string, iid: number, noteId: number): Promise<void>;
   /** Give (`on`) or take back the signed-in user's reaction; answers the comment's reactions after. */

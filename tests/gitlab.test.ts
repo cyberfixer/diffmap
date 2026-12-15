@@ -7,6 +7,7 @@ import { GitLabOAuth, pkcePair } from "../src/infrastructure/gitlab/gitlab-oauth
 import { GitRepoCache, parseBlame, parseGitProgress, parseMergeTree, receivedBytes } from "../src/infrastructure/git/git-repo-cache.js";
 import { ReviewMergeRequestUseCase, quoteLine } from "../src/application/use-cases/review-merge-request.js";
 import {
+  type HostError,
   PositionRejectedError,
   RepoTooBigError,
   formatBytes,
@@ -241,6 +242,43 @@ describe("GitLabClient", () => {
     expect((await gl.editNote("team/api", 42, 5, "Better words")).body).toBe("Better words");
     await expect(gl.deleteNote("team/api", 42, 5)).resolves.toBeUndefined();
     expect((await gl.resolveDiscussion("team/api", 42, "d1", true)).resolved).toBe(true);
+  });
+
+  it("uploads a file for a comment as GitLab's form, and passes on why GitLab refused one", async () => {
+    const sent: { url: string; method?: string; headers: Record<string, string>; form: FormData }[] = [];
+    let answer: [number, unknown] = [201, {
+      alt: "shot", url: "/uploads/66dbcd21ec5d24ed6ea225176098d52b/shot.png",
+      full_path: "/-/project/7/uploads/66dbcd21ec5d24ed6ea225176098d52b/shot.png",
+      markdown: "![shot](/uploads/66dbcd21ec5d24ed6ea225176098d52b/shot.png)",
+    }];
+    const impl = (async (input: string | URL, init: RequestInit = {}) => {
+      // The multipart body read back the way GitLab would.
+      sent.push({ url: String(input), method: init.method, headers: init.headers as Record<string, string>, form: await new Response(init.body).formData() });
+      return new Response(JSON.stringify(answer[1]), { status: answer[0], headers: { "Content-Type": "application/json" } });
+    }) as typeof fetch;
+    const gl = new GitLabClient("https://gitlab.test/", async () => "tok", impl);
+    expect(await gl.uploadFile("team/api", "shot.png", "image/png", new Uint8Array([1, 2, 3]))).toEqual({
+      alt: "shot", url: "/uploads/66dbcd21ec5d24ed6ea225176098d52b/shot.png", markdown: "![shot](/uploads/66dbcd21ec5d24ed6ea225176098d52b/shot.png)",
+    });
+    expect(sent[0]).toMatchObject({ url: "https://gitlab.test/api/v4/projects/team%2Fapi/uploads", method: "POST", headers: { Authorization: "Bearer tok" } });
+    expect(sent[0].headers["Content-Type"]).toBeUndefined(); // fetch writes the multipart one, with its boundary
+    const file = sent[0].form.get("file") as File;
+    expect([file.name, file.type, [...new Uint8Array(await file.arrayBuffer())]]).toEqual(["shot.png", "image/png", [1, 2, 3]]);
+
+    // An older GitLab without "markdown": made from the url.
+    answer = [201, { alt: "notes.txt", url: "/uploads/abc/notes.txt" }];
+    expect((await gl.uploadFile("team/api", "notes.txt", "text/plain", new Uint8Array([1]))).markdown).toBe("[notes.txt](/uploads/abc/notes.txt)");
+
+    // Refusals, said plainly.
+    const refusal = (status: number, body: unknown) => {
+      answer = [status, body];
+      return gl.uploadFile("team/api", "x.bin", "application/octet-stream", new Uint8Array([1])).catch((e: HostError) => [e.status, e.userMessage]);
+    };
+    expect(await refusal(413, { message: "413 Request Entity Too Large" })).toEqual([413, "The file is bigger than this GitLab takes."]);
+    expect(await refusal(400, { message: "400 Bad request - file is invalid" })).toEqual([400, "GitLab refused the file: file is invalid"]);
+    expect(await refusal(400, { error: "file is missing" })).toEqual([400, "GitLab refused the file: file is missing"]);
+    expect(await refusal(403, { message: "403 Forbidden" })).toEqual([403, "GitLab didn't let you upload files to this project."]);
+    expect(await refusal(404, { message: "404 Project Not Found" })).toEqual([404, undefined]); // the usual "can't see it"
   });
 
   it("reads whether a merge request can be merged, also from a GitLab before detailed statuses", async () => {

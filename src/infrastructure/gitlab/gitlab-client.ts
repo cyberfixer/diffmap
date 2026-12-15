@@ -36,6 +36,7 @@ import {
   type LinePosition,
   type NewDraft,
   type ReviewVerdict,
+  type UploadedFile,
 } from "../../application/ports/merge-request.port.js";
 
 type Fetch = typeof fetch;
@@ -425,6 +426,27 @@ const MERGE_REFUSED: Record<number, string> = {
   409: "New commits were pushed since you opened this page. Reload it, look at the new changes, then merge.",
   422: "GitLab couldn't merge it. Try again, or merge in GitLab to see why.",
 };
+
+/** What to tell the person when GitLab refuses an upload, with GitLab's own reason when it gave one. */
+const UPLOAD_REFUSED: Record<number, (reason: string) => string> = {
+  400: (r) => `GitLab refused the file${r ? `: ${r}` : "."}`,
+  403: () => "GitLab didn't let you upload files to this project.",
+  413: () => "The file is bigger than this GitLab takes.",
+  422: (r) => `GitLab refused the file${r ? `: ${r}` : "."}`,
+};
+
+/** The reason in a GitLab error body ({"message": ...} or {"error": ...}), short; "" when there is none. */
+export function glMessage(text: string): string {
+  try {
+    const j = JSON.parse(text) as { message?: unknown; error?: unknown };
+    const m = j.message ?? j.error;
+    const s = typeof m === "string" ? m : m ? JSON.stringify(m) : "";
+    // "400 Bad request - file is missing": the status is said elsewhere.
+    return s.replace(/^\d{3}\s+[\w ]+?(\s+-\s+|$)/, "").replace(/[\u0000-\u001f]/g, " ").trim().slice(0, 200);
+  } catch {
+    return "";
+  }
+}
 
 /** Reactions grouped by emoji, in the order each emoji was first given. */
 export function groupAwards(list: { name: string; user: GlUser | null }[]): Award[] {
@@ -1016,6 +1038,31 @@ export class GitLabClient implements MergeRequestHostPort {
 
   async deleteNote(projectPath: string, iid: number, noteId: number): Promise<void> {
     await this.call("DELETE", `${this.mrPath(projectPath, iid)}/notes/${noteId}`);
+  }
+
+  /**
+   * A file for a comment, uploaded to the project (POST /projects/:id/uploads, the form
+   * field "file"). GitLab answers the Markdown that links to it, ready to insert.
+   */
+  async uploadFile(projectPath: string, name: string, type: string, bytes: Uint8Array): Promise<UploadedFile> {
+    const path = `/projects/${encodeURIComponent(projectPath)}/uploads`;
+    const form = new FormData();
+    form.append("file", new Blob([new Uint8Array(bytes)], { type }), name);
+    // Not through request(): that one sends JSON. fetch sets the multipart Content-Type itself.
+    const res = await this.fetchImpl(`${this.baseUrl.replace(/\/$/, "")}/api/v4${path}`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${await this.token()}`, Accept: "application/json" },
+      body: form,
+    });
+    const text = await res.text().catch(() => "");
+    if (!res.ok) {
+      const why = `GitLab POST ${path} failed (${res.status}): ${text.slice(0, 300)}`;
+      throw new HostError(why, res.status, UPLOAD_REFUSED[res.status]?.(glMessage(text)));
+    }
+    const j = JSON.parse(text) as { alt?: string; url?: string; markdown?: string };
+    if (!j.url) throw new HostError(`GitLab POST ${path} answered no url`, 502, "GitLab didn't say where it put the file.");
+    const alt = j.alt ?? name;
+    return { alt, url: j.url, markdown: j.markdown || `${/^image\//.test(type) ? "!" : ""}[${alt}](${j.url})` };
   }
 
   async resolveDiscussion(projectPath: string, iid: number, discussionId: string, resolved: boolean): Promise<ReviewDiscussion> {

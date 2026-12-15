@@ -4,6 +4,7 @@ import { fontFile, fontsCss } from "./fonts.js";
 import { describeReport, readReport, reportsText, type LinkReport, type StoredReport } from "../../application/link-report.js";
 import {
   HostError,
+  formatBytes,
   RepoTooBigError,
   type Label,
   type LinePosition,
@@ -96,6 +97,13 @@ const branchName = (v: unknown): string | null =>
 /** The same for a group's list of merge requests. */
 const GROUP_LIST_API = /^\/api\/groups\/(.+?)\/-\/merge_requests\/(counts|users|branches)$/;
 const MAX_BODY = 64 * 1024;
+/** A file attached to a comment (POST: the file's bytes as the body, its name in X-File-Name). */
+const UPLOAD_API = /^\/api\/(.+?)\/-\/merge_requests\/(\d+)\/uploads$/;
+/**
+ * The biggest file diffmap passes on to GitLab: GitLab's own default limit. A GitLab whose
+ * admins raised theirs still gets at most this from diffmap; one with a lower limit says so (413).
+ */
+export const UPLOAD_MAX_BYTES = 10 * 1024 * 1024;
 
 class HttpError extends Error {
   constructor(readonly status: number, message: string) {
@@ -269,6 +277,51 @@ async function readJson(req: IncomingMessage): Promise<Record<string, unknown>> 
   } catch {
     throw new HttpError(400, "Body is not valid JSON.");
   }
+}
+
+/**
+ * A file name from the browser, made safe to pass on: what follows the last folder
+ * separator, without control characters, at most 200 characters (its extension kept).
+ * Null when nothing usable is left.
+ */
+export function uploadName(raw: string): string | null {
+  let name: string;
+  try {
+    name = decodeURIComponent(raw);
+  } catch {
+    return null;
+  }
+  name = name.split(/[/\\]/).pop()!.replace(/[\u0000-\u001f\u007f]/g, "").trim();
+  if (!name || name === "." || name === "..") return null;
+  if (name.length > 200) {
+    const ext = /\.[\w-]{1,16}$/.exec(name)?.[0] ?? "";
+    name = name.slice(0, 200 - ext.length) + ext;
+  }
+  return name;
+}
+
+/** A media type like "image/png" (parameters dropped), or a generic one when it isn't one. */
+const mediaType = (v: string | undefined): string => {
+  const t = (v ?? "").split(";")[0].trim().toLowerCase();
+  return /^[\w.+-]{1,64}\/[\w.+-]{1,128}$/.test(t) ? t : "application/octet-stream";
+};
+
+const tooBig = () => new HttpError(413, `The file is too big: diffmap attaches files up to ${formatBytes(UPLOAD_MAX_BYTES)}.`);
+
+/**
+ * The raw body of an upload, refused (413) as soon as it passes `max` bytes. The stream is
+ * left open when it is refused, so the answer still reaches the browser.
+ */
+async function readUpload(req: IncomingMessage, max: number): Promise<Buffer> {
+  if (Number(req.headers["content-length"]) > max) throw tooBig();
+  let size = 0;
+  const chunks: Buffer[] = [];
+  for await (const c of req.iterator({ destroyOnReturn: false })) {
+    size += (c as Buffer).length;
+    if (size > max) throw tooBig();
+    chunks.push(c as Buffer);
+  }
+  return Buffer.concat(chunks);
 }
 
 function readPosition(v: unknown): LinePosition | undefined {
@@ -1144,6 +1197,30 @@ export function createApp(deps: AppDeps): Server {
       throw new HttpError(405, "Use PUT or DELETE.");
     }
 
+    // ── a file attached to a comment, passed on to GitLab ──
+    const upload = path.match(UPLOAD_API);
+    if (upload) {
+      if (!session) return json(res, 401, { error: "Not signed in." });
+      if (method !== "POST") throw new HttpError(405, "Use POST.");
+      if (viewOnly) throw new HttpError(403, "View-only mode: comments and approvals are turned off.");
+      // The body is the file itself, so the JSON check that keeps other sites out of the other
+      // routes doesn't apply. This custom header does it instead: a form on another site can't
+      // set one, and a script there can't either without a CORS preflight, which diffmap never allows.
+      const rawName = req.headers["x-file-name"];
+      if (typeof rawName !== "string") throw new HttpError(400, "Expected the file's name in X-File-Name.");
+      const name = uploadName(rawName);
+      if (!name) throw new HttpError(400, "That file name can't be used.");
+      if (Number(req.headers["content-length"]) > UPLOAD_MAX_BYTES) throw tooBig(); // before asking GitLab anything
+      const client = deps.hostFor(tokenFor(session));
+      if (!client.uploadFile) throw new HttpError(501, "Not available.");
+      const mr = await client.getMergeRequest(decodePath(upload[1]), Number(upload[2])); // checks access, gives the canonical path
+      const bytes = await readUpload(req, UPLOAD_MAX_BYTES);
+      if (!bytes.length) throw new HttpError(400, "The file is empty.");
+      const file = await client.uploadFile(mr.projectPath, name, mediaType(req.headers["content-type"]), bytes);
+      log(`upload: ${mr.projectPath}!${mr.iid} by @${session.user.username} (${formatBytes(bytes.length)})`);
+      return json(res, 201, { alt: file.alt, url: file.url, markdown: file.markdown });
+    }
+
     const noteApi = path.match(NOTE_API);
     if (noteApi) {
       if (!session) return json(res, 401, { error: "Not signed in." });
@@ -1393,6 +1470,7 @@ export function createApp(deps: AppDeps): Server {
           participants,
           stack,
           drafts,
+          ...(!viewOnly && client.uploadFile ? { uploadMax: UPLOAD_MAX_BYTES } : {}),
           ...(review.ready ? {} : { pending: { statusUrl: `${apiBase}/status`, status: review.status } }),
         },
       });
