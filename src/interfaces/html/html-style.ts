@@ -6,6 +6,7 @@ const DARK_TOKENS = `
 --fg:#ececef; --fg2:#dcdcde; --muted:#bfbfc3; --faint:#a4a3a8; --chip:#1f1e24; --hover:#28272d;
 --mod-fg:#e9be74; --add-bg:#15291e; --add-gut:#1b3a29; --add-fg:#7dc99a; --add-edge:#2f6b43; --add-hl:#25583a;
 --del-bg:#311a1d; --del-gut:#4a2328; --del-fg:#f57f6c; --del-edge:#7a3a3a; --del-hl:#6b2a31;
+--warn-bg:#33270f; --warn-gut:#4a3814; --warn-fg:#e9be74; --warn-edge:#7a5a1e;
 --use-bg:#0b2c4f; --use-gut:#123f6e; --ed-bg:#18171d; --gap-bg:#1f1e24; --gap-gut:#28272d; --gap-edge:#3a383f; --accent:#63a6e9; --accent-bg:#0b2c4f;
 --confirm:#1f75cb; --confirm-edge:#428fdc; --ok-bg:#0d4a27; --ok-fg:#91d4a8;
 --tk-keyword:#d99bf0; --tk-string:#7dc99a; --tk-comment:#a4a3a8; --tk-number:#e9be74;
@@ -23,6 +24,8 @@ export const STYLE = `
     --fg:#28272d; --fg2:#3a383f; --muted:#626168; --faint:#737278; --chip:#fbfafd; --hover:#ececef;
     --mod-fg:#9e5400; --add-bg:#ecfdf0; --add-gut:#ddfbe6; --add-fg:#217645; --add-edge:#9bd4af; --add-hl:#c7f0d2;
     --del-bg:#fbe9eb; --del-gut:#f9d7dc; --del-fg:#ae1800; --del-edge:#f3a7ad; --del-hl:#fac5cd;
+    /* Amber, not red: a line that still calls removed code is itself kept, not removed. */
+    --warn-bg:#fdf3e1; --warn-gut:#fae3b8; --warn-fg:#8f4700; --warn-edge:#e9be74;
     --use-bg:#e9f3fc; --use-gut:#cbe2f9; --ed-bg:#ffffff; --gap-bg:#fbfafd; --gap-gut:#ececef; --gap-edge:#dcdcde; --accent:#1068bf; --accent-bg:#e9f3fc;
     --confirm:#1f75cb; --confirm-edge:#1068bf; --ok-bg:#c3e6cd; --ok-fg:#24663b;
     --tk-keyword:#7a2fa8; --tk-string:#217645; --tk-comment:#737278; --tk-number:#9e5400;
@@ -68,7 +71,8 @@ export const STYLE = `
   .title a { color:inherit; text-decoration:none; } .title a:hover { text-decoration:underline; }
   .acts { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
   .pill { display:inline-flex; align-items:center; gap:6px; padding:0 10px; min-height:24px; border:1px solid var(--line); border-radius:999px; font-size:13px; color:var(--fg2); }
-  .pill.warn { color:var(--del-fg); border-color:var(--del-edge); background:var(--del-bg); }
+  .pill.warn { color:var(--warn-fg); border-color:var(--warn-edge); background:var(--warn-bg); }
+  button.pill.warn:hover { border-color:var(--warn-fg); }
   button.pill { cursor:pointer; font-family:inherit; }
   button.pill:hover { border-color:var(--del-fg); }
   .hbtn, .theme { display:inline-flex; align-items:center; justify-content:center; gap:6px; min-height:32px; padding:0 12px;
@@ -425,8 +429,11 @@ export const STYLE = `
   .dl.sel { box-shadow:inset 3px 0 0 var(--fg); }
   .dl.hit { box-shadow:inset 3px 0 0 var(--accent); }
   .dl.ctx.hit { background:var(--use-bg); } .dl.ctx.hit .lo, .dl.ctx.hit .ln { background:var(--use-gut); color:var(--accent); }
-  .dl.hit.bad { box-shadow:inset 3px 0 0 var(--del-fg); }
-  .dl.ctx.hit.bad { background:var(--del-bg); } .dl.ctx.hit.bad .lo, .dl.ctx.hit.bad .ln { background:var(--del-gut); color:var(--del-fg); }
+  /* A line that still calls removed code: amber, and labelled, so it never reads as a removed line. */
+  .dl.hit.bad { box-shadow:inset 3px 0 0 var(--warn-fg); }
+  .dl.ctx.hit.bad { background:var(--warn-bg); } .dl.ctx.hit.bad .lo, .dl.ctx.hit.bad .ln { background:var(--warn-gut); color:var(--warn-fg); }
+  .dl.hit.bad .tx::after { content:"⚠ calls removed code"; margin-left:12px; padding:0 6px; border:1px solid var(--warn-edge); border-radius:3px;
+                           background:var(--warn-bg); color:var(--warn-fg); font:11px/16px var(--sans); white-space:nowrap; }
   /* Where a jump lands: the line glows and fades, and the name itself pulses once. */
   .dl.flash .tx { animation:flash 1.4s ease-out; }
   .dl.flash .lo, .dl.flash .ln { animation:flashgut 1.4s ease-out; }
@@ -467,8 +474,8 @@ export const STYLE = `
   .dtab { min-height:44px; padding:0 12px; border:0; background:transparent; color:var(--muted); cursor:pointer; }
   .dtab:hover { color:var(--fg); }
   .dtab[aria-selected="true"] { color:var(--fg); font-weight:600; box-shadow:inset 0 -2px 0 var(--confirm); }
-  .dtab.warn, .dtab.warn[aria-selected="true"] { color:var(--del-fg); }
-  .dtab.warn[aria-selected="true"] { box-shadow:inset 0 -2px 0 var(--del-fg); }
+  .dtab.warn, .dtab.warn[aria-selected="true"] { color:var(--warn-fg); }
+  .dtab.warn[aria-selected="true"] { box-shadow:inset 0 -2px 0 var(--warn-fg); }
   .dtab em { font-style:normal; margin-left:6px; padding:0 6px; border-radius:999px; background:var(--hover); color:var(--fg2); font-size:12px; font-weight:500; }
   .what { flex:1; min-width:0; display:flex; align-items:center; gap:8px; margin-left:10px; overflow:hidden; white-space:nowrap; font-size:13px; color:var(--muted); }
   .what .wn { flex:none; font:600 13px var(--mono); color:var(--fg); }
@@ -490,8 +497,9 @@ export const STYLE = `
   .ref.on { background:var(--accent-bg); }
   .ref .rn { flex:none; min-width:3ch; text-align:right; color:var(--faint); }
   .ref .rt { flex:1; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; unicode-bidi:plaintext; }
-  .ref .tag { flex:none; font:11px var(--sans); color:var(--muted); }
-  .ref.bad .rt { color:var(--del-fg); }
+  .ref .tag { flex:none; font:11px var(--sans); color:var(--muted); white-space:nowrap; }
+  .ref.bad .rn, .ref.bad .rp { color:var(--warn-fg); }
+  .ref .tag.bad { color:var(--warn-fg); }
   .ref .rp { flex:none; max-width:45%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--muted); }
   .rf .gone { color:var(--del-fg); text-decoration:line-through; font-weight:600; }
   .ref.resolved { opacity:.6; }
@@ -508,7 +516,11 @@ export const STYLE = `
   #qn { font-size:12px; color:var(--muted); }
   .slist { flex:1; min-height:0; overflow:auto; padding:6px; }
   .slist mark { background:var(--accent-bg); color:var(--accent); font-weight:600; border-radius:2px; }
-  .ref.add .rn { color:var(--add-fg); } .ref.del .rn, .ref.del .rt { color:var(--del-fg); }
+  /* A search hit: + or − like the diff, and a note when its line is out of sight (collapsed file, folded lines). */
+  .ref .rs { flex:none; width:1ch; text-align:center; color:var(--faint); }
+  .ref.add .rn, .ref.add .rs { color:var(--add-fg); } .ref.del .rn, .ref.del .rs, .ref.del .rt { color:var(--del-fg); }
+  .ref.del .rt { text-decoration:line-through; text-decoration-color:color-mix(in srgb, var(--del-fg) 45%, transparent); }
+  .rf .rshut { margin-left:6px; padding:0 5px; border:1px dashed var(--faint); border-radius:3px; font:11px var(--sans); font-weight:400; color:var(--muted); white-space:nowrap; }
   .cpane { flex:1; min-height:0; overflow:auto; padding:10px 16px 16px; display:flex; flex-direction:column; gap:14px; }
   .cpane h3 { margin:0 0 4px; font-size:12px; font-weight:600; color:var(--muted); }
   .cpane .thread, .cpane .composer { margin:6px 0; max-width:720px; }
