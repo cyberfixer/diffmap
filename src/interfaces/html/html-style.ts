@@ -736,6 +736,8 @@ export const STYLE = `
   .acsub { overflow:hidden; text-overflow:ellipsis; color:var(--muted); }
   .acemoji { font-size:16px; line-height:1; }
   .acsw { flex:none; width:12px; height:12px; border-radius:3px; }
+  .acmenu.cmds { max-width:440px; }
+  .achint { flex:none; color:var(--faint); font:12px var(--mono); }
   /* ── merge request: pipeline and labels under the title, approvals, the Details panel ── */
   .title .m { display:flex; flex-wrap:wrap; align-items:center; gap:4px 10px; }
   .title .m:empty { display:none; }
