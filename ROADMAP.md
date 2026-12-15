@@ -14,7 +14,10 @@
 - **Unresolved threads:** a count in the status bar and the Comments tab, Next unresolved (U), Hide resolved (remembered), a button from the merge box when they block merging, and Resolve thread with a reply.
 - **Waiting on me:** the author's own open merge requests where a reviewer requested changes or threads are unresolved; every list marks open merge requests with Changes requested and Unresolved threads.
 - **Insert suggestion:** a button in the comment box (new line comments, replies and edits on a line of the new code) that puts a ```` ```suggestion:-0+0 ```` block with the line's code at the cursor, as GitLab's does. Not yet: showing a suggestion as a change in diffmap, and Apply suggestion (the author applies it in GitLab).
-- **Comment editor like GitLab's:** Write / Preview, a Markdown toolbar with GitLab's shortcuts (undoable), lists that carry on with Enter, a box that grows, and suggestions as you type (@ people, : emoji, ~ labels), in every box that takes a comment. Markdown now shows @mentions, :emoji:, <details> sections and suggested changes. Not yet: attaching files, quick actions (/), and ! or # as you type.
+- **Comment editor like GitLab's:** Write / Preview, a Markdown toolbar with GitLab's shortcuts (undoable), lists that carry on with Enter, a box that grows, and suggestions as you type (@ people, : emoji, ~ labels), in every box that takes a comment. Markdown now shows @mentions, :emoji:, <details> sections and suggested changes. Then (54, built in parallel by three agents and merged):
+- **Quick actions** (`/`) listed as you type, with their arguments suggested; GitLab runs them (general comments through the Notes API, which answers 202 with a summary for commands only), and the page shows the summary and reloads what changed. **`!` merge requests, `#` issues, `%` milestones** as you type.
+- **Attach files:** paperclip, drop, paste; uploaded through diffmap to GitLab's `POST /projects/:id/uploads`, 10 MB a file, sending held until uploads finish.
+- **All the activity** in the Overview: system notes and the resource label, milestone and state events, in one timeline with the comments, GitLab's activity filter, and live updates.
 - **Live:** an open page asks for the threads every 30 s while in view: new threads and replies, edits, reactions and resolved states show without a reload; a push since the page loaded is said once, with Reload.
 
 ### 52. Delete a project's code from the dashboard — DONE
@@ -270,6 +273,7 @@
 ## Needs a real test
 
 - The service against a real GitLab (sign-in, comments, approve, progress screen on a big project).
+- Against a real GitLab: a quick-actions-only reply or line comment on the discussions API (taken as done on GitLab's 400 `commands_only` / note "can't be blank" answer), the Notes API's 202 body, `/due` on merge requests; uploads through a proxy with a lower body limit; the wording of system notes the activity's icons rely on, and older GitLab writing "merged"/"closed" both as a note and a state event (one is dropped).
 - Pending reviews against a real GitLab: `bulk_publish` with `reviewer_state: "reviewed"` (and how an older GitLab answers it), draft replies that resolve their thread, and `blocking_discussions_resolved` in the merge request list (Waiting on me relies on it for unresolved threads).
 - `ci/diffmap-index.gitlab-ci.yml` in a real pipeline.
 - Real `scip-java` (Java, Kotlin) and `scip-clang` indexes; so far only scip-typescript and rust-analyzer were run for real.

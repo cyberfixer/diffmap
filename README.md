@@ -304,6 +304,33 @@ In full mode you can also:
   - The box grows with the text. Comments show @mentions (linked to the person in
     GitLab), `:emoji:`, `<details>` collapsible sections and suggested changes
     the way GitLab does.
+  - **Quick actions:** start a line with `/` to pick one of GitLab's (`/approve`,
+    `/assign @…`, `/assign_reviewer @…`, `/label ~…`, `/milestone %…`, `/draft`,
+    `/ready`, `/merge`, `/title`, `/rebase`, `/submit_review`, `/estimate`,
+    `/spend` and more), each shown with what it takes and what it does; its
+    argument then gets its own suggestions. GitLab runs them when you post: a
+    comment of quick actions only leaves no comment, diffmap shows GitLab's summary
+    ("Added ~bug label.") and updates the title, labels, assignees, reviewers,
+    milestone, approvals and merge state at once. Text around them is posted as a
+    normal comment. In a pending review they run when you submit it.
+  - **References as you type:** `!` the project's merge requests, `#` its issues
+    (by number or words in the title), `%` its milestones.
+  - **Attach files:** the paperclip in the toolbar picks one or more files; you can
+    also drop files on the box or paste a screenshot. While a file uploads,
+    `{Uploading name…}` holds its place; then it becomes GitLab's link to it
+    (`![name](/uploads/…)` for images), stored by GitLab in the project. Up to
+    10 MB a file (GitLab's own limit still applies). A comment can't be sent until
+    its uploads are done. Images show as links in diffmap, which loads no images
+    from GitLab. Not in view-only mode.
+- **All the activity:** the Overview's Activity shows everything that happened to
+  the merge request, like GitLab's: commits pushed (ids and titles), title and
+  description edits, draft and ready, reviewers and assignees, approvals and
+  revoked approvals, labels in their colours, milestone, closed, reopened and
+  merged, mentions and more, each a compact line with who and when, in one
+  timeline with the comment threads, oldest first. **Show all activity / Show
+  comments only / Show history only** above it, as in GitLab (remembered). New
+  activity appears with new comments while the page is open. A GitLab without some
+  of these lists shows what it has.
 - **Suggest a change:** in the box of a comment on a line of the new code (or a
   reply, or an edit, on such a line), **Insert suggestion** puts a
   ```` ```suggestion ```` block with the line as it is now where the cursor is;
