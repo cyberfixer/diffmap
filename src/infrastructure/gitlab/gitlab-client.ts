@@ -36,7 +36,11 @@ import {
   type LinePosition,
   type NewDraft,
   type ReviewVerdict,
+  type IssueRef,
+  QuickActionsOnlyError,
+  type QuickActionsResult,
 } from "../../application/ports/merge-request.port.js";
+import { quickActionLines } from "../../application/quick-actions.js";
 
 type Fetch = typeof fetch;
 
@@ -416,6 +420,61 @@ const toStackEntry = (m: GlMergeRequest): StackEntry => ({
   targetBranch: m.target_branch,
   webUrl: m.web_url,
 });
+
+/** GitLab's answer to a note with quick actions; the notes API answers 202 and no `id` when it kept no note. */
+interface GlNoteCommands { id?: number; commands_changes?: Record<string, unknown> | null; summary?: string[] | string | null }
+interface GlIssue { iid: number; title: string; state: string; web_url: string }
+
+const toIssue = (i: GlIssue): IssueRef => ({ iid: i.iid, title: i.title, state: i.state, webUrl: i.web_url });
+
+/** What GitLab said its quick actions did, when its answer says (null when it says nothing of them). */
+function commandsOf(n: GlNoteCommands | null | undefined): QuickActionsResult | null {
+  if (!n || (n.commands_changes === undefined && n.summary === undefined)) return null;
+  const summary = Array.isArray(n.summary) ? n.summary.map(String) : typeof n.summary === "string" && n.summary ? [n.summary] : [];
+  return { summary, changes: n.commands_changes ?? {} };
+}
+
+/** GitLab's own words in a failed call: its "message" (as GitLab wrote it, before JSON). */
+function hostText(err: HostError): string {
+  const raw = err.message.replace(/^[\s\S]*?failed \(\d+\): /, "");
+  try {
+    const m = (JSON.parse(raw) as { message?: unknown }).message;
+    if (typeof m === "string") return m;
+    if (m !== undefined) return JSON.stringify(m);
+  } catch {
+    /* not JSON, or cut short: undo its escapes roughly */
+  }
+  return raw.replace(/\\(["\\])/g, "$1");
+}
+
+/** The texts in a list of GitLab's error hash, e.g. commands_only in `Note {:commands_only=>["Added ~bug label."]}`. */
+function errorList(text: string, key: string): string[] | null {
+  const m = new RegExp(`\\b${key}"?\\s*(?:=>|:)\\s*\\[((?:"(?:[^"\\\\]|\\\\.)*"|[^\\]"])*)\\]`).exec(text);
+  return m ? [...m[1].matchAll(/"((?:[^"\\]|\\.)*)"/g)].map((x) => x[1].replace(/\\(.)/g, "$1")) : null;
+}
+
+/**
+ * The quick actions GitLab ran for a comment that held nothing else, read from the 400 it
+ * answers: it runs them, keeps no comment, and the discussions API then refuses the empty
+ * comment, saying "Note {:commands_only=>[...]}" (what they did), or "Note {:note=>["can't
+ * be blank"]}" where it checks the note again. Null for any other error.
+ */
+export function quickActionsRefusal(err: unknown, body: string): QuickActionsResult | null {
+  if (!(err instanceof HostError) || err.status !== 400 || !quickActionLines(body).length) return null;
+  const text = hostText(err);
+  if (errorList(text, "commands") || /Failed to apply commands/i.test(text)) return null;
+  const only = errorList(text, "commands_only");
+  if (only) return { summary: only, changes: {} };
+  if (errorList(text, "note")?.some((t) => /can.t be blank/.test(t))) return { summary: [], changes: {} };
+  return null;
+}
+
+/** Why a quick action failed, in GitLab's words (e.g. "Could not apply approve command."). */
+function quickActionsFailure(err: HostError): string {
+  const text = hostText(err);
+  const said = [...(errorList(text, "commands_only") ?? []), ...(errorList(text, "commands") ?? [])];
+  return (said.length ? said.join(" ") : text.replace(/^\d{3} [A-Za-z ]+ - /, "")).slice(0, 300);
+}
 
 /** Why GitLab refused a merge, said for people. */
 const MERGE_REFUSED: Record<number, string> = {
@@ -1030,23 +1089,72 @@ export class GitLabClient implements MergeRequestHostPort {
     const p = comment.position;
     const body: Record<string, unknown> = { body: comment.body };
     if (p) body.position = diffPosition(mr, p);
+    let d: GlDiscussion & GlNoteCommands;
     try {
-      const d = await this.call<GlDiscussion>("POST", `${this.mrPath(mr.projectPath, mr.iid)}/discussions`, body);
-      return toDiscussion(d)!;
+      d = await this.call<GlDiscussion & GlNoteCommands>("POST", `${this.mrPath(mr.projectPath, mr.iid)}/discussions`, body);
     } catch (err) {
+      // Only quick actions: GitLab ran them and refuses the empty comment that is left.
+      const done = quickActionsRefusal(err, comment.body);
+      if (done) throw new QuickActionsOnlyError(done);
       // GitLab answers 400 when the line (or, on old versions, a file) cannot carry a diff comment.
       if (p && err instanceof HostError && err.status === 400) throw new PositionRejectedError(err.message);
       throw err;
     }
+    if (!Array.isArray(d?.notes)) throw new QuickActionsOnlyError(commandsOf(d) ?? { summary: [], changes: {} });
+    return toDiscussion(d)!;
   }
 
   async reply(projectPath: string, iid: number, discussionId: string, body: string): Promise<ReviewNote> {
-    const n = await this.call<GlNote>(
-      "POST",
-      `${this.mrPath(projectPath, iid)}/discussions/${encodeURIComponent(discussionId)}/notes`,
-      { body },
-    );
+    let n: GlNote & GlNoteCommands;
+    try {
+      n = await this.call<GlNote & GlNoteCommands>(
+        "POST",
+        `${this.mrPath(projectPath, iid)}/discussions/${encodeURIComponent(discussionId)}/notes`,
+        { body },
+      );
+    } catch (err) {
+      const done = quickActionsRefusal(err, body);
+      if (done) throw new QuickActionsOnlyError(done);
+      throw err;
+    }
+    if (typeof n?.id !== "number") throw new QuickActionsOnlyError(commandsOf(n) ?? { summary: [], changes: {} });
     return toNote(n);
+  }
+
+  /**
+   * A comment on the whole merge request through the notes API, which runs its quick actions:
+   * for a comment of only those GitLab keeps no note and answers 202 with what they did.
+   */
+  async postNote(projectPath: string, iid: number, body: string): Promise<{ noteId: number | null; actions: QuickActionsResult | null }> {
+    let n: GlNoteCommands;
+    try {
+      n = await this.call<GlNoteCommands>("POST", `${this.mrPath(projectPath, iid)}/notes`, { body });
+    } catch (err) {
+      const done = quickActionsRefusal(err, body);
+      if (done) return { noteId: null, actions: done };
+      // A quick action GitLab couldn't apply (no right to approve, an unknown label...): say its words.
+      if (err instanceof HostError && err.status === 400 && quickActionLines(body).length) {
+        throw new HostError(err.message, 400, `GitLab didn't apply the quick actions: ${quickActionsFailure(err)}`);
+      }
+      throw err;
+    }
+    return { noteId: typeof n?.id === "number" ? n.id : null, actions: commandsOf(n) };
+  }
+
+  async searchIssues(projectPath: string, query: string): Promise<IssueRef[]> {
+    const project = `/projects/${encodeURIComponent(projectPath)}`;
+    const q = new URLSearchParams({ per_page: "10", order_by: "updated_at", ...(query ? { search: query } : {}) });
+    // A project with issues turned off, or hidden from the user, has none to offer.
+    const none = <T>(fallback: T) => (err: unknown): T => {
+      if (err instanceof HostError && (err.status === 403 || err.status === 404)) return fallback;
+      throw err;
+    };
+    const [exact, found] = await Promise.all([
+      /^\d+$/.test(query) ? this.call<GlIssue>("GET", `${project}/issues/${Number(query)}`).catch(none(null)) : null,
+      this.call<GlIssue[]>("GET", `${project}/issues?${q}`).catch(none([] as GlIssue[])),
+    ]);
+    const list = [...(exact ? [exact] : []), ...found.filter((i) => i.iid !== exact?.iid)];
+    return list.slice(0, 10).map(toIssue);
   }
 
   async getMergeState(projectPath: string, iid: number): Promise<MergeState> {

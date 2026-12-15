@@ -74,7 +74,9 @@ export interface AppDeps {
 }
 
 const COOKIE = "diffmap_session";
-const MR_API = /^\/api\/(.+?)\/-\/merge_requests\/(\d+)\/(discussions|approve|unapprove|viewed|since|code|status|labels|members|milestones|details|discussions\/([^/]+)\/notes)$/;
+const MR_API = /^\/api\/(.+?)\/-\/merge_requests\/(\d+)\/(discussions|approve|unapprove|viewed|since|code|status|labels|members|milestones|details|issues|merge_requests|discussions\/([^/]+)\/notes)$/;
+/** What the comment box suggests as you type (GET): issues for #, merge requests for !. */
+const LOOKUPS = ["labels", "members", "milestones", "issues", "merge_requests"];
 /** Merging, requesting changes, and what the Overview shows about them (the stack, reviewers, conflicts). */
 const REVIEW_API = /^\/api\/(.+?)\/-\/merge_requests\/(\d+)\/(merge|cancel_auto_merge|request_changes|review|state|conflicts|blame|subscribe|rereview)$/;
 /** The signed-in user's pending comments: GET the list, POST one, PUT (edit) or DELETE one. */
@@ -219,6 +221,24 @@ function readIds(v: unknown, name: string): number[] | undefined {
   if (v === undefined) return undefined;
   if (!Array.isArray(v) || v.length > 100 || !v.every((x) => Number.isInteger(x) && x > 0)) throw new HttpError(400, `${name} must be a list of user ids.`);
   return v as number[];
+}
+
+/**
+ * The project's merge requests for `!` in a comment: matching words of the title, and the
+ * one of that number when `q` is one (first). Most recently updated first, any state.
+ */
+async function findMergeRequests(
+  client: MergeRequestHostPort,
+  projectPath: string,
+  q: string,
+): Promise<{ iid: number; title: string; state: string; draft: boolean }[]> {
+  const n = /^\d+$/.test(q) ? Number(q) : 0;
+  const [exact, page] = await Promise.all([
+    n ? client.getMergeRequest(projectPath, n).catch(() => null) : null,
+    client.listMergeRequests(projectPath, { state: "all", perPage: 10, ...(q ? { search: q } : {}) }),
+  ]);
+  const all = [...(exact ? [exact] : []), ...page.items.filter((m) => m.iid !== exact?.iid)];
+  return all.slice(0, 10).map((m) => ({ iid: m.iid, title: m.title, state: m.state, draft: !!m.draft }));
 }
 
 function cookies(req: IncomingMessage): Record<string, string> {
@@ -879,7 +899,7 @@ export function createApp(deps: AppDeps): Server {
     }
 
     const api = path.match(MR_API);
-    if (api && method === "GET" && (api[3] === "labels" || api[3] === "members" || api[3] === "milestones")) {
+    if (api && method === "GET" && LOOKUPS.includes(api[3])) {
       if (!session) return json(res, 401, { error: "Not signed in." });
       const projectPath = decodePath(api[1]);
       const client = deps.hostFor(tokenFor(session));
@@ -888,9 +908,28 @@ export function createApp(deps: AppDeps): Server {
         if (!client.listMilestones) throw new HttpError(501, "Not available.");
         return json(res, 200, { milestones: await client.listMilestones(projectPath) });
       }
-      if (!client.searchMembers) throw new HttpError(501, "Not available.");
       const q = (url.searchParams.get("q") ?? "").trim().slice(0, 100);
+      if (api[3] === "issues") {
+        if (!client.searchIssues) throw new HttpError(501, "Not available.");
+        return json(res, 200, { issues: await client.searchIssues(projectPath, q) });
+      }
+      if (api[3] === "merge_requests") return json(res, 200, { mergeRequests: await findMergeRequests(client, projectPath, q) });
+      if (!client.searchMembers) throw new HttpError(501, "Not available.");
       return json(res, 200, { users: await client.searchMembers(projectPath, q) });
+    }
+    if (api && method === "GET" && api[3] === "details") {
+      // What quick actions may have changed: the page shows it again after a comment that held some.
+      if (!session) return json(res, 401, { error: "Not signed in." });
+      const client = deps.hostFor(tokenFor(session));
+      const mr = await client.getMergeRequest(decodePath(api[1]), Number(api[2]));
+      const [labels, approvals] = await Promise.all([
+        withColors(session, mr.projectPath, mr.labels ?? []),
+        client.getApprovals(mr.projectPath, mr.iid).catch(() => null),
+      ]);
+      return json(res, 200, {
+        title: mr.title, draft: !!mr.draft, state: mr.state, targetBranch: mr.targetBranch,
+        labels, assignees: mr.assignees ?? [], reviewers: mr.reviewers ?? [], milestone: mr.milestone ?? null, approvals,
+      });
     }
     if (api && method === "GET" && api[3] === "since") {
       if (!session) return json(res, 401, { error: "Not signed in." });
@@ -985,14 +1024,17 @@ export function createApp(deps: AppDeps): Server {
         log(`details: ${mr.projectPath}!${iid} by @${session.user.username}`);
         return json(res, 200, { ...people, labels: await withColors(session, mr.projectPath, people.labels) });
       }
-      if (["labels", "members", "status", "since", "code"].includes(api[3])) throw new HttpError(405, "Use GET.");
+      if ([...LOOKUPS, "status", "since", "code"].includes(api[3])) throw new HttpError(405, "Use GET.");
       if (api[3] === "approve" || api[3] === "unapprove") {
         return json(res, 200, await deps.review.setApproval(host, projectPath, iid, api[3] === "approve"));
       }
       const text = typeof body.body === "string" ? body.body.trim() : "";
       if (!text) throw new HttpError(400, "The comment is empty.");
       if (api[4]) {
-        return json(res, 201, await host.reply(projectPath, iid, decodeURIComponent(api[4]), text));
+        // The reply; with quick actions, what they did too (no reply is kept for quick actions only).
+        const r = await deps.review.reply(host, projectPath, iid, decodeURIComponent(api[4]), text);
+        if (!r.note) return json(res, 200, { actions: r.actions });
+        return json(res, 201, r.actions ? { ...r.note, actions: r.actions } : r.note);
       }
       const position = readPosition(body.position);
       const code = typeof body.code === "string" ? body.code.slice(0, 2000) : undefined;

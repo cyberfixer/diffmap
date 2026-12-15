@@ -8,6 +8,7 @@ import { GitRepoCache, parseBlame, parseGitProgress, parseMergeTree, receivedByt
 import { ReviewMergeRequestUseCase, quoteLine } from "../src/application/use-cases/review-merge-request.js";
 import {
   PositionRejectedError,
+  QuickActionsOnlyError,
   RepoTooBigError,
   formatBytes,
   markOutdated,
@@ -15,6 +16,7 @@ import {
   type MergeRequestInfo,
 } from "../src/application/ports/merge-request.port.js";
 import { createFixtureRepo, type FixtureRepo } from "./fixtures/repo.js";
+import { QUICK_ACTIONS, onlyQuickActions, quickActionLines } from "../src/application/quick-actions.js";
 
 interface Call { method: string; url: string; headers: Record<string, string>; body: string | null }
 
@@ -482,6 +484,65 @@ describe("GitLabClient", () => {
     const stack = await gl.listStack(mr);
     expect(stack.map((s) => [s.iid, s.draft])).toEqual([[40, false], [41, true], [42, false]]);
     expect(f.calls).toHaveLength(1);
+  });
+
+  it("posts quick actions where GitLab runs them, and reads what they did", async () => {
+    const posted: unknown[] = [];
+    const f = fakeFetch({
+      ...mrRoutes,
+      // The notes API: 202 and GitLab's summary for quick actions only, the note when text is left.
+      [`POST ${MR_PATH}/notes`]: (body) => {
+        posted.push(body);
+        const text = (body as { body: string }).body;
+        if (text === "/approve") return [400, { message: "400 Bad request - Note {:commands_only=>[\"Could not apply approve command.\"], :commands=>[\"Failed to apply commands.\"]}" }];
+        if (text.startsWith("/")) return [202, { commands_changes: { add_label_ids: [1] }, summary: ["Added ~bug label."] }];
+        return [201, { id: 77, body: "Looks good", system: false, author: { name: "Me", username: "me" }, created_at: "t" }];
+      },
+      // The discussions API refuses the empty comment that is left after the quick actions ran.
+      [`POST ${MR_PATH}/discussions`]: (body) => {
+        const b = body as { body: string; position?: unknown };
+        if (b.position) return [400, { message: '400 Bad request - Note {:note=>["can\'t be blank"]}' }];
+        return [400, { message: '400 Bad request - Note {:commands_only=>["Assigned @sara.", "Set the milestone to %\\"v2.0\\"."]}' }];
+      },
+      [`POST ${MR_PATH}/discussions/d1/notes`]: () => [400, { message: '400 Bad request - Note {note: ["can\'t be blank"]}' }],
+      [`POST ${MR_PATH}/discussions/d2/notes`]: () => [400, { message: "400 Bad request - Note {:note=>[\"can't be blank\"]}" }],
+    });
+    const client = new GitLabClient("https://gitlab.test", async () => "t", f.impl);
+    const mr = await client.getMergeRequest("team/api", 42);
+
+    expect(await client.postNote("team/api", 42, "/label ~bug")).toEqual({ noteId: null, actions: { summary: ["Added ~bug label."], changes: { add_label_ids: [1] } } });
+    expect(await client.postNote("team/api", 42, "Looks good\n/label ~bug")).toEqual({ noteId: 77, actions: null });
+    expect(posted).toEqual([{ body: "/label ~bug" }, { body: "Looks good\n/label ~bug" }]);
+    // A quick action GitLab couldn't apply: its words, for the person.
+    await expect(client.postNote("team/api", 42, "/approve")).rejects.toMatchObject({ userMessage: expect.stringContaining("Could not apply approve command.") });
+
+    // Threads: GitLab's 400 for the empty comment means the quick actions ran.
+    const general = await client.createDiscussion(mr, { body: "/assign @sara\n/milestone %v2.0" }).catch((e: unknown) => e);
+    expect(general).toBeInstanceOf(QuickActionsOnlyError);
+    expect((general as QuickActionsOnlyError).result.summary).toEqual(["Assigned @sara.", 'Set the milestone to %"v2.0".']);
+    // On a line, it is not taken for a line GitLab refuses.
+    const line = await client.createDiscussion(mr, { body: "/approve", position: { path: "a.ts", oldLine: null, newLine: 4 } }).catch((e: unknown) => e);
+    expect(line).toBeInstanceOf(QuickActionsOnlyError);
+    await expect(client.createDiscussion(mr, { body: "text", position: { path: "a.ts", oldLine: null, newLine: 4 } })).rejects.toBeInstanceOf(PositionRejectedError);
+    await expect(client.reply("team/api", 42, "d1", "/ready")).rejects.toBeInstanceOf(QuickActionsOnlyError);
+    await expect(client.reply("team/api", 42, "d2", "/draft")).rejects.toBeInstanceOf(QuickActionsOnlyError);
+    // A comment without quick actions that GitLab refuses is an error as before.
+    await expect(client.reply("team/api", 42, "d2", "plain")).rejects.not.toBeInstanceOf(QuickActionsOnlyError);
+  });
+
+  it("finds issues by words of the title, and by number", async () => {
+    const issue = (iid: number, title: string) => ({ iid, title, state: "opened", web_url: `https://gitlab.test/team/api/-/issues/${iid}` });
+    const f = fakeFetch({
+      "GET /api/v4/projects/team%2Fapi/issues?per_page=10&order_by=updated_at&search=login": () => [200, [issue(3, "Login fails")]],
+      "GET /api/v4/projects/team%2Fapi/issues?per_page=10&order_by=updated_at&search=12": () => [200, [issue(4, "12 factor"), issue(12, "Twelve")]],
+      "GET /api/v4/projects/team%2Fapi/issues/12": () => [200, issue(12, "Twelve")],
+      "GET /api/v4/projects/team%2Fnone/issues?per_page=10&order_by=updated_at": () => [403, { message: "403 Forbidden" }],
+    });
+    const client = new GitLabClient("https://gitlab.test", async () => "t", f.impl);
+    expect(await client.searchIssues("team/api", "login")).toEqual([{ iid: 3, title: "Login fails", state: "opened", webUrl: "https://gitlab.test/team/api/-/issues/3" }]);
+    expect((await client.searchIssues("team/api", "12")).map((i) => i.iid)).toEqual([12, 4]);
+    // Issues turned off: none to offer.
+    expect(await client.searchIssues("team/none", "")).toEqual([]);
   });
 
   it("posts a line comment with the MR's diff refs, and reports a refused line", async () => {
@@ -1436,6 +1497,46 @@ describe("ReviewMergeRequestUseCase", () => {
     expect(quoteLine(position, "x", "y")).toBe("**`src/app.ts:12`**\n```\nx\n```\n\ny");
     // A comment on a whole file names the file only.
     expect(quoteLine({ path: "src/app.ts", oldLine: null, newLine: null }, "", "y")).toBe("**`src/app.ts`**\n\ny");
+  });
+
+  it("posts a general comment with quick actions through the notes API, and says what they did", async () => {
+    const uc = new ReviewMergeRequestUseCase({ prepare: async () => "" }, () => { throw new Error(); });
+    const { host, created } = fakeHost();
+    const notes: string[] = [];
+    const thread = { id: "d7", resolved: false, position: null, notes: [{ id: 70, author: { name: "a", username: "a" }, body: "Ship it", createdAt: "t" }] };
+    Object.assign(host, {
+      postNote: async (_p: string, _i: number, body: string) => {
+        notes.push(body);
+        return body.startsWith("/") ? { noteId: null, actions: { summary: ["Approved the current merge request."], changes: {} } } : { noteId: 70, actions: null };
+      },
+      listDiscussions: async () => [thread],
+      reply: async () => { throw new QuickActionsOnlyError({ summary: [], changes: {} }); },
+    });
+    expect(await uc.comment(host, "team/api", 42, { body: "/approve" })).toEqual({
+      discussion: null, fallback: false, actions: { summary: ["Approved the current merge request."], changes: {} },
+    });
+    // Text with them: the comment kept (GitLab took the quick action out), and its thread.
+    expect(await uc.comment(host, "team/api", 42, { body: "Ship it\n/approve" })).toMatchObject({ discussion: { id: "d7" }, actions: { summary: [] } });
+    expect(notes).toEqual(["/approve", "Ship it\n/approve"]);
+    // On a line: the discussions API, as any line comment.
+    const position = { path: "src/app.ts", oldLine: null, newLine: 3 };
+    expect(await uc.comment(host, "team/api", 42, { body: "Rename it\n/label ~naming", position })).toMatchObject({ discussion: { id: "d" }, actions: {} });
+    expect(created).toEqual([{ body: "Rename it\n/label ~naming", position }]);
+    // Without quick actions nothing changes.
+    expect(await uc.comment(host, "team/api", 42, { body: "/usr/bin is wrong" })).toEqual({ discussion: { id: "d", resolved: false, position: null, notes: [] }, fallback: false });
+    expect(await uc.reply(host, "team/api", 42, "d7", "/ready")).toEqual({ note: null, actions: { summary: [], changes: {} } });
+  });
+});
+
+describe("quick actions", () => {
+  it("finds GitLab's quick-action lines, not in code blocks or quotes", () => {
+    expect(quickActionLines("Looks good\n/label ~bug ~\"needs review\"\n/approve\n/usr/bin/env\n```\n/close\n```\n> /merge")).toEqual([
+      "/label ~bug ~\"needs review\"", "/approve",
+    ]);
+    expect(onlyQuickActions("/approve\n\n/wip  ")).toBe(true);
+    expect(onlyQuickActions("/approve\nthanks")).toBe(false);
+    expect(onlyQuickActions("")).toBe(false);
+    expect(QUICK_ACTIONS.map((a) => a.name)).toEqual(expect.arrayContaining(["approve", "assign_reviewer", "request_review", "milestone", "copy_metadata", "target_branch"]));
   });
 });
 

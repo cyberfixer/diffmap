@@ -413,6 +413,29 @@ export interface NewComment {
 /** Raised when the host refuses a line or file comment (e.g. the line is not part of the diff). */
 export class PositionRejectedError extends Error {}
 
+/** What GitLab did with a comment's quick actions (/label, /approve...). */
+export interface QuickActionsResult {
+  /** GitLab's own words, e.g. ["Added ~bug label."]; empty when it didn't say. */
+  summary: string[];
+  /** What changed, in GitLab's names (e.g. { add_label_ids: [1] }); empty when it didn't say. */
+  changes: Record<string, unknown>;
+}
+
+/** Raised for a comment that held only quick actions: the host ran them and kept no comment. */
+export class QuickActionsOnlyError extends Error {
+  constructor(readonly result: QuickActionsResult) {
+    super("The comment held only quick actions, which were applied.");
+  }
+}
+
+/** An issue of a project, to refer to as #12. */
+export interface IssueRef {
+  iid: number;
+  title: string;
+  state: string; // opened | closed
+  webUrl: string;
+}
+
 /** Raised for a failed call to the host; `status` is the HTTP status. */
 export class HostError extends Error {
   /** `userMessage`, when set, is safe and useful to show to the person as is. */
@@ -519,8 +542,17 @@ export interface MergeRequestHostPort {
   updateMergeRequest?(mr: MergeRequestInfo, edit: MergeRequestEdit): Promise<MergeRequestPeople>;
   getMergeRequest(projectPath: string, iid: number): Promise<MergeRequestInfo>;
   listDiscussions(projectPath: string, iid: number): Promise<ReviewDiscussion[]>;
+  /** Start a thread. A comment of quick actions only raises QuickActionsOnlyError (they were run). */
   createDiscussion(mr: MergeRequestInfo, comment: NewComment): Promise<ReviewDiscussion>;
+  /** Answer a thread. A comment of quick actions only raises QuickActionsOnlyError (they were run). */
   reply(projectPath: string, iid: number, discussionId: string, body: string): Promise<ReviewNote>;
+  /**
+   * Post a comment on the whole merge request where the host runs its quick actions and
+   * says what they did. `noteId` is the comment kept, null when it held only quick actions.
+   */
+  postNote?(projectPath: string, iid: number, body: string): Promise<{ noteId: number | null; actions: QuickActionsResult | null }>;
+  /** Issues of the project matching `query` (by words in the title; a number finds that issue too). */
+  searchIssues?(projectPath: string, query: string): Promise<IssueRef[]>;
   /** Change the text of a comment (only its author may). */
   editNote?(projectPath: string, iid: number, noteId: number, body: string): Promise<ReviewNote>;
   /** Delete a comment (its author, or a maintainer). */

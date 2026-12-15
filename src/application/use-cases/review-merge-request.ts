@@ -11,9 +11,13 @@ import {
   type MergeRequestInfo,
   type RepoCachePort,
   type ReviewDiscussion,
+  type ReviewNote,
   type DraftNote,
+  type QuickActionsResult,
+  QuickActionsOnlyError,
   markOutdated,
 } from "../ports/merge-request.port.js";
+import { quickActionLines, onlyQuickActions } from "../quick-actions.js";
 import type { AnalysisResult } from "../../domain/analysis-result.js";
 
 /**
@@ -339,23 +343,59 @@ export class ReviewMergeRequestUseCase {
    * Post a comment. A line the host cannot attach a diff comment to (for example a
    * caller in a file outside the diff) becomes a general comment that quotes it;
    * the same for a comment on a whole file where the host has no such thing.
+   *
+   * Quick actions (/label, /approve...) are run by the host. A general comment that holds
+   * some goes through its notes API, which says what they did; `actions` is set for a
+   * comment that held any, and `discussion` is null when it held nothing else (no comment kept).
    */
   async comment(
     host: MergeRequestHostPort,
     projectPath: string,
     iid: number,
     req: CommentRequest,
-  ): Promise<{ discussion: ReviewDiscussion; fallback: boolean }> {
+  ): Promise<{ discussion: ReviewDiscussion | null; fallback: boolean; actions?: QuickActionsResult }> {
     const mr = await host.getMergeRequest(projectPath, iid);
-    if (req.position && !req.general) {
-      try {
-        return { discussion: await host.createDiscussion(mr, { body: req.body, position: req.position }), fallback: false };
-      } catch (err) {
-        if (!(err instanceof PositionRejectedError)) throw err;
-      }
+    const commands = quickActionLines(req.body).length > 0;
+    if (commands && host.postNote && (!req.position || (req.general && onlyQuickActions(req.body)))) {
+      const r = await host.postNote(mr.projectPath, iid, req.body);
+      const actions = r.actions ?? { summary: [], changes: {} };
+      if (r.noteId === null) return { discussion: null, fallback: false, actions };
+      const discussion = (await this.discussions(host, mr)).find((d) => d.notes.some((n) => n.id === r.noteId)) ?? null;
+      return { discussion, fallback: false, actions };
     }
-    const body = req.position ? quoteLine(req.position, req.code ?? "", req.body) : req.body;
-    return { discussion: await host.createDiscussion(mr, { body }), fallback: Boolean(req.position) };
+    const noted = <T extends object>(r: T) => (commands ? { ...r, actions: { summary: [], changes: {} } } : r);
+    try {
+      if (req.position && !req.general) {
+        try {
+          return noted({ discussion: await host.createDiscussion(mr, { body: req.body, position: req.position }), fallback: false });
+        } catch (err) {
+          if (!(err instanceof PositionRejectedError)) throw err;
+        }
+      }
+      // Quick actions alone say nothing about the line: no need to quote it.
+      const body = req.position && !onlyQuickActions(req.body) ? quoteLine(req.position, req.code ?? "", req.body) : req.body;
+      return noted({ discussion: await host.createDiscussion(mr, { body }), fallback: Boolean(req.position) });
+    } catch (err) {
+      if (err instanceof QuickActionsOnlyError) return { discussion: null, fallback: false, actions: err.result };
+      throw err;
+    }
+  }
+
+  /** Answer a thread; `actions` as for comment(). */
+  async reply(
+    host: MergeRequestHostPort,
+    projectPath: string,
+    iid: number,
+    discussionId: string,
+    body: string,
+  ): Promise<{ note: ReviewNote | null; actions?: QuickActionsResult }> {
+    try {
+      const note = await host.reply(projectPath, iid, discussionId, body);
+      return quickActionLines(body).length ? { note, actions: { summary: [], changes: {} } } : { note };
+    } catch (err) {
+      if (err instanceof QuickActionsOnlyError) return { note: null, actions: err.result };
+      throw err;
+    }
   }
 
   /**
