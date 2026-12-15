@@ -219,6 +219,66 @@ describe("HTTP routes: Nest controllers and the clients that call them", () => {
     expect(links(r, "http")).toContain("UsersApi.count -removed-> UsersController.count @11");
   });
 
+  it("puts the URI version after the global prefix: the app's default, or the method's own", async () => {
+    const controller = (body: string) => `import { Controller, Get, Version } from "@nestjs/common";
+
+@Controller("portfolio")
+export class PortfolioController {
+  @Get("performance")
+  performance() {
+    ${body}
+  }
+
+  @Get("performance")
+  @Version("2")
+  performanceV2() {
+    ${body}
+  }
+}
+`;
+    const setup = (r: FixtureRepo) => {
+      r.write(
+        "apps/api/src/main.ts",
+        `import { NestFactory } from "@nestjs/core";
+import { VersioningType } from "@nestjs/common";
+
+async function bootstrap() {
+  const app = await NestFactory.create(AppModule);
+  app.enableVersioning({ defaultVersion: "1", type: VersioningType.URI });
+  app.setGlobalPrefix("api");
+}
+`,
+      );
+      r.write("apps/api/src/portfolio.controller.ts", controller("return 1;"));
+      r.write(
+        "libs/ui/src/data.service.ts",
+        `import { HttpClient } from "@angular/common/http";
+
+export class DataService {
+  constructor(private readonly http: HttpClient) {}
+
+  performance() {
+    return this.http.get("/api/v1/portfolio/performance");
+  }
+
+  performanceV2() {
+    return this.http.get("/api/v2/portfolio/performance");
+  }
+
+  unversioned() {
+    return this.http.get("/api/portfolio/performance");
+  }
+}
+`,
+      );
+    };
+    const r = await analyse((repo) => repo.write("apps/api/src/portfolio.controller.ts", controller("return 2;")), setup);
+    expect(links(r, "http")).toEqual([
+      "DataService.performance -calls-> PortfolioController.performance @7",
+      "DataService.performanceV2 -calls-> PortfolioController.performanceV2 @11",
+    ]);
+  });
+
   it("reads RouterModule paths and controller path arrays", async () => {
     const setup = (r: FixtureRepo) => {
       r.write("apps/admin/src/main.ts", `import { NestFactory } from "@nestjs/core";\nNestFactory.create(AdminModule);\n`);
@@ -277,6 +337,8 @@ describe("reading a URL", () => {
   it("knows the path after a known host, and leaves an unknown base open", () => {
     expect(readUrl([["http://localhost:3000/api/users/"], ["count"]])).toEqual({ anyBase: false, segs: ["api", "users", "count"] });
     expect(readUrl([null, ["/users/"], null, ["/posts?x=1"]])).toEqual({ anyBase: true, segs: ["users", null, "posts"] });
+    // A host and port from the code: the path is still known.
+    expect(readUrl([["http://"], null, [":"], null, ["/api/ping"]])).toEqual({ anyBase: false, segs: ["api", "ping"] });
     // A relative URL: an interceptor may put a base before it.
     expect(readUrl([["users/count"]])).toEqual({ anyBase: true, segs: ["users", "count"] });
   });
@@ -292,3 +354,4 @@ describe("reading a URL", () => {
     expect(readUrl([["http://a/api", "https://b.example/v2"], ["/x"]])).toEqual({ anyBase: true, segs: ["x"] });
   });
 });
+

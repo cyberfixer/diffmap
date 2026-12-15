@@ -1,5 +1,5 @@
 import { posix } from "node:path";
-import { Node, SyntaxKind, type CallExpression, type Decorator } from "ts-morph";
+import { Node, SyntaxKind, type CallExpression, type Decorator, type MethodDeclaration } from "ts-morph";
 import type { Piece, StringValues } from "./strings.js";
 import { unwrap, type TsFiles } from "./ts-files.js";
 
@@ -12,7 +12,7 @@ export interface Route {
   method: string; // GET, POST, ..., ALL
   /** With the app's global prefix (`api/users/:id`), one per way it can be served. */
   full: Seg[][];
-  /** Without it (`users/:id`): for a client whose base URL is not in the code. */
+  /** Without it (`users/:id`, `v1/users/:id`): for a client whose base URL is not in the code. */
   bare: Seg[][];
 }
 
@@ -33,37 +33,83 @@ export function segments(path: string): Seg[] {
   return path.split("/").filter(Boolean).map((s) => (s.startsWith(":") || s.includes("*") ? null : s));
 }
 
+/** A Nest app: where its code is, and what it puts before every route. */
+export interface NestApp {
+  root: string; // `apps/api/`
+  prefix: Seg[]; // setGlobalPrefix('api')
+  /** URI versioning (`enableVersioning({ type: VersioningType.URI })`): the segment's start and the default versions. */
+  versions: { prefix: string; default: Version[] } | null;
+}
+
+/** A version of a route: "1", or null for none (`VERSION_NEUTRAL`). */
+type Version = string | null;
+
 /**
  * The Nest apps of the repo: the folder of each file that starts one (`NestFactory.create`),
- * `apps/api/src/main.ts` -> `apps/api/`, with the prefix it gives every route (`setGlobalPrefix('api')`).
+ * `apps/api/src/main.ts` -> `apps/api/`, with the prefix it gives every route (`setGlobalPrefix('api')`)
+ * and its URI versions (`/api/v1/users`).
  */
-export function readApps(files: TsFiles, strings: StringValues): { root: string; prefix: Seg[] }[] {
-  const apps: { root: string; prefix: Seg[] }[] = [];
+export function readApps(files: TsFiles, strings: StringValues): NestApp[] {
+  const apps: NestApp[] = [];
   for (const path of files.matching(/NestFactory\s*\.\s*create|setGlobalPrefix\s*\(/)) {
     const sf = files.file(path);
     if (!sf) continue;
     const dir = posix.dirname(path);
     const at = dir.lastIndexOf("/src");
     const root = dir === "src" || dir.startsWith("src/") ? "" : at >= 0 ? dir.slice(0, at + 1) : dir === "." ? "" : dir + "/";
-    let prefix: Seg[] = [];
+    const app: NestApp = { root, prefix: [], versions: null };
     for (const call of sf.getDescendantsOfKind(SyntaxKind.CallExpression)) {
       const callee = call.getExpression();
-      if (!Node.isPropertyAccessExpression(callee) || callee.getName() !== "setGlobalPrefix") continue;
       const arg = call.getArguments()[0];
-      const values = arg ? strings.strings(arg) : null;
-      if (values?.length === 1) prefix = segments(values[0]);
+      if (!Node.isPropertyAccessExpression(callee) || !arg) continue;
+      if (callee.getName() === "setGlobalPrefix") {
+        const values = strings.strings(arg);
+        if (values?.length === 1) app.prefix = segments(values[0]);
+      } else if (callee.getName() === "enableVersioning") {
+        app.versions = uriVersioning(unwrap(arg), strings);
+      }
     }
-    if (!apps.some((a) => a.root === root)) apps.push({ root, prefix });
+    if (!apps.some((a) => a.root === root)) apps.push(app);
   }
   return apps;
 }
 
-/** The global prefixes a controller in this file can be served under: its app's, or any app's for a shared library. */
-function appPrefixes(path: string, apps: { root: string; prefix: Seg[] }[]): Seg[][] {
+/** `{ type: VersioningType.URI, defaultVersion: '1', prefix: 'v' }`; null for another kind of versioning. */
+function uriVersioning(arg: Node, strings: StringValues): NestApp["versions"] {
+  if (!Node.isObjectLiteralExpression(arg)) return null;
+  const prop = (key: string) => {
+    const p = arg.getProperty(key);
+    return p && Node.isPropertyAssignment(p) ? unwrap(p.getInitializerOrThrow()) : undefined;
+  };
+  if (!/\bURI$/.test(prop("type")?.getText() ?? "")) return null;
+  const prefixNode = prop("prefix");
+  const prefix = prefixNode === undefined ? "v" : prefixNode.getText() === "false" ? "" : strings.strings(prefixNode)?.[0];
+  const defaults = prop("defaultVersion");
+  const versions = defaults ? versionsOf(defaults, strings) : [null];
+  return prefix === undefined || !versions ? null : { prefix, default: versions };
+}
+
+/** `'2'`, `['1', '2']`, `VERSION_NEUTRAL`; null when it cannot be read. */
+function versionsOf(node: Node, strings: StringValues): Version[] | null {
+  const n = unwrap(node);
+  const elements = Node.isArrayLiteralExpression(n) ? n.getElements().map(unwrap) : [n];
+  const out: Version[] = [];
+  for (const e of elements) {
+    if (/VERSION_NEUTRAL$/.test(e.getText())) out.push(null);
+    else {
+      const v = strings.strings(e);
+      if (!v) return null;
+      out.push(...v);
+    }
+  }
+  return out;
+}
+
+/** The apps a controller in this file is served by: its own, or every app for a shared library. */
+function appsOf(path: string, apps: NestApp[]): NestApp[] {
   const own = apps.filter((a) => path.startsWith(a.root)).sort((a, b) => b.root.length - a.root.length)[0];
-  if (own) return [own.prefix];
-  const all = new Map(apps.map((a) => [a.prefix.join("/"), a.prefix]));
-  return all.size ? [...all.values()] : [[]];
+  if (own) return [own];
+  return apps.length ? apps : [{ root: "", prefix: [], versions: null }];
 }
 
 /** The paths a decorator's argument gives: none -> "", a string, an array, or `{ path }` for `@Controller`. */
@@ -89,16 +135,29 @@ function decoratorPaths(deco: Decorator, strings: StringValues): string[] | null
   return strings.strings(arg);
 }
 
+/** `@Version('2')` on the method, else `@Controller({ version })`; undefined when neither says, null when unreadable. */
+function ownVersions(m: MethodDeclaration, ctrl: Decorator, strings: StringValues): Version[] | null | undefined {
+  const deco = m.getDecorator("Version");
+  if (deco) {
+    const arg = deco.getArguments()[0];
+    return arg ? versionsOf(arg, strings) : null;
+  }
+  const opts = ctrl.getArguments()[0] && unwrap(ctrl.getArguments()[0]);
+  const p = opts && Node.isObjectLiteralExpression(opts) ? opts.getProperty("version") : undefined;
+  if (!p) return undefined;
+  return Node.isPropertyAssignment(p) ? versionsOf(p.getInitializerOrThrow(), strings) : null;
+}
+
 /**
  * Every controller method of these files with the paths it answers: the app's global prefix,
- * a `RouterModule.register` path, the `@Controller` path and the method's (`@Get(':id')`).
- * Only methods in `wanted` when given.
+ * its URI version, a `RouterModule.register` path, the `@Controller` path and the method's
+ * (`@Get(':id')`). Only methods in `wanted` when given.
  */
 export function readRoutes(
   files: TsFiles,
   strings: StringValues,
   paths: string[],
-  apps: { root: string; prefix: Seg[] }[],
+  apps: NestApp[],
   routerPrefixes: Map<string, Seg[][]>,
   wanted?: Set<string>,
 ): Route[] {
@@ -109,18 +168,32 @@ export function readRoutes(
     for (const cls of sf.getDescendantsOfKind(SyntaxKind.ClassDeclaration)) {
       const ctrl = cls.getDecorator("Controller");
       const bases = ctrl && decoratorPaths(ctrl, strings);
-      if (!bases) continue;
+      if (!ctrl || !bases) continue;
       const routerBases = routerPrefixes.get(cls.getName() ?? "") ?? [[]];
       for (const m of cls.getMethods()) {
         const id = files.idOf.get(m);
         if (!id || (wanted && !wanted.has(id))) continue;
+        const versions = ownVersions(m, ctrl, strings);
+        if (versions === null) continue;
         for (const deco of m.getDecorators()) {
           if (!VERBS.includes(deco.getName())) continue;
           const own = decoratorPaths(deco, strings);
           if (!own) continue;
-          const bare: Seg[][] = [];
-          for (const r of routerBases) for (const b of bases) for (const o of own) bare.push([...r, ...segments(b), ...segments(o)]);
-          const full = appPrefixes(path, apps).flatMap((p) => bare.map((b) => [...p, ...b]));
+          const rest: Seg[][] = [];
+          for (const r of routerBases) for (const b of bases) for (const o of own) rest.push([...r, ...segments(b), ...segments(o)]);
+          const full: Seg[][] = [];
+          const bare: Seg[][] = [...rest];
+          for (const app of appsOf(path, apps)) {
+            // The version goes between the global prefix and the rest: /api/v1/users
+            const vs = app.versions ? (versions ?? app.versions.default) : [null];
+            for (const v of vs) {
+              const ver = v === null || !app.versions ? [] : [app.versions.prefix + v];
+              for (const r of rest) {
+                full.push([...app.prefix, ...ver, ...r]);
+                if (ver.length) bare.push([...ver, ...r]);
+              }
+            }
+          }
           routes.push({ id, method: deco.getName().toUpperCase(), full: unique(full), bare: unique(bare) });
         }
       }
@@ -222,7 +295,7 @@ export function readUrl(pieces: Piece[]): { anyBase: boolean; segs: Seg[] } | nu
       continue;
     }
     // Several values (one per environment file): the same path from every one, or unknown.
-    const values = text === "" ? p.map((v) => v.replace(ORIGIN, "")) : p;
+    const values = text === "" && p.length > 1 ? p.map((v) => v.replace(ORIGIN, "")) : p;
     const paths = new Set(values.map((v) => segments(v).join("/") + (v.startsWith("/") ? "/" : "")));
     text += paths.size === 1 ? values[0] : UNKNOWN;
   }

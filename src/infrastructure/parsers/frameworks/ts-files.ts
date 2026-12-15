@@ -65,9 +65,11 @@ export class TsFiles {
     return null;
   }
 
-  /** The line a node starts on, and its text. */
+  /** The line a node starts on, and its text; for a call, the line of its name (`.get(` of `this.http\n.get(...)`). */
   site(node: Node): { line: number; text: string } {
-    const line = node.getStartLineNumber();
+    const callee = Node.isCallExpression(node) ? node.getExpression() : undefined;
+    const at = callee && Node.isPropertyAccessExpression(callee) ? callee.getNameNode() : node;
+    const line = at.getStartLineNumber();
     return { line, text: this.linesOf.get(this.pathOf(node))?.[line - 1] ?? "" };
   }
 
