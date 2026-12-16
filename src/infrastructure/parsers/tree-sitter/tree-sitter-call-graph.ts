@@ -346,6 +346,10 @@ export class TreeSitterCallGraph implements CallGraphPort {
         for (const to of this.constructorsOf(targets, c, from, spec?.constructorName, scope, meta, signatures, visibility)) {
           collector.add(from, to, "calls", c.line, text);
         }
+      } else if (spec?.implicitThis && meta.has(from) && removedByName.has(c.name)) {
+        // Java, Kotlin: a call no live code answers, made on what a removed method belonged to.
+        const gone = this.removedTargets(removedByName.get(c.name)!, c, meta.get(from)!, scope, visibility, units, all.length === 0, spec, linesOf.get(c.file) ?? []);
+        for (const to of gone) collector.add(from, to, "calls-removed", c.line, text);
       } else if (all.length === 0) {
         // Nothing by that name exists any more: probably a call to removed code.
         const gone = byObjc
@@ -525,14 +529,7 @@ export class TreeSitterCallGraph implements CallGraphPort {
     lines: string[],
   ): { ids: string[] } | null {
     const fileOf = (id: string) => id.slice(0, id.indexOf("#"));
-    const cls = TYPE_KINDS.has(caller.kind) ? caller.name : owner(caller.name);
-    const chain: string[] = [];
-    for (let t = cls; t; t = owner(t)) chain.push(t);
-    // Kotlin: in `fun WebsocketResponse.retryAfter()`, `this` is the WebsocketResponse.
-    const head = (lines[(caller.nameAt?.line ?? caller.line) - 1] ?? "").replace(/^.*?\bfun\s+(?:<[^>]*>\s*)?/, "");
-    const written = /^([A-Z][\w.]*?)(?:<[^>]*>)?\??\.`?\w+`?\s*[(<]/.exec(head)?.[1];
-    const extended = written ? simple(written) : null;
-    if (extended) chain.unshift(extended);
+    const { chain, extended } = classChain(caller, lines);
     // this.x(): the class's own (or, in an extension, the extended type's or an enclosing class's member extension).
     if (receiver === "self" && !extended) chain.splice(1);
     // ...and before all, functions declared inside the calling function.
@@ -569,6 +566,56 @@ export class TreeSitterCallGraph implements CallGraphPort {
       if (statics.length) return { ids: statics };
     }
     return library ? null : { ids: [] };
+  }
+
+  /**
+   * Java, Kotlin: the removed methods a call no live code answers was made to, found the way a
+   * live one is: on the receiver's type or a parent of it (`repo.delete()`, `UserRepo repo`), on
+   * the caller's class, enclosing classes and their parents (a plain `delete()`), or a removed
+   * function outside every class the file can see. A receiver of unknown type: only when no
+   * code of that name is left (`unique`), as for other languages. A library type's: none.
+   */
+  private removedTargets(
+    named: string[],
+    c: FoundCall & { file: string },
+    caller: GraphNode,
+    scope: TypeScope,
+    visibility: Visibility,
+    units: BuildUnits,
+    unique: boolean,
+    spec: LanguageSpec,
+    lines: string[],
+  ): string[] {
+    const fileOf = (id: string) => id.slice(0, id.indexOf("#"));
+    const ownerSimpleOfId = (id: string) => simple(owner(id.slice(id.indexOf("#") + 1)));
+    const ext = (f: string) => posix.extname(f).toLowerCase();
+    const family = (f: string) => this.engine.spec(f)?.family ?? ext(f);
+    const gone = named.filter((id) => family(fileOf(id)) === family(c.file) && units.canReach(c.file, fileOf(id)));
+    if (!gone.length) return [];
+    const ownerOfId = (id: string) => owner(id.slice(id.indexOf("#") + 1));
+    // Methods of several classes of that name (`A.Builder.build`, `B.Builder.build`): those the file
+    // sees; when that still leaves more than one class, no telling which.
+    const one = (ids: string[]): string[] => {
+      if (new Set(ids.map(ownerOfId)).size < 2) return ids;
+      const seen = ids.filter((id) => fileOf(id) === c.file || visibility.canSee(c.file, fileOf(id)));
+      return new Set(seen.map(ownerOfId)).size === 1 ? seen : [];
+    };
+    const on = (types: string[]) => one(gone.filter((id) => types.includes(ownerSimpleOfId(id))));
+    const receiver = scope.plainReceiver(c.receiver, caller);
+    const withParents = (t: string) => [t, ...scope.ancestorsOf(t)];
+    if (receiver === "super") {
+      const cls = owner(caller.name);
+      return cls ? on(scope.ancestorsOf(simple(cls))) : [];
+    }
+    if (receiver === "" || receiver === "self") {
+      const { chain } = classChain(caller, lines);
+      const mine = on(chain.flatMap((t) => withParents(simple(t))));
+      if (mine.length) return mine;
+      return gone.filter((id) => ownerSimpleOfId(id) === "" && (fileOf(id) === c.file || visibility.canSee(c.file, fileOf(id))));
+    }
+    const type = scope.typeOfExpr(receiver, caller);
+    if (type) return on(withParents(type));
+    return unique && !spec.everyTypeHas?.has(c.name) ? gone : [];
   }
 
   /**
@@ -709,6 +756,22 @@ export class TreeSitterCallGraph implements CallGraphPort {
 }
 
 const TYPE_KINDS = new Set(["class", "struct", "interface", "enum", "trait", "module"]);
+
+/**
+ * Java, Kotlin: the classes whose members a plain call in `caller` can mean, innermost first: its
+ * class and the classes around it; in a Kotlin extension (`fun WebsocketResponse.retryAfter()`),
+ * the extended type before those.
+ */
+function classChain(caller: GraphNode, lines: string[]): { chain: string[]; extended: string | null } {
+  const cls = TYPE_KINDS.has(caller.kind) ? caller.name : owner(caller.name);
+  const chain: string[] = [];
+  for (let t = cls; t; t = owner(t)) chain.push(t);
+  const head = (lines[(caller.nameAt?.line ?? caller.line) - 1] ?? "").replace(/^.*?\bfun\s+(?:<[^>]*>\s*)?/, "");
+  const written = /^([A-Z][\w.]*?)(?:<[^>]*>)?\??\.`?\w+`?\s*[(<]/.exec(head)?.[1];
+  const extended = written ? simple(written) : null;
+  if (extended) chain.unshift(extended);
+  return { chain, extended };
+}
 /** At most this many constructors are drawn for one `Svc(...)`. */
 const MAX_CONSTRUCTORS = 3;
 const CONSTRUCTORS = new Set(["__init__", "initialize", "constructor", "__construct", "init"]);

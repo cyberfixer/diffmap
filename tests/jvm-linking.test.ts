@@ -169,3 +169,50 @@ describe("a plain x() in a class (R3)", () => {
     expect(callersOf(files, "net/Conn.kt#Conn.couldGet")).toEqual([]);
   });
 });
+
+describe("calls into removed code (D1)", () => {
+  /** Callers flagged as calling `removed` (a symbol the diff removed; it is no longer in the files). */
+  function brokenBy(files: Record<string, string>, removed: string): string[] {
+    const name = removed.slice(removed.indexOf("#") + 1);
+    const r = graph.build({ files: asFiles(files), changedIds: [], removed: [{ id: removed, name }], depth: 1 });
+    return r.edges.filter((e) => e.to === removed && e.kind === "calls-removed").map((e) => e.from).sort();
+  }
+
+  it("a method removed while another class keeps one of that name: its callers, by the receiver's type", () => {
+    const files = {
+      "app/UserRepo.java": "class UserRepo {\n}\n",
+      "app/Cache.java": "class Cache {\n  void delete(int id) {}\n}\n",
+      "app/Svc.java": "class Svc {\n  private UserRepo repo;\n  private Cache cache;\n  void a() { repo.delete(1); }\n  void b() { cache.delete(1); }\n}\n",
+    };
+    expect(brokenBy(files, "app/UserRepo.java#UserRepo.delete")).toEqual(["app/Svc.java#Svc.a"]);
+  });
+
+  it("...and a plain call in its own class or a subclass", () => {
+    const files = {
+      "app/Store.kt": "open class Store {\n  fun load() { clear() }\n}\n",
+      "app/DiskStore.kt": "class DiskStore : Store() {\n  fun reset() { clear() }\n}\n",
+      "app/Other.kt": "class Other {\n  fun clear() {}\n  fun run() { clear() }\n}\n",
+    };
+    expect(brokenBy(files, "app/Store.kt#Store.clear")).toEqual(["app/DiskStore.kt#DiskStore.reset", "app/Store.kt#Store.load"]);
+  });
+
+  it("not a call on a library type, even when nothing of that name is left", () => {
+    const files = {
+      "app/Box.java": "class Box {\n}\n",
+      "app/Use.java": "import java.util.List;\n\nclass Use {\n  void a(List<String> items) { items.add(\"x\"); }\n}\n",
+    };
+    expect(brokenBy(files, "app/Box.java#Box.add")).toEqual([]);
+  });
+
+  it("not when removed methods of two classes of one name could be meant", () => {
+    const files = {
+      "a/Order.java": "class Order {\n  static class Builder {}\n}\n",
+      "b/Invoice.java": "class Invoice {\n  static class Builder {}\n}\n",
+      "c/Use.java": "class Use {\n  void a(Builder b) { b.build(); }\n}\n",
+    };
+    const name = (id: string) => id.slice(id.indexOf("#") + 1);
+    const removed = ["a/Order.java#Order.Builder.build", "b/Invoice.java#Invoice.Builder.build"];
+    const r = graph.build({ files: asFiles(files), changedIds: [], removed: removed.map((id) => ({ id, name: name(id) })), depth: 1 });
+    expect(r.edges.filter((e) => e.kind === "calls-removed")).toEqual([]);
+  });
+});
