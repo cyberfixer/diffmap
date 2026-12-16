@@ -207,6 +207,10 @@ const pathHtml = (file: string): string => {
   return `<span class="fpath" title="${esc(file)}"><span class="fdir">${dirHtml}</span><span class="fname">${bidiHtml(base)}</span></span>`;
 };
 
+/** The project of a monorepo a file belongs to, as a small label (nothing when the repo has no projects). */
+const projectHtml = (project: string | undefined): string =>
+  project ? `<span class="proj" title="In ${esc(project)}, a project of this monorepo">${esc(project)}</span>` : "";
+
 /**
  * A stretch of a line's text as HTML. `marks` are the characters (counted from the
  * start of the line; this stretch starts at `at`) that an edit changed: they get
@@ -359,6 +363,7 @@ interface Ref {
   impl: boolean; // the caller implements this symbol (interface method -> class method)
   type?: boolean; // the caller writes this type (it does not call it)
   via?: string; // how a framework links them, not a call: "http", "message", "module"... (GraphEdge.via)
+  project?: string; // the monorepo project of the caller's file
 }
 
 interface SymInfo {
@@ -367,6 +372,8 @@ interface SymInfo {
   kind: string;
   status: string;
   file: string;
+  /** The monorepo project of its file, when the repo has projects. */
+  project?: string;
   line: number;
   /** Where its name starts on the definition's row, in the text as shown (tabs as two spaces), when the parser said. */
   col?: number;
@@ -432,6 +439,7 @@ export function renderHtml(
       kind: KIND_LABEL[n.kind] ?? n.kind,
       status: n.status ?? "modified",
       file: n.file,
+      ...(n.project ? { project: n.project } : {}),
       line: shownLine(n),
       ...(nameColumn(n) !== undefined ? { col: nameColumn(n) } : {}),
       ...(n.objcNames?.length ? { written: n.objcNames } : {}),
@@ -482,6 +490,7 @@ export function renderHtml(
         impl: e.kind === "implements",
         ...(e.kind === "uses-type" ? { type: true } : {}),
         ...(e.via ? { via: e.via } : {}),
+        ...(caller.project ? { project: caller.project } : {}),
       });
     }
   }
@@ -556,7 +565,7 @@ export function renderHtml(
         ? `<button class="bigbar" type="button">${total.toLocaleString("en-US")} lines · hidden because the file is large · <b>Show</b></button>`
         : "";
       return `<section class="fsec${large ? " big" : ""}" id="c${fi}" data-path="${esc(view.path)}"${view.oldPath ? ` data-old-path="${esc(view.oldPath)}"` : ""} data-rev="${changeVersion(view)}">
-  <header class="fh"><button class="fold" type="button" aria-expanded="true" title="Collapse or open this file" aria-label="Collapse or open ${esc(view.path)}"><span class="chev" aria-hidden="true"></span></button>${pathHtml(view.path)}${copyButton(view.path)}${fileComment}${expand}<span class="cmeta"><span class="add">+${add}</span><span class="del">−${del}</span></span><label class="vf" title="Mark this file as viewed and collapse it"><input type="checkbox" class="fv"> Viewed</label></header>
+  <header class="fh"><button class="fold" type="button" aria-expanded="true" title="Collapse or open this file" aria-label="Collapse or open ${esc(view.path)}"><span class="chev" aria-hidden="true"></span></button>${pathHtml(view.path)}${projectHtml(view.project)}${copyButton(view.path)}${fileComment}${expand}<span class="cmeta"><span class="add">+${add}</span><span class="del">−${del}</span></span><label class="vf" title="Mark this file as viewed and collapse it"><input type="checkbox" class="fv"> Viewed</label></header>
   ${bigBar}<div class="code">${rows.join("")}</div>
   <footer class="fend"><span class="fend-line" aria-hidden="true"></span><span>End of ${esc(view.path.split("/").pop() ?? view.path)}</span><span class="fend-line" aria-hidden="true"></span></footer>
 </section>`;
@@ -576,7 +585,7 @@ export function renderHtml(
           return `<div class="dl ctx" id="U${ci}-${n}"><span class="lo">${n}</span><span class="ln">${n}</span><span class="sg"></span>${textCell(text, tokens?.[i], !hl, undefined, own)}</div>`;
         })
         .join("");
-      return `<div class="caller code" data-path="${esc(c.file)}">${rows || `<div class="deco" id="U${ci}-${c.line}">${esc(c.name)}</div>`}</div>`;
+      return `<div class="caller code" data-path="${esc(c.file)}"${c.project ? ` data-project="${esc(c.project)}"` : ""}>${rows || `<div class="deco" id="U${ci}-${c.line}">${esc(c.name)}</div>`}</div>`;
     })
     .join("\n");
 

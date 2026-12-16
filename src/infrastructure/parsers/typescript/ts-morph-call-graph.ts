@@ -7,9 +7,10 @@ import type {
 import type { GraphEdge, GraphNode } from "../../../domain/graph.js";
 import { CallCollector, walkNeighbourhood } from "../../../application/call-graph-walk.js";
 import { listSymbolNodes } from "./symbols.js";
-import { type TsConfigResolution, isTsConfig } from "./tsconfig-resolution.js";
+import { type TsConfigResolution, isResolutionConfig } from "./tsconfig-resolution.js";
 import { repoProject } from "./ts-project.js";
 import { unresolvedNames, usedRemovedCode } from "./removed-uses.js";
+export { BASE_RESOLUTION } from "./ts-project.js";
 
 export class TsMorphCallGraph implements CallGraphPort {
   readonly supportedExtensions = [".ts", ".tsx"] as const;
@@ -20,9 +21,12 @@ export class TsMorphCallGraph implements CallGraphPort {
     return true; // the TypeScript type checker resolves every call
   }
 
-  /** tsconfig.json and its kind: `baseUrl` and `paths` decide where `import "@app/x"` points. */
+  /**
+   * tsconfig.json and its kind: `baseUrl` and `paths` decide where `import "@app/x"` points.
+   * package.json, pnpm-workspace.yaml...: where a monorepo's `import "@org/shared"` points.
+   */
   wantsConfig(path: string): boolean {
-    return isTsConfig(path);
+    return isResolutionConfig(path);
   }
 
   build(input: CallGraphInput): CallGraphResult {

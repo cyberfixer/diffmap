@@ -45,6 +45,7 @@ different front doors to the same analysis.
 | **changed symbol** | A symbol that contains changed lines, with a status: `added`, `removed` or `modified`. | |
 | **node** | A symbol on the map: either changed, or an unchanged neighbour (a caller or callee). | [domain/graph.ts](src/domain/graph.ts) |
 | **edge** | A link between two nodes: `calls` (uses), `implements`, `uses-type`, or `calls-removed` (still calls code the change deletes). Each edge lists its **sites**: the exact lines where the use is written. A link a framework makes rather than a call says how in `via`: `http`, `message`, `event`, `module`, `inject`, `route`. | [domain/graph.ts](src/domain/graph.ts) |
+| **project** | In a JS/TS monorepo, the part a file belongs to: its Nx project (`project.json`), else its workspace package (`package.json` listed by the workspaces). Shown on the page; absent when the repo has none. | [application/projects.ts](src/application/projects.ts) |
 | **analysis result** | Everything above for one base..head: changed symbols, file views, nodes, edges, branch names. The JSON output of the CLI. | [domain/analysis-result.ts](src/domain/analysis-result.ts) |
 | **port** | An interface the core needs ("give me the diff", "find symbols in this file"). The core only knows ports, never git or GitLab directly. | [application/ports/](src/application/ports/) |
 | **adapter** | A real implementation of a port (git, ts-morph, tree-sitter, GitLab…). | [infrastructure/](src/infrastructure/) |
@@ -73,7 +74,7 @@ flowchart TB
 | Folder | What lives there |
 |---|---|
 | [src/domain/](src/domain/) | Data shapes only: `ChangedSymbol`, `FileView`, `GraphNode`, `GraphEdge`, `AnalysisResult`. |
-| [src/application/](src/application/) | The two use cases ([analyze-range](src/application/use-cases/analyze-range.ts), [review-merge-request](src/application/use-cases/review-merge-request.ts)), the ports, and logic every language shares: [symbol-mapping](src/application/symbol-mapping.ts) (changed lines → symbols), [call-graph-walk](src/application/call-graph-walk.ts) (keep the neighbourhood of the change), [file-view](src/application/file-view.ts). |
+| [src/application/](src/application/) | The two use cases ([analyze-range](src/application/use-cases/analyze-range.ts), [review-merge-request](src/application/use-cases/review-merge-request.ts)), the ports, and logic every language shares: [symbol-mapping](src/application/symbol-mapping.ts) (changed lines → symbols), [call-graph-walk](src/application/call-graph-walk.ts) (keep the neighbourhood of the change), [file-view](src/application/file-view.ts), [projects](src/application/projects.ts) (a monorepo's packages and projects). |
 | [src/infrastructure/](src/infrastructure/) | Everything that touches the outside world or a specific language. |
 | [src/interfaces/](src/interfaces/) | [cli/](src/interfaces/cli/), [html/](src/interfaces/html/) (the page), [server/](src/interfaces/server/) (the web service). |
 | [src/index.ts](src/index.ts), [src/server.ts](src/server.ts) | The two programs: they create the adapters and plug them into the use cases ("wiring"). |
@@ -155,6 +156,13 @@ matches by name: `fn()` only reaches a removed function, `x.fn()` a removed meth
 x's class, and a name imported from a package is never repo code. The other
 languages match calls into removed code by name, with their usual rules.
 
+**Projects of a monorepo**: the use case reads the repo's `package.json` files,
+`project.json` (Nx), `pnpm-workspace.yaml` and `nx.json` at head, and
+[projects.ts](src/application/projects.ts) gives each file view and node its `project`:
+the nearest folder with a `project.json` (its `name`), else a package the workspaces
+globs list (its `name`). The repo's root is never a project, so a repo of one project
+shows none. The service gets the same result from its worker.
+
 ---
 
 ## 6. Languages: three ways to find references
@@ -172,7 +180,7 @@ flowchart LR
 
 | Engine | Folder | How it finds references |
 |---|---|---|
-| **TypeScript** | [parsers/typescript/](src/infrastructure/parsers/typescript/) | Loads the whole repo into the TypeScript type checker and asks it what each call points to. Exact. |
+| **TypeScript** | [parsers/typescript/](src/infrastructure/parsers/typescript/) | Loads the whole repo into the TypeScript type checker and asks it what each call points to. Exact. There is no node_modules, so imports are resolved from the repo itself ([tsconfig-resolution.ts](src/infrastructure/parsers/typescript/tsconfig-resolution.ts)): as a bundler does (`./x.js` finds `x.ts`), with the nearest tsconfig's `baseUrl` and `paths` (following `extends`; `tsconfig.base.json` for Nx); what they do not resolve may be a package of the monorepo (`@org/shared`), found by name among the repo's package.json files ([workspace-resolution.ts](src/infrastructure/parsers/typescript/workspace-resolution.ts): `exports` with its conditions and `./*` patterns, `types`, `main`..., and `imports` for `#x`), and taken to its **source** when they point at a build that is not in the repo (`dist/index.d.ts` → `src/index.ts`). A package that is not in the repo stays unresolved. [scripts/measure-ts-links.ts](scripts/measure-ts-links.ts) counts, for a repo, the imports found and the calls linked to its own code. |
 | **tree-sitter** | [parsers/tree-sitter/](src/infrastructure/parsers/tree-sitter/) | Parses 14 languages. Each language has its own file in [languages/](src/infrastructure/parsers/tree-sitter/languages/) (`kotlin.ts`, `swift.ts`, `java.ts`, ...): which syntax nodes are definitions and calls, what its grammar cannot read (`prepare`), how it writes a variable's type (`variableTypes`), and which languages it can call (`family`: Java, Kotlin and Scala together, C and C++ together, "apple" for Swift and Objective-C, every other language alone). A call is only ever linked to code of the caller's family. [shared.ts](src/infrastructure/parsers/tree-sitter/languages/shared.ts) holds helpers several languages are built from; [scripts/compare-links.ts](scripts/compare-links.ts) shows, per language, what a change did to a real repo, so a change meant for one language can be seen to leave the others alone. A call to `update()` is matched **by name**, narrowed to what the caller can reach ([tree-sitter-call-graph.ts](src/infrastructure/parsers/tree-sitter/tree-sitter-call-graph.ts), [visibility.ts](src/infrastructure/parsers/tree-sitter/visibility.ts)): `self.x()` → same class; `Svc.x()`, a typed variable, field or property, or a chain through declared return types (`repo.find(id).total()`) → that class or the parent that declares it; a library type → not linked; else same file, then imported files or the same folder; else only if the name is unique. Several left: those that accept the argument count, then the one the file imports. Types' parents give "implements" links. [scripts/measure-links.ts](scripts/measure-links.ts) counts how calls in a repo were linked. [scripts/measure-accuracy.ts](scripts/measure-accuracy.ts) checks those links against a compiler: given a SCIP index of the same checkout, it counts per language the links that are right, wrong, unconfirmed (the compiler could not tell) and missed. **Swift** gets more, since it has no index to fall back on (flags and rules in its entry in languages.ts): names carry argument labels (`tableView(_:cellForRowAt:)`) and calls must fit them; properties with code are symbols and reading one is a use; `#selector(x)` and functions passed by name are uses; a plain `x()` is the type's own first; the files of a module see each other without imports. These uses need the names of every property first, so Swift files are read a second time ([engine.ts](src/infrastructure/parsers/tree-sitter/engine.ts) `uses`). Objective-C calls reach Swift code by the names Objective-C sees (`objcNames` in swift.ts: `@objc(name)`, or the selector the Swift compiler makes for an `@objc` method). Swift's grammar is newer than tree-sitter-wasms has and lives in [grammars/](grammars/README.md). |
 | **SCIP index** | [scip/](src/infrastructure/scip/) | Reads an index made in CI by the language's own compiler (scip-typescript, scip-java, scip-clang, rust-analyzer). Exact references and "implements" links for the files it covers; other files fall back to the engines above. [scip-index.ts](src/infrastructure/scip/scip-index.ts) is a small built-in reader for the format. |
 | **Angular** | [parsers/angular/](src/infrastructure/parsers/angular/) | Reads `@Component`, `@Directive`, `@Pipe` and links templates to what they use: `<app-x>` → component, `[appY]` → directive, `\| pipe` → `transform()`, `(click)="save()"` → method. Runs next to the others. |
@@ -198,6 +206,9 @@ flowchart LR
 ```
 
 - **Cards (left column):** one per changed file, with old and new line numbers.
+  In a monorepo, the file's project is a small label in the card's header, and on a
+  caller outside the change when it is shown; the usages list tags the files of other
+  projects and says how many other projects use the symbol.
   Far unchanged lines are folded; files over 500 lines (HTML over 300) start collapsed.
 - **Callers outside the change (right column):** pre-rendered but hidden; shown
   for the selected symbol only. Each caller is shown whole.
@@ -327,6 +338,7 @@ real git repo on the fly ([tests/fixtures/repo.ts](tests/fixtures/repo.ts)).
 | Test file | Covers |
 |---|---|
 | [typescript.test.ts](tests/typescript.test.ts), [graph.test.ts](tests/graph.test.ts) | TypeScript symbols, statuses, call graph, call sites, branch names |
+| [tsconfig.test.ts](tests/tsconfig.test.ts), [monorepo.test.ts](tests/monorepo.test.ts) | TypeScript imports through tsconfig aliases; monorepo packages (npm, pnpm, `exports`, `imports`), projects (Nx, workspaces) |
 | [tree-sitter.test.ts](tests/tree-sitter.test.ts), [name-matching.test.ts](tests/name-matching.test.ts) | Other languages, highlighting, the narrowing rules |
 | [swift.test.ts](tests/swift.test.ts) | Swift and iOS: labelled names, properties with code, uses that are not calls, modules, what the grammar cannot read |
 | [scip.test.ts](tests/scip.test.ts) | Reading indexes and exact calls (with a tiny index writer in the test) |
@@ -356,6 +368,7 @@ when clicked is still checked by hand in a headless browser; see the commit mess
 | Link what a framework calls by a URL, a name or a list (Nest routes, messages, modules; Angular routes) | [parsers/frameworks/](src/infrastructure/parsers/frameworks/): a reader per kind, called from [framework-graph.ts](src/infrastructure/parsers/frameworks/framework-graph.ts); a `via` word in [domain/graph.ts](src/domain/graph.ts) for a new kind; a test in [nest.test.ts](tests/nest.test.ts); numbers before and after from [scripts/measure-framework-links.ts](scripts/measure-framework-links.ts) |
 | Make name matching smarter | [tree-sitter-call-graph.ts](src/infrastructure/parsers/tree-sitter/tree-sitter-call-graph.ts) (`narrow`), [visibility.ts](src/infrastructure/parsers/tree-sitter/visibility.ts) |
 | Change how Swift is read | [languages/swift.ts](src/infrastructure/parsers/tree-sitter/languages/swift.ts); a newer grammar goes in [grammars/](grammars/README.md) |
+| Change how TypeScript imports are found (aliases, monorepo packages) | [tsconfig-resolution.ts](src/infrastructure/parsers/typescript/tsconfig-resolution.ts), [workspace-resolution.ts](src/infrastructure/parsers/typescript/workspace-resolution.ts), [application/projects.ts](src/application/projects.ts) (which files are packages and projects) |
 | Recognise a new kind of TypeScript symbol | [parsers/typescript/symbols.ts](src/infrastructure/parsers/typescript/symbols.ts) |
 | Change how calls into removed TypeScript code are found | [parsers/typescript/removed-uses.ts](src/infrastructure/parsers/typescript/removed-uses.ts) (before the change), `removedCalled` in [ts-morph-call-graph.ts](src/infrastructure/parsers/typescript/ts-morph-call-graph.ts) (by name) |
 | Change what the page looks like | [html-style.ts](src/interfaces/html/html-style.ts) (colours, layout), [xcode-style.ts](src/interfaces/html/xcode-style.ts) (Xcode's colours), [render-html.ts](src/interfaces/html/render-html.ts) (markup) |

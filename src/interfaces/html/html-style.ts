@@ -371,6 +371,10 @@ export const STYLE = `
   .fdir { color:var(--muted); } .fname { font-weight:600; color:var(--fg); }
   .fsec.seen .fpath { opacity:.6; }
   .cmeta { flex:none; font:600 13px var(--sans); display:flex; gap:6px; }
+  /* the project of a monorepo a file belongs to */
+  .proj { flex:none; max-width:240px; padding:0 6px; border:1px solid var(--line-strong); border-radius:3px; overflow:hidden; text-overflow:ellipsis;
+          white-space:nowrap; font:500 11px/18px var(--sans); color:var(--muted); }
+  .rf .proj { display:inline-block; margin-left:6px; vertical-align:middle; }
   .cbtn { display:inline-flex; align-items:center; gap:4px; flex:none; min-height:28px; border:1px solid var(--line-strong); background:var(--panel);
           color:var(--fg2); border-radius:4px; padding:0 10px; font-size:13px; font-weight:500; cursor:pointer; }
   .cbtn.copy { border-color:transparent; background:transparent; color:var(--muted); padding:0 6px; }

@@ -328,6 +328,28 @@ describe("calls into removed code, by name when the code before the change is no
       "src/stats.ts#stats -> src/count.ts#count",
     ]);
   });
+
+  it("still links a removed function imported from a package of the repo's own workspace", () => {
+    // The whole file went with the change, so `@org/shared/count` no longer resolves; it is still repo code.
+    const configs = [
+      { path: "package.json", source: '{ "name": "root", "workspaces": ["packages/*"] }' },
+      { path: "packages/shared/package.json", source: '{ "name": "@org/shared", "main": "dist/index.js" }' },
+    ];
+    const graph = new TsMorphCallGraph().build({
+      files: [
+        { path: "packages/shared/src/index.ts", source: "export const x = 1;\n" },
+        { path: "apps/api/src/stats.ts", source: 'import { count } from "@org/shared/count";\nexport function stats() {\n  return count();\n}\n' },
+        { path: "apps/api/src/other.ts", source: 'import { count } from "rxjs";\nexport function other() {\n  return count();\n}\n' },
+      ],
+      configs,
+      changedIds: [],
+      removed: [{ id: "packages/shared/src/count.ts#count", name: "count" }],
+      depth: 1,
+    });
+    expect(graph.edges.filter((e) => e.kind === "calls-removed").map((e) => `${e.from} -> ${e.to}`)).toEqual([
+      "apps/api/src/stats.ts#stats -> packages/shared/src/count.ts#count",
+    ]);
+  });
 });
 
 describe("calls into removed code, found in the code before the change", () => {

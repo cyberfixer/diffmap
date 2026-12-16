@@ -14,6 +14,8 @@ export interface GraphNode {
   labels: string[];        // e.g. decorators such as "@Patch(':id')"
   /** Swift: the other words Objective-C writes for it (`presentThread`, `setTitle`, `MYStore`). */
   objcNames?: string[];
+  /** The project of a monorepo its file belongs to (Nx project, workspace package), when the repo has projects. */
+  project?: string;
   /** Whole source of an unchanged symbol (head), so callers outside the diff can be shown in full. */
   code?: string[];
 }
