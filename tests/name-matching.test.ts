@@ -1151,3 +1151,38 @@ describe("Objective-C methods Swift imports under one name (roadmap 54)", () => 
     expect(callersOf(files, "Kit/TSMessage.m#TSMessage.updateWithMessageSticker(_:transaction:)")).toEqual(["Kit/Edit.swift#Edit.other(message:tx:)"]);
   });
 });
+
+describe("iOS code the grammar could not read (roadmap 54)", () => {
+  it("Objective-C: Apple's macros and NS_ENUM do not hide the code after them", () => {
+    const files = {
+      "Kit/Store.m": [
+        "NS_ASSUME_NONNULL_BEGIN",
+        "",
+        "typedef NS_ENUM(NSInteger, StoreMode) {",
+        "    StoreModeFast,",
+        "};",
+        "",
+        "@interface Store ()",
+        "@property (nonatomic) BOOL ready;",
+        "@end",
+        "",
+        "@implementation Store",
+        "- (instancetype)initWithName:(NSString *)name NS_DESIGNATED_INITIALIZER",
+        "{",
+        "    @weakify(self)",
+        "    [self flush];",
+        "    return self;",
+        "}",
+        "- (void)flush API_AVAILABLE(ios(13.0))",
+        "{",
+        "}",
+        "@end",
+        "",
+        "NS_ASSUME_NONNULL_END",
+        "",
+      ].join("\n"),
+    };
+    expect(callersOf(files, "Kit/Store.m#Store.flush")).toEqual(["Kit/Store.m#Store.init(name:)"]);
+  });
+
+});

@@ -1,14 +1,15 @@
 /** Objective-C. Rules for this language only: changing them changes no other language. */
 import type { Node } from "../node.js";
 import type { CallRule, CallShape, HeaderFacts, LanguageSpec, Param } from "./spec.js";
-import { PREPOSITIONS, field, typeIdentifier } from "./shared.js";
+import { PREPOSITIONS, blank, field, typeIdentifier } from "./shared.js";
 import { declaratorName } from "./c.js";
 
 /**
  * Methods are named the way Swift sees them, so that the two languages meet on one name:
  * `- saveItem:(Item *)item completion:(Block)done` is `saveItem(_:completion:)`,
  * `- initWithName:(NSString *)name` is `init(name:)`, `- flush` is `flush`.
- * Swift's further renaming (`saveItem:` imported as `save(_:)`, NS_SWIFT_NAME) is not followed.
+ * Swift's further renaming (`saveItem:` imported as `save(_:)`, NS_SWIFT_NAME) is added as other
+ * names (see swiftImportedName, objcHeader).
  */
 function swiftStyle(pieces: string[], takesArguments: boolean): { name: string; labels: string[] } {
   const first = pieces[0] ?? "";
@@ -195,6 +196,22 @@ export function objcHeader(source: string): HeaderFacts | null {
   return facts.parents.length || facts.swiftNames.length ? facts : null;
 }
 
+/**
+ * Apple's macros, which the grammar reads as names: `NS_ASSUME_NONNULL_BEGIN` (no `;`) is glued to
+ * the declaration after it, and that declaration (often the class extension, or the first function)
+ * is lost. `NS_DESIGNATED_INITIALIZER`, `NS_SWIFT_NAME(x)`, `API_AVAILABLE(ios(13))` after a method
+ * do the same to it, and so does `@weakify(self)`. Blanked for the parser; the ones that make a type
+ * (`NS_ENUM`, `NS_OPTIONS`) stay.
+ */
+const OBJC_MACRO =
+  /\b(?:NS_(?:ASSUME_NONNULL_(?:BEGIN|END)|HEADER_AUDIT_(?:BEGIN|END)|DESIGNATED_INITIALIZER|UNAVAILABLE|REQUIRES_SUPER|REQUIRES_NIL_TERMINATION|REFINED_FOR_SWIFT|NOESCAPE|RETURNS_(?:NOT_)?RETAINED|SWIFT_\w+|FORMAT_FUNCTION|EXTENSION_UNAVAILABLE\w*|AVAILABLE\w*|DEPRECATED\w*|TYPED_\w*ENUM)|API_(?:AVAILABLE|UNAVAILABLE|DEPRECATED\w*)|UI_APPEARANCE_SELECTOR|CF_RETURNS_(?:NOT_)?RETAINED|__attribute__)\b(?:[ \t]*\((?:[^()\n]|\((?:[^()\n]|\([^()\n]*\))*\))*\))?|@(?:weakify|strongify)\([^()\n]*\);?/g;
+
+/** `typedef NS_ENUM(NSInteger, Mode) {`, which the grammar cannot read: read as `enum Mode {`. */
+const OBJC_ENUM = /\btypedef[ \t]+NS_(?:ENUM|OPTIONS|CLOSED_ENUM|ERROR_ENUM)[ \t]*\([^,()\n]+,[ \t]*(\w+)[ \t]*\)/g;
+
+const objcPrepare = (source: string): string =>
+  source.replace(OBJC_MACRO, blank).replace(OBJC_ENUM, (m, name: string) => `enum ${name}`.padEnd(m.length));
+
 export const objc: LanguageSpec = {
   id: "objc",
   extensions: [".m", ".mm"],
@@ -206,6 +223,7 @@ export const objc: LanguageSpec = {
   // Swift code that Objective-C sees under another name (`@objc(presentThread:)`) is called by that name.
   callsByObjcName: true,
   header: objcHeader,
+  prepare: objcPrepare,
   defs: {
     // A category (`@implementation UIButton (Extras)`) adds to a class, often UIKit's, like a Swift
     // extension: it names what is in it (`UIButton.ows_inset`) and is no class of its own.

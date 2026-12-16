@@ -78,15 +78,36 @@ function swiftOneCatchPattern(source: string): string {
  * - `prefix`, `postfix` or `infix` as a name (`guard let prefix else`, `return prefix.appending(x)`): in a
  *   `case` of a `switch` the grammar takes it for the modifier of `prefix func`, and the rest of the type is
  *   lost (all of `public extension TSMessage` in Signal-iOS). It is written `prefi_` (and back, by swiftRestore).
- * - `()` passed as a value (`.success(())`, `f((), x)`, `g(a: ())`): read as `0`.
+ * - `()` as a value (`.success(())`, `f((), x)`, `g(a: ())`, `let v: Void = ()`, `return ()`, `{ _ in () }`): read as `0`.
  * - `nonisolated(unsafe)` (a local `nonisolated(unsafe) var x` is not read at all): blanked.
+ * - `await` (`switch await task.result {`, `if await x.isReady {`): blanked, like `try`.
+ * - Swift 6 words before a type (`sending T`, `consuming`, `borrowing`, `isolated (any Actor)?`,
+ *   `__owned`), `isolated deinit`, typed `throws(E)`, `~Copyable`: blanked.
+ * - `@Test()`: the empty `()` of an attribute is blanked. `= #isolation`, `= #_sourceLocation`: the `#` is blanked.
+ * - A trailing comma before a `)` on the next line (Swift 6.1, `case x(\n  a: Int,\n)`): blanked.
+ * - `of: (Int, Result<A, Error>).self`: a tuple type taken for a value. Read as `Any.self`.
+ * - `associatedtype X: A, B`: read as `A & B`.
+ * - `case .a where x, .b where y:`: the grammar takes a `where` on the first pattern only; the later ones are blanked.
+ * - `{ (context: Context!) in`: the `!` is read as `?`.
  */
 const swiftPrepare = (source: string): string =>
   swiftOneCatchPattern(
     source
       .replace(SWIFT_FIX_NAME, (m) => m.slice(0, -1) + "_")
-      .replace(/(?<=[(,:][ \t]*)\(\)(?=[ \t]*[),])/g, "0 ")
+      .replace(/(?<=(?:[(,:=]|\breturn|\bin)[ \t]*)\(\)(?=[ \t]*(?:[),}]|$))/gm, "0 ")
+      .replace(/\bisolated(?=[ \t]+deinit\b)/g, blank)
+      .replace(/!(?=\)[ \t]*in\b)/g, "?")
       .replace(/\bnonisolated\(unsafe\)/g, blank)
+      .replace(/\bawait(?=\s)/g, blank)
+      .replace(SWIFT_OWNERSHIP, blank)
+      .replace(/\b(?<=throws)\([^()\n]*\)/g, blank)
+      .replace(/~(?=(?:Copyable|Escapable)\b)/g, " ")
+      .replace(/(?<=@[A-Za-z_]\w*)\(\)/g, blank)
+      .replace(/#(?=(?:isolation|_[A-Za-z]\w*)\b)/g, " ")
+      .replace(/,(?=[ \t]*(?:\/\/[^\n]*)?\n\s*\))/g, " ")
+      .replace(/(?<=[(,:][ \t]*)\((?:[^()\n]|\([^()\n]*\))*\)\??(?=\.self\b)/g, (m) => blank(m.slice(3)) + "Any")
+      .replace(/^[ \t]*associatedtype\b[^\n]*/gm, swiftOneConformanceList)
+      .replace(/^[ \t]*case\b(?:[^\n]*,)?[ \t]*(?:\/\/[^\n]*)?\n(?:[^\n]*,[ \t]*(?:\/\/[^\n]*)?\n){0,20}[^\n]*|^[ \t]*case\b[^\n]*,[^\n]*\bwhere\b[^\n]*/gm, swiftFirstWhereOnly)
       .replace(/\btry[?!]?(?=\s)/g, blank)
       .replace(/^[ \t]*#(?:if|elseif|else|endif)\b[^\n]*/gm, blank)
       .replace(/(\bas[?!]?\s[^\n?]*?)\?\?/g, "$1||")
@@ -94,6 +115,63 @@ const swiftPrepare = (source: string): string =>
       .replace(/(?<=^|[\s=(,{:[])unsafe(?=[ \t]+[A-Za-z_.([&"])(?![ \t]+(?:in|as|is)\b)/gm, blank)
       .replace(/(\(\s*)self(?=\s*:\s*Self\b)/g, "$1this"),
   );
+
+/** `sending`, `consuming`, `borrowing`, `isolated`, `__owned`, `__shared` before a type. */
+const SWIFT_OWNERSHIP =
+  /(?<=(?:[:(,>]|->)[ \t]*(?:(?:sending|consuming|borrowing|isolated|__owned|__shared)[ \t]+)*)\b(?:sending|consuming|borrowing|isolated|__owned|__shared)(?=[ \t]+[@\w([])/g;
+
+/**
+ * `case .a(let x) where x > 0, .b(let x) where x > 1:`: the grammar takes `where` on the first
+ * pattern only. The `where` of every later pattern is blanked, up to the next `,` or the `:`.
+ */
+function swiftFirstWhereOnly(label: string): string {
+  let depth = 0;
+  let afterComma = false;
+  let from = -1;
+  let out = "";
+  const close = (i: number) => {
+    if (from >= 0) out = out.slice(0, from) + blank(out.slice(from, i));
+    from = -1;
+  };
+  for (let i = 0; i < label.length; i++) {
+    const ch = label[i];
+    if (ch === '"') {
+      const end = label.indexOf('"', i + 1);
+      if (end < 0) break;
+      out += label.slice(i, end + 1);
+      i = end;
+      continue;
+    }
+    if (ch === "(" || ch === "[") depth++;
+    else if (ch === ")" || ch === "]") depth--;
+    else if (depth === 0 && ch === ",") {
+      close(out.length);
+      afterComma = true;
+    } else if (depth === 0 && ch === ":" && label[i + 1] !== ":") {
+      close(out.length);
+      return out + label.slice(i);
+    } else if (depth === 0 && afterComma && from < 0 && label.startsWith("where", i) && !/\w/.test(label[i - 1] ?? "") && !/\w/.test(label[i + 5] ?? "")) {
+      from = out.length;
+    }
+    out += ch;
+  }
+  close(out.length);
+  return out;
+}
+
+/** `associatedtype X: A, B where ...`: the commas between A and B become `&`. */
+function swiftOneConformanceList(line: string): string {
+  let depth = 0;
+  let out = "";
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (ch === "<" || ch === "(" || ch === "[") depth++;
+    else if (ch === ">" || ch === ")" || ch === "]") depth--;
+    else if (depth === 0 && (ch === "=" || line.startsWith("where", i))) return out + line.slice(i);
+    out += ch === "," && depth === 0 ? "&" : ch;
+  }
+  return out;
+}
 
 /** `prefix`, `postfix`, `infix` used as a name: not after `.` or `@`, not before `func` or `operator`. */
 const SWIFT_FIX_NAME = /(?<![.@\w$`])(?:prefix|postfix|infix)\b(?![ \t]+(?:func|operator|static|class|public|internal|private|fileprivate|package|open|final|nonisolated)\b)/g;

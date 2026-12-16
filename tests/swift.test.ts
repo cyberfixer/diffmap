@@ -164,6 +164,37 @@ describe("Swift symbols", () => {
     expect(usedBy({ "a.swift": six }, "a.swift#Sync.run")).toEqual([
       "a.swift#Sync.count(_:)", "a.swift#Sync.open(_:)", "a.swift#Sync.push", "a.swift#Sync.retry",
     ]);
+    // Newer Swift 6 still (Signal-iOS, wikipedia-ios).
+    const newer = lines(
+      "final class Mutex<State> {", //                                                           1
+      "  init(initialState state: consuming sending State, iso: isolated (any Actor)? = #isolation) {}", // 2
+      "  func withLock<T: ~Copyable, E>(_ body: () throws(E) -> sending T) throws(E) -> sending T { body() }", // 3
+      "  func check(plan: Plan, task: Task<Int, Never>) async {", //                                4
+      "    switch plan {", //                                                                       5
+      "    case .paid(let o) where o == true,", //                                                  6
+      "         .free where isFree:", //                                                            7
+      "      tidy()", //                                                                            8
+      "    default: break", //                                                                      9
+      "    }", //                                                                                   10
+      "    switch await task.result { default: tidy() }", //                                       11
+      "    let v: Void = ()", //                                                                    12
+      "    _ = await withTaskGroup(of: (Int, Result<Row, Error>).self) { _ in tidy() }", //         13
+      "    send(", //                                                                               14
+      "      a: 1,", //                                                                             15
+      "    )", //                                                                                   16
+      "  }", //                                                                                     17
+      "  isolated deinit { tidy() }", //                                                            18
+      "  func tidy() {}", //                                                                        19
+      "  func send(a: Int) {}", //                                                                  20
+      "}", //                                                                                       21
+      "protocol Queue { associatedtype Record: Row, Sendable }", //                                 22
+      "struct After {}", //                                                                         23
+    );
+    expect(names(newer)).toEqual([
+      "Mutex 1-21", "Mutex.init(initialState:iso:) 2-2", "Mutex.withLock(_:) 3-3", "Mutex.check(plan:task:) 4-17",
+      "Mutex.deinit 18-18", "Mutex.tidy 19-19", "Mutex.send(a:) 20-20", "Queue 22-22", "After 23-23",
+    ]);
+    expect(usedBy({ "a.swift": newer }, "a.swift#Mutex.check(plan:task:)")).toEqual(["a.swift#Mutex.send(a:)", "a.swift#Mutex.tidy"]);
     // Colours still come from the text as written.
     const out = new TreeSitterHighlighter(engine).highlight("a.swift", src.split("\n"))!;
     expect(out[2].find((t) => t.text === "try")?.kind).toBe("keyword");
