@@ -146,6 +146,11 @@ export interface LanguageSpec {
   variableTypes?: readonly VariableForm[];
   /** `Status.active` is a Status when Status is an enum (its cases are not symbols). */
   enumCases?: boolean;
+  /**
+   * Built with Gradle: a file reaches only its own module's code and that of the modules its
+   * build file depends on, and test code only from test code (see BuildUnits).
+   */
+  gradle?: boolean;
   /** The files of one module see each other without imports (Swift). */
   moduleScope?: boolean;
   /**

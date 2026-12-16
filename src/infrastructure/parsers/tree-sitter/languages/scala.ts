@@ -6,6 +6,7 @@ export const scala: LanguageSpec = {
   id: "scala",
   extensions: [".scala"],
   family: "jvm",
+  gradle: true,
   variableTypes: ["colonType", "constructed"],
   defs: {
     class_definition: { kind: "class", supers: parentsIn("extends_clause") },

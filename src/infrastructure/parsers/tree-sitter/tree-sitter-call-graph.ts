@@ -5,6 +5,7 @@ import type { FoundCall, Outline, TreeSitterEngine, TypeParents } from "./engine
 import type { LanguageSpec, Param } from "./languages.js";
 import { posix } from "node:path";
 import { Visibility, typeOfVariable } from "./visibility.js";
+import { BuildUnits } from "./build-units.js";
 
 /** Above this many same-named targets a call is too ambiguous to draw (think `get`, `run`). */
 const MAX_TARGETS = 5;
@@ -234,6 +235,12 @@ export class TreeSitterCallGraph implements CallGraphPort {
     const fittingByLabels = new Map<string, readonly string[]>();
     // ...and for the properties, or the functions, of a name (uses that are not calls).
     const usableByName = new Map<string, readonly string[]>();
+    // Gradle (Java, Kotlin): of the targets found, only code the caller's module and source set can
+    // depend on. How many share a name is still counted over the whole repo: a name that is unique
+    // only among what the caller can reach (`get`, `isEmpty`) says no more about whose it is.
+    const units = new BuildUnits(files);
+    const inReach = (file: string, targets: string[]): string[] =>
+      this.engine.spec(file)?.gradle ? targets.filter((id) => units.canReach(file, node(id).file)) : targets;
     const linkOne = (c: FoundCall & { file: string }): void => {
       const from = `${c.file}#${c.from}`;
       const text = linesOf.get(c.file)?.[c.line - 1] ?? "";
@@ -273,7 +280,7 @@ export class TreeSitterCallGraph implements CallGraphPort {
           const exact = all.filter((id) => renamedForObjc(id) && labelsFit(id, c, true) && (node(id).file === c.file || visibility.canSee(c.file, node(id).file)));
           if (exact.length === 1) targets = exact;
         }
-        if (targets.length > MAX_TARGETS) targets = [];
+        targets = targets.length > MAX_TARGETS ? [] : inReach(c.file, targets);
         if (targets.length) stats.uses++;
         onCall?.({ ...c, outcome: targets.length === 0 ? "unreachable" : targets.length === 1 ? "one" : "several", targets });
         for (const to of targets) collector.add(from, to, "calls", c.line, text);
@@ -317,17 +324,20 @@ export class TreeSitterCallGraph implements CallGraphPort {
       if (narrowed?.unsure && targets.length > 1) targets = [];
       const oneType = targets.length > MAX_TARGETS && scope.ownerOf(targets[0]) !== "" && targets.every((id) => scope.ownerOf(id) === scope.ownerOf(targets[0]));
       const limit = oneType ? MAX_OVERLOADS : MAX_TARGETS;
+      // Too many is counted before the module's reach: three `get`s left of ten say no more.
+      const crowded = targets.length > limit;
+      targets = inReach(c.file, targets);
       const outcome: LinkOutcome =
         all.length === 0 ? "external"
         : narrowed === null ? "libraryType"
+        : crowded ? "tooMany"
         : targets.length === 0 ? "unreachable"
         : targets.length === 1 ? "one"
-        : targets.length <= limit ? "several"
-        : "tooMany";
+        : "several";
       stats.calls++;
       stats[outcome]++;
       onCall?.({ ...c, outcome, targets });
-      if (targets.length > 0 && targets.length <= limit) {
+      if (targets.length > 0 && !crowded) {
         for (const to of targets) collector.add(from, to, "calls", c.line, text);
         // Swift: `Svc(a: 1)` runs `Svc.init(a:)` when the type writes one out.
         for (const to of this.constructorsOf(targets, c, from, spec?.constructorName, scope, meta, signatures, visibility)) {
@@ -365,6 +375,7 @@ export class TreeSitterCallGraph implements CallGraphPort {
       if (!targets.length) targets = types.length === 1 ? [...types] : [];
       targets = visibility.preferImported(t.file, targets, (id) => node(id).file, true);
       if (targets.length > MAX_TARGETS) continue;
+      targets = inReach(t.file, targets);
       for (const to of targets) collector.add(from, to, "uses-type", t.line, text);
     }
     stats.implementsLinks = this.linkImplementations(typeParents, meta, linesOf, scope, visibility, collector);

@@ -64,6 +64,7 @@ export const kotlin: LanguageSpec = {
   id: "kotlin",
   extensions: [".kt", ".kts"],
   family: "jvm",
+  gradle: true,
   variableTypes: ["cast", "colonType", "constructed"],
   prepare: kotlinPrepare,
   restore: kotlinRestore,
