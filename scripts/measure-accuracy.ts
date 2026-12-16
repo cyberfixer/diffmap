@@ -3,7 +3,7 @@
  * name are compared with the links a SCIP index gives for the same files.
  *
  *   npx vite-node scripts/measure-accuracy.ts <repo folder> --scip index.scip [--scip more.scip]
- *       [--show wrong|missed|unconfirmed [N]] [--json]
+ *       [--by-site] [--show wrong|missed|unconfirmed [N]] [--json]
  *
  * The index comes from a compiler-based indexer run on the same checkout
  * (scip-java, scip-clang, rust-analyzer scip, scip-python, scip-typescript for
@@ -23,6 +23,11 @@
  * the index covers. Links to classes are left out, because an index counts every
  * mention of a class (a parameter's type) and name matching only counts creating one.
  * Also left out: links from code outside every function, and "implements" links.
+ *
+ * --by-site counts each line that calls a function instead ("file:line -> target"), so
+ * that the caller's name does not matter. The two sides can name it differently: the
+ * index puts a call in the second of two overloads (Java's `save(a)`, `save(a, b)`) in
+ * their class, name matching in the method.
  *
  * --show prints N (default 20) examples, spread over the list.
  */
@@ -56,8 +61,9 @@ for (let i = 0; i < args.length; i++) {
   } else if (!args[i].startsWith("--")) positional.push(args[i]);
 }
 const json = args.includes("--json");
+const bySite = args.includes("--by-site");
 if (!positional[0] || scipFiles.length === 0 || (show !== null && !["wrong", "missed", "unconfirmed"].includes(show))) {
-  console.error("Usage: npx vite-node scripts/measure-accuracy.ts <repo folder> --scip index.scip [--show wrong|missed|unconfirmed [N]] [--json]");
+  console.error("Usage: npx vite-node scripts/measure-accuracy.ts <repo folder> --scip index.scip [--by-site] [--show wrong|missed|unconfirmed [N]] [--json]");
   process.exit(1);
 }
 const root = resolve(positional[0]);
@@ -103,7 +109,15 @@ type Edge = { from: string; to: string; kind: string; sites?: { line: number }[]
 const scored = (e: Edge): boolean =>
   e.kind === "calls" && indexed.has(fileOf(e.from)) && indexed.has(fileOf(e.to)) && CALLABLE.has(kindOf.get(e.to) ?? "");
 const pair = (e: Edge): string => `${e.from} -> ${e.to}`;
-const exact = new Set(exactEdges.filter(scored).map(pair));
+/** What is counted: the link, or with --by-site each line it is made on. */
+interface Unit { id: string; file: string; lines: number[] }
+const unitsOf = (e: Edge): Unit[] => {
+  const file = fileOf(e.from);
+  const lines = (e.sites ?? []).map((s) => s.line);
+  return bySite ? [...new Set(lines)].map((line) => ({ id: `${file}:${line} -> ${e.to}`, file, lines: [line] })) : [{ id: pair(e), file, lines }];
+};
+const exactUnits = new Map<string, Unit>();
+for (const e of exactEdges as Edge[]) if (scored(e)) for (const u of unitsOf(e)) exactUnits.set(u.id, u);
 
 // What the compiler has on each line, by the name written there: its targets in the repo,
 // and whether it knows the name at all (it may point at a library, or at a class).
@@ -124,8 +138,8 @@ for (const d of index.documents) {
 interface Score { files: number; right: number; wrong: number; unconfirmed: number; missed: number }
 const scores = new Map<string, Score>();
 /** The score of a file's language; a link counts for the language of its caller. */
-const scoreOf = (pathOrLink: string): Score => {
-  const ext = extname(pathOrLink.includes("#") ? fileOf(pathOrLink) : pathOrLink).toLowerCase();
+const scoreOf = (path: string): Score => {
+  const ext = extname(path).toLowerCase();
   const language = LANGUAGE[ext] ?? ext;
   return scores.get(language) ?? scores.set(language, { files: 0, right: 0, wrong: 0, unconfirmed: 0, missed: 0 }).get(language)!;
 };
@@ -136,26 +150,28 @@ const missed: string[] = [];
 const matched = new Set<string>();
 for (const e of collector.calls.values() as Iterable<Edge>) {
   if (!scored(e)) continue;
-  const p = pair(e);
-  matched.add(p);
-  if (exact.has(p)) {
-    scoreOf(p).right++;
-    continue;
-  }
-  // Not a link the compiler has. Does it say something else about that name on those lines, or nothing?
-  const keys = (e.sites ?? []).map((s) => at(fileOf(e.from), s.line, written(e.to)));
-  if (keys.some((k) => targetsAt.has(k) || knownAt.has(k))) {
-    scoreOf(p).wrong++;
-    wrong.push(p);
-  } else {
-    scoreOf(p).unconfirmed++;
-    unconfirmed.push(p);
+  for (const u of unitsOf(e)) {
+    if (matched.has(u.id)) continue;
+    matched.add(u.id);
+    if (exactUnits.has(u.id)) {
+      scoreOf(u.file).right++;
+      continue;
+    }
+    // Not a link the compiler has. Does it say something else about that name on those lines, or nothing?
+    const keys = u.lines.map((line) => at(u.file, line, written(e.to)));
+    if (keys.some((k) => targetsAt.has(k) || knownAt.has(k))) {
+      scoreOf(u.file).wrong++;
+      wrong.push(u.id);
+    } else {
+      scoreOf(u.file).unconfirmed++;
+      unconfirmed.push(u.id);
+    }
   }
 }
-for (const p of exact) {
-  if (!matched.has(p)) {
-    scoreOf(p).missed++;
-    missed.push(p);
+for (const u of exactUnits.values()) {
+  if (!matched.has(u.id)) {
+    scoreOf(u.file).missed++;
+    missed.push(u.id);
   }
 }
 

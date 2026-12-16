@@ -8,6 +8,17 @@
 
 ## Done
 
+### 54. Java and Kotlin checked against the compiler, on Signal-Android — DONE
+- `scripts/signal-android-index/index.sh <checkout> out.scip` makes a scip-java index of Signal-Android's JVM-only modules (core/util-jvm, core/serialization, core/network, lib/libsignal-service, lib/network: 670 files, 437 Kotlin and 233 Java) in about three minutes, without the Android SDK. Signal's settings and root build are swapped for two small ones while it runs (and put back); Signal's dependency verification stays on. Kotlin is compiled a second time by kotlinc 2.2.0, since the semanticdb-kotlinc plugin (0.6.0) breaks in Signal's Kotlin 2.2.20.
+- Exact calls (`--scip`) and overloads: diffmap has one symbol for Java's `save(a)` and `save(a, b)`; a call to the second, or made inside it, was found in no symbol and dropped. Now they are the method's. On Signal-Android that was about 400 Java and 200 Kotlin links of the index.
+- `scripts/measure-accuracy.ts --by-site` counts each calling line (`file:line -> target`) instead of each caller -> target pair, so that the two sides naming a caller differently does not count.
+- Name matching against the compiler, Signal-Android at 5242e9c (pairs / by site):
+  - Kotlin: precision 78.6% / 76.6%, recall 85.1% / 84.2% (by site: 4,647 right, 1,422 wrong, 874 missed).
+  - Java: precision 81.2% / 78.5%, recall 93.7% / 93.8% (by site: 3,266 right, 895 wrong, 216 missed).
+  - Read by hand: 30 of 30 sampled wrong links are wrong, and the 25 sampled missed links are real misses.
+- Where the wrong ones come from (by site, Kotlin + Java): a name every type has on a receiver of unknown type (`map`, `toString`, `read`, `toByteArray`: 651 + 228); the receiver's type wrong or unknown (293 + 470); a plain `x()` that is the class's own, inherited, statically imported or a local lambda (190 + 98); a target in code the caller cannot depend on, test code or another module (159 + 82); a Kotlin extension on another type (101 + 11); `super.x()` on a library parent (28 + 6).
+- Where the missed ones come from: a Java getter read as a Kotlin property (`response.body`: 271); constructors (74 + 112); Kotlin extension functions (175); Kotlin properties with code (65); other calls (289 + 104).
+
 ### 53. Closing the review loop — DONE
 - **Outdated comments:** a thread whose position GitLab couldn't carry to the latest push keeps the commits it was written on; it is marked outdated, shown under its file's name with the code it was about then (diffmap's copy at that commit, asked for by id when it isn't there), and not on whatever line now has its number. Its lines no longer stay unfolded in today's code, and the Overview names its file, not a line.
 - **Pending reviews:** GitLab's draft notes. Start a review / Add to review next to Comment on lines, files, the whole merge request and replies (a reply can resolve its thread when posted). Pending comments show dashed where they will go, can be edited or deleted, and outlive a reload. Submit review posts them at once, with a summary, as Comment (GitLab's "reviewed"), Approve or Request changes; Discard review deletes them.
@@ -276,11 +287,17 @@
 - Against a real GitLab: a quick-actions-only reply or line comment on the discussions API (taken as done on GitLab's 400 `commands_only` / note "can't be blank" answer), the Notes API's 202 body, `/due` on merge requests; uploads through a proxy with a lower body limit; the wording of system notes the activity's icons rely on, and older GitLab writing "merged"/"closed" both as a note and a state event (one is dropped).
 - Pending reviews against a real GitLab: `bulk_publish` with `reviewer_state: "reviewed"` (and how an older GitLab answers it), draft replies that resolve their thread, and `blocking_discussions_resolved` in the merge request list (Waiting on me relies on it for unresolved threads).
 - `ci/diffmap-index.gitlab-ci.yml` in a real pipeline.
-- Real `scip-java` (Java, Kotlin) and `scip-clang` indexes; so far only scip-typescript and rust-analyzer were run for real.
+- A real `scip-clang` index, and `scip-java` from the CI job (it was run for real on Signal-Android's JVM modules, see 54; so far scip-typescript and rust-analyzer were run for real).
 
 ---
 
 ## Next
+
+### 21. Java and Kotlin: fewer wrong and missed links
+- Measured in 54; each rule checked with `measure-accuracy.ts --by-site` on Signal-Android before and after, and with `compare-links.ts` on the whole app.
+- Fewer wrong: code a caller cannot depend on (test code from main, Gradle modules it does not depend on); a plain `x()` in a class is its own, an outer class's, a parent's or a static import, and a library parent's when none of those has it; a Kotlin parameter or local called like a function; Kotlin extensions only on their own receiver type; names every type has, on a receiver of unknown type.
+- Fewer missed: Kotlin properties and Java getters for each other (`getFoo()` / `foo`); constructors (`Foo(x)`, `new Foo(x)`, `super(x)`); extension functions; overloads as their own symbols.
+- Calls into removed code: today only when no symbol of that name is left in the repo, and 46% of Signal-Android's methods share their name with another.
 
 ### 17. Clearer waiting and capacity
 - Show "waiting for N other merge requests" on the progress screen when all analysis slots are busy (today it already says "Analysing").
@@ -307,4 +324,4 @@
 
 ## Suggested order
 
-Then the real tests above. Then 17, which make day-to-day reviews more accurate. 19, 7, 9 and 20 after that, in any order.
+Then 21 (Java and Kotlin), measured as in 54. Then the real tests above. Then 17, which make day-to-day reviews more accurate. 19, 7, 9 and 20 after that, in any order.
