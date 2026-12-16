@@ -209,3 +209,44 @@ describe("a Rust index (rust-analyzer)", () => {
   });
 });
 
+
+describe("overloads in an index (scip-java)", () => {
+  const occAt = (line: number, from: number, to: number, symbol: string, def = false) =>
+    bytes(2, [...bytes(1, [...varint(line), ...varint(from), ...varint(to)]), ...str(2, symbol), ...(def ? num(3, 1) : [])]);
+
+  // diffmap has one symbol for both `save`s (Svc.save); the index has one for each.
+  const svc = [
+    "class Svc {", //                              1
+    "  void save(int a) {", //                     2
+    "  }", //                                      3
+    "  void save(int a, int b) {", //              4
+    "    check(a);", //                            5
+    "  }", //                                      6
+    "  void check(int a) {}", //                   7
+    "}", //                                        8
+    "",
+  ].join("\n");
+  const use = ["class Use {", "  void run(Svc s) {", "    s.save(1, 2);", "  }", "}", ""].join("\n");
+  const scip = decodeScip(
+    index(
+      doc("Svc.java", [
+        occAt(0, 6, 9, S("Svc#"), true),
+        occAt(1, 7, 11, S("Svc#save()."), true),
+        occAt(3, 7, 11, S("Svc#save(+1)."), true),
+        occAt(4, 4, 9, S("Svc#check().")),
+        occAt(6, 7, 12, S("Svc#check()."), true),
+      ]),
+      doc("Use.java", [occAt(0, 6, 9, S("Use#"), true), occAt(1, 7, 10, S("Use#run()."), true), occAt(2, 6, 10, S("Svc#save(+1)."))]),
+    ),
+  );
+
+  it("a call to the second overload, and a call made in it, are the method's", async () => {
+    const langs = await loadLanguageSupport();
+    const files = [{ path: "Svc.java", source: svc }, { path: "Use.java", source: use }];
+    const edges = new ScipCallGraph(scip, [], langs.listSymbols)
+      .build({ files, changedIds: ["Svc.java#Svc.save"], removed: [], depth: 1 })
+      .edges.map((e) => `${e.from} ${e.kind} ${e.to}`)
+      .sort();
+    expect(edges).toEqual(["Svc.java#Svc.save calls Svc.java#Svc.check", "Use.java#Use.run calls Svc.java#Svc.save"]);
+  });
+});

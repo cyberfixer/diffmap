@@ -70,7 +70,13 @@ export class ScipCallGraph implements CallGraphPort {
       const list: (ListedSymbol & { id: string })[] = [];
       for (const s of listed.get(f.path) ?? []) {
         const id = `${f.path}#${s.name}`;
-        if (meta.has(id)) continue;
+        // Overloads (Java's `save(a)` and `save(a, b)`) are one symbol, shown as the first. The
+        // others keep their lines, so the index's definitions of them and the calls made in
+        // them are found there, and are that symbol's.
+        if (meta.has(id)) {
+          list.push({ ...s, id });
+          continue;
+        }
         meta.set(id, { id, file: f.path, name: s.name, kind: s.kind, changed: false, line: s.range.start, endLine: s.range.end, ...(s.range.name ? { nameAt: s.range.name } : {}), labels: s.labels ?? [] });
         list.push({ ...s, id });
       }
