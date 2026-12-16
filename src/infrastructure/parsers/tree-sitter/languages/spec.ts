@@ -132,6 +132,18 @@ export interface LanguageSpec {
   uses?: Record<string, UseRule>;
   /** A plain `x()` inside a type calls the type's own `x` first (no `self.` needed). */
   implicitSelf?: boolean;
+  /**
+   * Java, Kotlin: a plain `x()` or `this.x()` in a class is only ever the class's own, a parent's,
+   * an enclosing class's, a function outside every class, or a static import's; else a library
+   * parent's. Never another class's method of that name (see TreeSitterCallGraph.implicitThis).
+   */
+  implicitThis?: boolean;
+  /**
+   * The words for the object a method runs on, read as `this.x()`; without it, those of every
+   * language (`this`, `self`, `$this`, `@`, `Self`, `super`). With it, `super.x()` is read as such.
+   * Java and Kotlin: `this` only (`self` is a variable name like any other).
+   */
+  selfWords?: RegExp;
   /** Name of constructors (`init`): `Svc(x)` then also links to the matching `Svc.init`. */
   constructorName?: string;
   /**

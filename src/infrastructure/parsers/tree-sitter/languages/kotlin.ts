@@ -65,6 +65,8 @@ export const kotlin: LanguageSpec = {
   extensions: [".kt", ".kts"],
   family: "jvm",
   gradle: true,
+  implicitThis: true,
+  selfWords: /^this$/,
   variableTypes: ["cast", "colonType", "constructed"],
   prepare: kotlinPrepare,
   restore: kotlinRestore,

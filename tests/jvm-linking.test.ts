@@ -80,3 +80,92 @@ describe("Gradle modules and source sets (R1, R2)", () => {
     expect(callersOf(files, "app/src/main/java/org/app/Sender.java#Sender.send")).toEqual(["app/src/test/java/org/app/SenderTest.java#SenderTest.sends"]);
   });
 });
+
+describe("a plain x() in a class (R3)", () => {
+  it("an overload calling another is the class's own, not a same-named method of a sibling class", () => {
+    const src = [
+      "class ServiceId {",
+      "  class ACI {",
+      "    companion object {",
+      "      fun parseOrNull(raw: String?): ACI? = null",
+      "      fun parseOrNull(bytes: ByteArray?): ACI? = parseOrNull(String(bytes!!))",
+      "    }",
+      "  }",
+      "  class PNI {",
+      "    companion object {",
+      "      fun parseOrNull(raw: String?): PNI? = null",
+      "    }",
+      "  }",
+      "}",
+      "",
+    ].join("\n");
+    expect(callersOf({ "ServiceId.kt": src }, "ServiceId.kt#ServiceId.PNI.parseOrNull")).toEqual([]);
+  });
+
+  it("a nested class reaches its enclosing class's method, when its own takes other arguments", () => {
+    const src = [
+      "object E164Util {",
+      "  fun isValidShortNumber(region: String, input: String): Boolean = true",
+      "  class Formatter {",
+      "    fun isValidShortNumber(input: String): Boolean = isValidShortNumber(\"US\", input)",
+      "  }",
+      "}",
+      "",
+    ].join("\n");
+    expect(callersOf({ "E164Util.kt": src }, "E164Util.kt#E164Util.isValidShortNumber")).toEqual(["E164Util.kt#E164Util.Formatter.isValidShortNumber"]);
+  });
+
+  it("Java: a class built on a library class calls the library's method, not another class's", () => {
+    const files = {
+      "app/ThumbnailView.java": "class ThumbnailView extends FrameLayout {\n  void show() {\n    setImageResource(1);\n    getContext();\n  }\n}\n",
+      "app/ItemThumbnail.java": "class ItemThumbnail extends FrameLayout {\n  void setImageResource(int id) {}\n}\n",
+      "app/CallContext.java": "class CallContext {\n  Object getContext() { return null; }\n}\n",
+    };
+    expect(callersOf(files, "app/ItemThumbnail.java#ItemThumbnail.setImageResource")).toEqual([]);
+    expect(callersOf(files, "app/CallContext.java#CallContext.getContext")).toEqual([]);
+  });
+
+  it("...and this.x() the same", () => {
+    const files = {
+      "app/AudioView.java": "class AudioView extends FrameLayout {\n  void show() {\n    this.setClickable(true);\n  }\n}\n",
+      "app/BorderlessImageView.java": "class BorderlessImageView extends ImageView {\n  public void setClickable(boolean on) {}\n}\n",
+    };
+    expect(callersOf(files, "app/BorderlessImageView.java#BorderlessImageView.setClickable")).toEqual([]);
+  });
+
+  it("super.x() in an override is the parent's x, not the override itself", () => {
+    const files = {
+      "io/DigestingOutputStream.java": "class DigestingOutputStream extends FilterOutputStream {\n  public void write(byte[] b) {}\n}\n",
+      "io/ProfileCipherOutputStream.java": "class ProfileCipherOutputStream extends DigestingOutputStream {\n  public void write(byte[] b) {\n    super.write(b);\n  }\n}\n",
+    };
+    expect(callersOf(files, "io/DigestingOutputStream.java#DigestingOutputStream.write")).toEqual(["io/ProfileCipherOutputStream.java#ProfileCipherOutputStream.write"]);
+  });
+
+  it("a parent's method in the repo, a Java static import, a Kotlin import of an object's member", () => {
+    const files = {
+      "app/Base.java": "class Base {\n  void track() {}\n}\n",
+      "app/Screen.java": "import static util.Checks.require;\n\nclass Screen extends Base {\n  void open() {\n    track();\n    require(true);\n  }\n}\n",
+      "util/Checks.java": "class Checks {\n  static void require(boolean b) {}\n}\n",
+      "other/Rules.java": "class Rules {\n  static void require(boolean b) {}\n}\n",
+      "test/UsernameTest.kt": "import names.UsernameUtil.checkNickname\n\nclass UsernameTest {\n  fun short() {\n    checkNickname(\"a\")\n  }\n}\n",
+      "names/UsernameUtil.kt": "object UsernameUtil {\n  fun checkNickname(s: String): Int = 0\n}\n",
+    };
+    expect(callersOf(files, "app/Base.java#Base.track")).toEqual(["app/Screen.java#Screen.open"]);
+    expect(callersOf(files, "util/Checks.java#Checks.require")).toEqual(["app/Screen.java#Screen.open"]);
+    expect(callersOf(files, "other/Rules.java#Rules.require")).toEqual([]);
+    expect(callersOf(files, "names/UsernameUtil.kt#UsernameUtil.checkNickname")).toEqual(["test/UsernameTest.kt#UsernameTest.short"]);
+  });
+
+  it("Kotlin: in an extension function, a plain call is the extended type's; a local function is the caller's", () => {
+    const files = {
+      "net/WebsocketResponse.java": "class WebsocketResponse {\n  String getHeader(String name) { return null; }\n}\n",
+      "net/Other.java": "class Other {\n  String getHeader(String name) { return null; }\n}\n",
+      "net/Ext.kt": "fun WebsocketResponse.retryAfter(): Long? {\n  val raw = getHeader(\"retry-after\") ?: return null\n  return raw.toLongOrNull()\n}\n",
+      "net/Conn.kt": "class Conn {\n  fun read() {\n    fun couldGet(): Boolean = true\n    while (couldGet()) {}\n  }\n  fun couldGet(): Boolean = false\n}\n",
+    };
+    expect(callersOf(files, "net/WebsocketResponse.java#WebsocketResponse.getHeader")).toEqual(["net/Ext.kt#retryAfter"]);
+    expect(callersOf(files, "net/Other.java#Other.getHeader")).toEqual([]);
+    expect(callersOf(files, "net/Conn.kt#Conn.read.couldGet")).toEqual(["net/Conn.kt#Conn.read"]);
+    expect(callersOf(files, "net/Conn.kt#Conn.couldGet")).toEqual([]);
+  });
+});

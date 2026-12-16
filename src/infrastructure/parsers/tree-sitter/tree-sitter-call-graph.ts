@@ -305,7 +305,10 @@ export class TreeSitterCallGraph implements CallGraphPort {
         }
         fitting = self ? fits.filter((id) => id !== from) : fits;
       }
-      const narrowed = this.narrow(fitting, c, from, meta, scope, visibility, statics, spec);
+      // The caller calling a same-named overload of its own (one symbol in diffmap), when it takes this many arguments.
+      const ownArgs = params.get(from);
+      const selfFits = self && (c.args === undefined || !ownArgs || (ownArgs[0] <= c.args && c.args <= ownArgs[1]));
+      const narrowed = this.narrow(fitting, c, from, meta, scope, visibility, statics, spec, selfFits, linesOf);
       let targets = narrowed?.ids ?? [];
       // A property is not called on a guess by name.
       if (narrowed?.unsure) targets = targets.filter((id) => !properties.has(id));
@@ -503,6 +506,72 @@ export class TreeSitterCallGraph implements CallGraphPort {
   }
 
   /**
+   * Java and Kotlin: what a plain `x()` (or `this.x()`) in a class calls. The class's own x,
+   * then a parent's, then (plain calls only) an enclosing class's and its parents'; the caller
+   * itself among them is an overload calling another (`parseOrNull(bytes) = parseOrNull(raw)`),
+   * shown as no link, as diffmap has one symbol for both. Then a function outside every class
+   * the file can see (Kotlin's top-level functions and extensions) or one a static import names
+   * (Java). Nothing of these, and a parent is a library class: the library's (`getContext()` in
+   * a View). Never another class's method of that name.
+   */
+  private implicitThis(
+    all: readonly string[],
+    c: FoundCall & { file: string },
+    caller: GraphNode,
+    receiver: string,
+    scope: TypeScope,
+    visibility: Visibility,
+    selfNamed: boolean,
+    lines: string[],
+  ): { ids: string[] } | null {
+    const fileOf = (id: string) => id.slice(0, id.indexOf("#"));
+    const cls = TYPE_KINDS.has(caller.kind) ? caller.name : owner(caller.name);
+    const chain: string[] = [];
+    for (let t = cls; t; t = owner(t)) chain.push(t);
+    // Kotlin: in `fun WebsocketResponse.retryAfter()`, `this` is the WebsocketResponse.
+    const head = (lines[(caller.nameAt?.line ?? caller.line) - 1] ?? "").replace(/^.*?\bfun\s+(?:<[^>]*>\s*)?/, "");
+    const written = /^([A-Z][\w.]*?)(?:<[^>]*>)?\??\.`?\w+`?\s*[(<]/.exec(head)?.[1];
+    const extended = written ? simple(written) : null;
+    if (extended) chain.unshift(extended);
+    // this.x(): the class's own (or, in an extension, the extended type's or an enclosing class's member extension).
+    if (receiver === "self" && !extended) chain.splice(1);
+    // ...and before all, functions declared inside the calling function.
+    else if (!TYPE_KINDS.has(caller.kind)) {
+      const local = all.filter((id) => scope.ownerOf(id) === caller.name && fileOf(id) === c.file);
+      if (local.length) return { ids: local };
+    }
+    const callerOwner = owner(caller.name);
+    let library = false;
+    for (const t of chain) {
+      const own = all.filter((id) => (t === extended ? scope.ownerSimpleOf(id) === t : scope.ownerOf(id) === t && fileOf(id) === c.file));
+      if (own.length) return { ids: own };
+      if (selfNamed && callerOwner === t) return { ids: [] };
+      const inherited = scope.inAncestors(all, simple(t), c.file);
+      if (inherited.length) return { ids: inherited };
+      if (scope.ancestorsOf(simple(t)).some((a) => !scope.isRepoType(a))) library = true;
+    }
+    {
+      // Functions outside every class: Kotlin's top-level functions, and extensions (`this.readFully()`).
+      const top = all.filter((id) => scope.ownerOf(id) === "");
+      const local = top.filter((id) => fileOf(id) === c.file);
+      if (local.length) return { ids: local };
+      const visible = top.filter((id) => visibility.canSee(c.file, fileOf(id)));
+      if (visible.length) return { ids: visible };
+    }
+    if (receiver === "") {
+      // import static org.x.Util.check; / import static org.x.Util.*; / Kotlin: import org.x.Util.check
+      const imported = new Set<string>();
+      for (const l of lines) {
+        const m = /^\s*import\s+(?:static\s+)?([\w.]+)\.(\w+|\*)\s*;?\s*$/.exec(l);
+        if (m && (m[2] === c.name || m[2] === "*")) imported.add(m[1].split(".").pop()!);
+      }
+      const statics = all.filter((id) => imported.has(scope.ownerSimpleOf(id)));
+      if (statics.length) return { ids: statics };
+    }
+    return library ? null : { ids: [] };
+  }
+
+  /**
    * Keep only the targets the call can reach (see the class comment); null for a call on a library type.
    * `unsure`: found by name alone, to be trusted only when exactly one target is left.
    */
@@ -515,8 +584,10 @@ export class TreeSitterCallGraph implements CallGraphPort {
     visibility: Visibility,
     statics: ReadonlySet<string>,
     spec?: LanguageSpec,
+    selfNamed = false,
+    linesOf?: Map<string, string[]>,
   ): { ids: string[]; unsure?: boolean } | null {
-    if (candidates.length === 0) return { ids: [] };
+    if (candidates.length === 0 && !(spec?.implicitThis && selfNamed)) return { ids: [] };
     let all = candidates;
     const node = (id: string) => meta.get(id)!;
     const caller = meta.get(from);
@@ -531,6 +602,11 @@ export class TreeSitterCallGraph implements CallGraphPort {
     if (receiver === "super") {
       const inherited = cls ? scope.inAncestors(all, simple(cls), c.file) : [];
       return inherited.length ? { ids: inherited } : null;
+    }
+
+    // Java, Kotlin: a plain x() or this.x() in a class is the class's own, a parent's or an enclosing class's.
+    if (spec?.implicitThis && caller && (receiver === "" || receiver === "self") && !/^[A-Z]/.test(c.name)) {
+      return this.implicitThis(all, c, caller, receiver, scope, visibility, selfNamed, linesOf?.get(c.file) ?? []);
     }
 
     // .make(1): a static member of a type only the compiler knows; `.init(x)` could be any type's.

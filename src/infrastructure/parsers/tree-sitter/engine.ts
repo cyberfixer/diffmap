@@ -68,7 +68,7 @@ const SELF = /^(this|self|\$this|@|Self|super)$/;
  * `a.getB().run(x)` -> "a.getB()". Pass the call without its own arguments when
  * possible (see calleeText); spaces and line breaks in chains are dropped.
  */
-export function receiverOf(callText: string, name: string): string {
+export function receiverOf(callText: string, name: string, self: RegExp = SELF): string {
   const head = callText.replace(/\s*\n\s*/g, "").replace(/\s*(\?\.|\.|->|::)\s*/g, "$1");
   const at = head.lastIndexOf(name);
   if (at < 0) return "";
@@ -77,7 +77,8 @@ export function receiverOf(callText: string, name: string): string {
     .replace(/(\?\.|\.|->|::|&)\s*$/, "")
     .replace(/^\s*new\s+/, "")
     .trim();
-  return SELF.test(r) ? "self" : r;
+  if (r === "super" && self !== SELF) return "super";
+  return self.test(r) ? "self" : r;
 }
 
 const CONTAINERS = new Set<SymbolKind>(["class", "struct", "interface", "enum", "trait", "module"]);
@@ -497,7 +498,7 @@ function listCalls(root: Node, spec: LanguageSpec, symbols: Found[], names?: Use
           from: best.info.name,
           name: shape.name,
           line: shape.at ? shape.at.startPosition.row + 1 : nameLine(node, head, shape.name),
-          receiver: shape.receiver ?? receiverOf(head, shape.name),
+          receiver: shape.receiver ?? receiverOf(head, shape.name, spec.selfWords),
           args: shape.use ? undefined : shape.labels ? shape.labels.length + (shape.closures ?? 0) : argCount(node),
           ...(shape.context ? { context: shape.context } : {}),
           ...(shape.labels ? { labels: shape.labels } : {}),

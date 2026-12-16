@@ -7,6 +7,8 @@ export const java: LanguageSpec = {
   extensions: [".java"],
   family: "jvm",
   gradle: true,
+  implicitThis: true,
+  selfWords: /^this$/,
   variableTypes: ["typeFirst", "loopVariable", "constructed"],
   defs: {
     class_declaration: { kind: "class", supers: parentsIn("superclass", "super_interfaces") },
