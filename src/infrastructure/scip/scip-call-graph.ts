@@ -48,6 +48,11 @@ export class ScipCallGraph implements CallGraphPort {
     return this.fallbacks.some((f) => f.wantsConfig?.(path) === true);
   }
 
+  /** Calls into removed code come from the builders it falls back to; those that read the code before the change get it. */
+  get readsBase(): boolean {
+    return this.fallbacks.some((f) => f.readsBase === true);
+  }
+
   isExact(path: string): boolean {
     return (
       this.index.documents.some((d) => d.path === path) ||

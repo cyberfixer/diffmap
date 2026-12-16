@@ -2,11 +2,12 @@ import { extname } from "node:path";
 import type { DiffReaderPort } from "../ports/diff-reader.port.js";
 import type { SourceReaderPort } from "../ports/source-reader.port.js";
 import type { SymbolParserPort } from "../ports/symbol-parser.port.js";
-import type { CallGraphPort } from "../ports/call-graph.port.js";
+import type { BaseRevision, CallGraphPort } from "../ports/call-graph.port.js";
 import type { AnalysisResult } from "../../domain/analysis-result.js";
 import type { GraphEdge, GraphNode } from "../../domain/graph.js";
 import type { ChangedSymbol } from "../../domain/symbol.js";
 import type { FileView } from "../../domain/file-view.js";
+import type { FileChange } from "../../domain/file-change.js";
 import { buildFileView } from "../file-view.js";
 
 export interface AnalyzeOptions {
@@ -56,7 +57,7 @@ export class AnalyzeRangeUseCase {
       });
     });
 
-    const { nodes, edges, defined } = this.buildGraph(symbols, resolvedHead, options.depth ?? 1);
+    const { nodes, edges, defined } = this.buildGraph(symbols, resolvedHead, options.depth ?? 1, { changes: fileChanges, sources: baseSources });
     const names = shownNames(defined, files, nodes);
 
     const range = this.diffReader.describeRange?.(base, head, mergeBase);
@@ -82,6 +83,7 @@ export class AnalyzeRangeUseCase {
     symbols: ChangedSymbol[],
     headRev: string,
     depth: number,
+    diff: { changes: FileChange[]; sources: Map<string, string | null> },
   ): { nodes: GraphNode[]; edges: GraphEdge[]; defined: Set<string> } {
     const named = symbols.filter((s) => s.kind !== "top-level");
     const nodes = new Map<string, GraphNode>();
@@ -107,7 +109,10 @@ export class AnalyzeRangeUseCase {
           ? [...this.readSources(headRev, wanted)].flatMap(([path, source]) => (source === null ? [] : [{ path, source }]))
           : undefined;
 
-        const result = builder.build({ files, changedIds, removed, depth, ...(configs ? { configs } : {}) });
+        // The repo before the change, for a builder that asks who used the removed code there.
+        const base = removed.length && builder.readsBase ? baseRevision(builder, files, configs ?? [], diff) : undefined;
+
+        const result = builder.build({ files, changedIds, removed, depth, ...(configs ? { configs } : {}), ...(base ? { base } : {}) });
         for (const n of result.nodes) if (!nodes.has(n.id)) nodes.set(n.id, n);
         for (const e of result.edges) edges.set(`${e.from}>${e.to}>${e.kind}`, e);
         for (const name of result.names ?? []) defined.add(name);
@@ -137,6 +142,33 @@ export class AnalyzeRangeUseCase {
 
     return { nodes: [...nodes.values()], edges: kept, defined };
   }
+}
+
+/**
+ * The builder's files at the merge base, without reading the repo again: a file the
+ * diff does not list is the same as at head; a changed one is replaced by its base
+ * version (already read for the file views), or dropped when the change added it.
+ */
+function baseRevision(
+  builder: CallGraphPort,
+  files: { path: string; source: string }[],
+  configs: { path: string; source: string }[],
+  diff: { changes: FileChange[]; sources: Map<string, string | null> },
+): BaseRevision {
+  const changedAtHead = new Set(diff.changes.flatMap((fc) => (fc.headPath ? [fc.headPath] : [])));
+  const atBase = (atHead: { path: string; source: string }[], wanted: (path: string) => boolean) => [
+    ...atHead.filter((f) => !changedAtHead.has(f.path)),
+    ...diff.changes.flatMap((fc) => {
+      const source = fc.basePath && wanted(fc.basePath) ? diff.sources.get(fc.basePath) : null;
+      return fc.basePath && typeof source === "string" && !source.includes("\0") ? [{ path: fc.basePath, source }] : [];
+    }),
+  ];
+  const baseConfigs = builder.wantsConfig ? atBase(configs, (p) => builder.wantsConfig!(p)) : [];
+  return {
+    files: atBase(files, (p) => builder.supportedExtensions.includes(extname(p).toLowerCase())),
+    ...(baseConfigs.length ? { configs: baseConfigs } : {}),
+    changes: diff.changes,
+  };
 }
 
 /** Of the names the repo defines, those the page will show: written in a changed file or in a caller's code. */
