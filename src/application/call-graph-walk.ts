@@ -1,4 +1,4 @@
-import type { CallSite, GraphEdge, GraphNode } from "../domain/graph.js";
+import type { CallSite, EdgeVia, GraphEdge, GraphNode } from "../domain/graph.js";
 import type { CallGraphResult } from "./ports/call-graph.port.js";
 
 export type ResolvedCall = GraphEdge & { sites: CallSite[] };
@@ -10,12 +10,17 @@ export type ResolvedCall = GraphEdge & { sites: CallSite[] };
 export class CallCollector {
   readonly calls = new Map<string, ResolvedCall>();
 
-  add(from: string, to: string, kind: GraphEdge["kind"], line: number, text: string): void {
+  add(from: string, to: string, kind: GraphEdge["kind"], line: number, text: string, via?: EdgeVia): void {
     if (from === to) return;
-    const key = `${from}>${to}>${kind}`;
-    const edge = this.calls.get(key) ?? this.calls.set(key, { from, to, kind, sites: [] }).get(key)!;
+    const key = edgeKey({ from, to, kind, via });
+    const edge = this.calls.get(key) ?? this.calls.set(key, { from, to, kind, sites: [], ...(via ? { via } : {}) }).get(key)!;
     if (!edge.sites.some((s) => s.line === line)) edge.sites.push({ line, text });
   }
+}
+
+/** One edge per caller, callee, kind and framework link: a plain call and an HTTP request between the same two stay apart. */
+export function edgeKey(e: Pick<GraphEdge, "from" | "to" | "kind" | "via">): string {
+  return `${e.from}>${e.to}>${e.kind}${e.via ? `>${e.via}` : ""}`;
 }
 
 /**
@@ -56,7 +61,7 @@ export function walkNeighbourhood(input: {
   const included = new Set(changed);
   const edges = new Map<string, GraphEdge>();
   const keep = (from: string, to: string): void => {
-    for (const e of between.get(`${from}>${to}`) ?? []) edges.set(`${from}>${to}>${e.kind}`, e);
+    for (const e of between.get(`${from}>${to}`) ?? []) edges.set(edgeKey(e), e);
   };
 
   for (const direction of ["callees", "callers"] as const) {
@@ -91,7 +96,7 @@ export function walkNeighbourhood(input: {
   // Calls into removed symbols always show, with their callers.
   for (const e of calls.values()) {
     if (e.kind !== "calls-removed") continue;
-    edges.set(`${e.from}>${e.to}>${e.kind}`, e);
+    edges.set(edgeKey(e), e);
     included.add(e.from);
   }
 

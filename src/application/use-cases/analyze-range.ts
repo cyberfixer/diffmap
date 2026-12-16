@@ -9,6 +9,7 @@ import type { ChangedSymbol } from "../../domain/symbol.js";
 import type { FileView } from "../../domain/file-view.js";
 import type { FileChange } from "../../domain/file-change.js";
 import { buildFileView } from "../file-view.js";
+import { edgeKey } from "../call-graph-walk.js";
 
 export interface AnalyzeOptions {
   /** Hops of callers/callees to include around changed symbols (default 1). */
@@ -57,7 +58,8 @@ export class AnalyzeRangeUseCase {
       });
     });
 
-    const { nodes, edges, defined } = this.buildGraph(symbols, resolvedHead, options.depth ?? 1, { changes: fileChanges, sources: baseSources });
+    const changedBase = [...baseSources].flatMap(([path, source]) => (source === null || source.includes("\0") ? [] : [{ path, source }]));
+    const { nodes, edges, defined } = this.buildGraph(symbols, resolvedHead, options.depth ?? 1, { changes: fileChanges, sources: baseSources }, changedBase);
     const names = shownNames(defined, files, nodes);
 
     const range = this.diffReader.describeRange?.(base, head, mergeBase);
@@ -84,6 +86,7 @@ export class AnalyzeRangeUseCase {
     headRev: string,
     depth: number,
     diff: { changes: FileChange[]; sources: Map<string, string | null> },
+    changedBase: { path: string; source: string }[],
   ): { nodes: GraphNode[]; edges: GraphEdge[]; defined: Set<string> } {
     const named = symbols.filter((s) => s.kind !== "top-level");
     const nodes = new Map<string, GraphNode>();
@@ -111,10 +114,15 @@ export class AnalyzeRangeUseCase {
 
         // The repo before the change, for a builder that asks who used the removed code there.
         const base = removed.length && builder.readsBase ? baseRevision(builder, files, configs ?? [], diff) : undefined;
+        // The changed files as they were at base, for builders that compare routes or names before and after.
+        const baseFiles = changedBase.filter((f) => builder.supportedExtensions.includes(extname(f.path).toLowerCase()));
 
-        const result = builder.build({ files, changedIds, removed, depth, ...(configs ? { configs } : {}), ...(base ? { base } : {}) });
+        const result = builder.build({
+          files, changedIds, removed, depth,
+          ...(configs ? { configs } : {}), ...(base ? { base } : {}), ...(baseFiles.length ? { baseFiles } : {}),
+        });
         for (const n of result.nodes) if (!nodes.has(n.id)) nodes.set(n.id, n);
-        for (const e of result.edges) edges.set(`${e.from}>${e.to}>${e.kind}`, e);
+        for (const e of result.edges) edges.set(edgeKey(e), e);
         for (const name of result.names ?? []) defined.add(name);
       }
     }

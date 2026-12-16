@@ -37,4 +37,13 @@ export interface GraphEdge {
   kind: "calls" | "calls-removed" | "implements" | "uses-type";
   /** Where in the caller the call is made (head line numbers). */
   sites?: CallSite[];
+  /**
+   * How a framework makes the link, when it is not written as a call (see parsers/nest/):
+   * "http": a request to the URL of a controller method; "message" / "event": a message or
+   * event sent by its name to the handler of that name; "module": a Nest module lists the class;
+   * "inject": a class asks for a provider by its token; "route": an Angular route opens the component.
+   */
+  via?: EdgeVia;
 }
+
+export type EdgeVia = "http" | "message" | "event" | "module" | "inject" | "route";

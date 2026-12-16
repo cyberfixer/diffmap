@@ -358,6 +358,7 @@ interface Ref {
   bad: boolean; // a call to code this diff removed
   impl: boolean; // the caller implements this symbol (interface method -> class method)
   type?: boolean; // the caller writes this type (it does not call it)
+  via?: string; // how a framework links them, not a call: "http", "message", "module"... (GraphEdge.via)
 }
 
 interface SymInfo {
@@ -480,6 +481,7 @@ export function renderHtml(
         bad: e.kind === "calls-removed",
         impl: e.kind === "implements",
         ...(e.kind === "uses-type" ? { type: true } : {}),
+        ...(e.via ? { via: e.via } : {}),
       });
     }
   }
