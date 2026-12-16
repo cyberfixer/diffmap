@@ -114,6 +114,28 @@ describe("exact calls from an index", () => {
   });
 });
 
+describe("calls into removed TypeScript code, with an index", () => {
+  let repo: FixtureRepo | null = null;
+  afterEach(() => {
+    repo?.cleanup();
+    repo = null;
+  });
+
+  it("are found in the code before the change, as without an index", async () => {
+    repo = createFixtureRepo();
+    repo.write("src/util.ts", "export function count() {\n  return 1;\n}\nexport function other() {\n  return 2;\n}\n");
+    // Imported under another name: only the code before the change says `tally` was `count`.
+    repo.write("src/use.ts", 'import { count as tally } from "./util";\nexport function use() {\n  return tally();\n}\n');
+    repo.commit("initial");
+    repo.write("src/util.ts", "export function other() {\n  return 2;\n}\n");
+    repo.commit("drop count");
+    const scip = index(doc("src/use.ts", [occ(1, "scip-typescript npm app 1.0.0 src/`use.ts`/use().", true)]));
+    const langs = withIndex(await loadLanguageSupport(), decodeScip(scip));
+    const r = new AnalyzeRangeUseCase(new GitDiffReader(repo.dir), new GitSourceReader(repo.dir), langs.parsers, langs.graphs).execute("HEAD~1", "HEAD");
+    expect(r.edges.filter((e) => e.kind === "calls-removed").map((e) => `${e.from} -> ${e.to}`)).toEqual(["src/use.ts#use -> src/util.ts#count"]);
+  });
+});
+
 describe("locals in an index", () => {
   // An occurrence at given columns (the helper above always writes columns 0 to 5).
   const occAt = (line: number, from: number, to: number, symbol: string, def = false) =>

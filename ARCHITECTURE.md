@@ -137,6 +137,24 @@ for this change: the changed symbols, `--depth` hops of callers and callees, and
 every call into removed code. Unchanged neighbours carry their **whole source**,
 so the page can show a caller in full even though its file did not change.
 
+**Calls into removed code** cannot be resolved at head, where that code no longer
+exists. For TypeScript they are asked of the repo **before the change**: when the
+change removes something, the use case also hands the graph builder the merge base
+(`base` in [call-graph.port.ts](src/application/ports/call-graph.port.ts): unchanged
+files as at head, changed ones at their old version, and the diff). The builder lists
+the names at head that point at nothing and could have used removed code (written like
+a removed symbol, or imported under another name from a repo file that no longer has
+it), finds each one's line at the base through the diff
+([base-lines.ts](src/application/base-lines.ts)), turns its project into the base
+(only the changed files are read again), and asks the compiler what the name pointed
+to there ([removed-uses.ts](src/infrastructure/parsers/typescript/removed-uses.ts)).
+So `this.prisma.user.count()` is never a caller of a removed `CountController.count`,
+while a renamed import or `@Field(() => User)` of a removed `User` is. A use on a line
+the change wrote has no "before"; there, and when no base is given, TypeScript
+matches by name: `fn()` only reaches a removed function, `x.fn()` a removed method of
+x's class, and a name imported from a package is never repo code. The other
+languages match calls into removed code by name, with their usual rules.
+
 ---
 
 ## 6. Languages: three ways to find references
@@ -335,6 +353,7 @@ when clicked is still checked by hand in a headless browser; see the commit mess
 | Make name matching smarter | [tree-sitter-call-graph.ts](src/infrastructure/parsers/tree-sitter/tree-sitter-call-graph.ts) (`narrow`), [visibility.ts](src/infrastructure/parsers/tree-sitter/visibility.ts) |
 | Change how Swift is read | [languages/swift.ts](src/infrastructure/parsers/tree-sitter/languages/swift.ts); a newer grammar goes in [grammars/](grammars/README.md) |
 | Recognise a new kind of TypeScript symbol | [parsers/typescript/symbols.ts](src/infrastructure/parsers/typescript/symbols.ts) |
+| Change how calls into removed TypeScript code are found | [parsers/typescript/removed-uses.ts](src/infrastructure/parsers/typescript/removed-uses.ts) (before the change), `removedCalled` in [ts-morph-call-graph.ts](src/infrastructure/parsers/typescript/ts-morph-call-graph.ts) (by name) |
 | Change what the page looks like | [html-style.ts](src/interfaces/html/html-style.ts) (colours, layout), [xcode-style.ts](src/interfaces/html/xcode-style.ts) (Xcode's colours), [render-html.ts](src/interfaces/html/render-html.ts) (markup) |
 | Change how the page behaves | [html-client.ts](src/interfaces/html/html-client.ts), and [html-client-mr.ts](src/interfaces/html/html-client-mr.ts) for comments |
 | Add a CLI option | [cli/index.ts](src/interfaces/cli/index.ts) |

@@ -81,16 +81,40 @@ export class TsConfigResolution {
 
   /** Compiler options for a file: `base` with the nearest config's baseUrl and paths. */
   optionsFor(file: string, base: ts.CompilerOptions): ts.CompilerOptions {
+    const near = this.nearest(file);
+    if (!near) return base;
+    const [key, r] = near;
+    let options = this.options.get(key);
+    if (!options) this.options.set(key, (options = { ...base, ...(r.baseUrl ? { baseUrl: r.baseUrl } : {}), ...(r.paths ? { paths: r.paths } : {}) }));
+    return options;
+  }
+
+  /**
+   * Whether the config of `file` could send the bare import `spec` into the repo: a `paths`
+   * alias it matches (`@app/x`), or a `baseUrl` folder holding what it starts with (`src/x`,
+   * `inRepo` says whether that absolute path is a file or folder of the repo). When it cannot,
+   * `spec` is a package from node_modules (`@prisma/client`, `rxjs`), never the repo's code.
+   */
+  mayPointIntoRepo(spec: string, file: string, inRepo: (path: string) => boolean): boolean {
+    const r = this.nearest(file)?.[1];
+    if (!r) return false;
+    const matches = (alias: string): boolean => {
+      const star = alias.indexOf("*");
+      if (star < 0) return alias === spec;
+      return spec.length >= alias.length - 1 && spec.startsWith(alias.slice(0, star)) && spec.endsWith(alias.slice(star + 1));
+    };
+    if (Object.keys(r.paths ?? {}).some(matches)) return true;
+    return r.baseUrl !== undefined && inRepo(posix.join(r.baseUrl, spec.split("/")[0]));
+  }
+
+  /** The nearest folder at or above `file` whose config says how to resolve, with what it says. */
+  private nearest(file: string): [string, Resolved] | undefined {
     let dir = posix.dirname(file.replace(/^\//, ""));
     for (;;) {
       const key = dir === "." ? "" : dir;
       const r = this.byDir.get(key);
-      if (r) {
-        let options = this.options.get(key);
-        if (!options) this.options.set(key, (options = { ...base, ...(r.baseUrl ? { baseUrl: r.baseUrl } : {}), ...(r.paths ? { paths: r.paths } : {}) }));
-        return options;
-      }
-      if (key === "") return base;
+      if (r) return [key, r];
+      if (key === "") return undefined;
       dir = posix.dirname(dir);
     }
   }
