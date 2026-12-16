@@ -976,3 +976,178 @@ describe("where a type is used, in every language (roadmap 41)", () => {
     expect(r.nodes.map((n) => n.id)).toEqual(["app/Pay.java#Pay.all"]);
   });
 });
+
+describe("iOS: fewer wrong links, fewer missed ones (roadmap 54)", () => {
+  it("an Objective-C category adds to a class; it is no class of its own", async () => {
+    const engine = await TreeSitterEngine.load();
+    const m = "@implementation UIButton (Workaround)\n- (UIEdgeInsets)ows_insets { return self.contentEdgeInsets; }\n@end\n";
+    expect(engine.symbols("App/UIButton+Workaround.m", m).map((s) => `${s.kind} ${s.name}`)).toEqual(["method UIButton.ows_insets"]);
+    const files = {
+      "App/UIButton+Workaround.m": m,
+      "App/Screen.swift": "class Screen {\n  func make() -> UIButton {\n    let b = UIButton(configuration: .plain())\n    _ = b.ows_insets()\n    return b\n  }\n}\n",
+    };
+    expect(callersOf(files, "App/UIButton+Workaround.m#UIButton.ows_insets")).toEqual(["App/Screen.swift#Screen.make"]);
+  });
+
+  const library = {
+    "App/Gallery.swift": "class Gallery {\n  func filter(_ kind: Int) {}\n}\n",
+    "App/Base32.swift": "enum Base32 {\n  static func encode(_ data: Data) -> String { \"\" }\n}\n",
+    "App/CharacterSet+Extras.swift": "extension CharacterSet {\n  func contains(_ c: Character) -> Bool { false }\n}\n",
+    "App/Cursor.swift": "class Cursor {\n  func compactMap<T>(transform: (Int) -> T?) -> [T] { [] }\n}\n",
+    "App/Array+Extras.swift": "extension Array {\n  mutating func removeFirst(where test: (Element) -> Bool) -> Element? { nil }\n}\n",
+    "App/Store.swift": "class Store {\n  func removeValue(forKey key: String, tx: Int) {}\n}\n",
+    "App/Use.swift": [
+      "class Use {",
+      "  func run(items: Items, cursor: Cursor) {",
+      "    let ids = items.ids",
+      "    _ = ids.contains(1)",
+      "    _ = items.queryItems?.filter({ $0 > 1 })",
+      "    _ = ids.compactMap { $0 }",
+      "    try container.encode(serializedData())",
+      "    _ = cursor.compactMap { $0 }",
+      "    _ = queue.removeFirst { $0 == 1 }",
+      "    kvStore.removeValue(forKey: \"k\", tx: 1)",
+      "  }",
+      "}",
+      "",
+    ].join("\n"),
+  };
+
+  it("a call on something of unknown type that the standard library's method takes is the library's", () => {
+    expect(callersOf(library, "App/Gallery.swift#Gallery.filter(_:)")).toEqual([]);
+    expect(callersOf(library, "App/Base32.swift#Base32.encode(_:)")).toEqual([]);
+    expect(callersOf(library, "App/CharacterSet+Extras.swift#CharacterSet.contains(_:)")).toEqual([]);
+  });
+
+  it("still links when the type is known, or when the library's method could not take the call", () => {
+    expect(callersOf(library, "App/Cursor.swift#Cursor.compactMap(transform:)")).toEqual(["App/Use.swift#Use.run(items:cursor:)"]);
+    expect(callersOf(library, "App/Array+Extras.swift#Array.removeFirst(where:)")).toEqual(["App/Use.swift#Use.run(items:cursor:)"]);
+    expect(callersOf(library, "App/Store.swift#Store.removeValue(forKey:tx:)")).toEqual(["App/Use.swift#Use.run(items:cursor:)"]);
+  });
+
+  it("a library name on a library type: not the method the repo adds to another one", () => {
+    const files = {
+      "App/String+Path.swift": "extension String {\n  func appendingPathComponent(_ p: String) -> String { self }\n}\n",
+      "App/URL+Extras.swift": "extension URL {\n  func isInside(_ other: URL) -> Bool { false }\n}\n",
+      "App/Files.swift": "class Files {\n  func path(dir: URL, name: String) {\n    _ = dir.appendingPathComponent(\"x\")\n    _ = name.appendingPathComponent(\"y\")\n  }\n}\n",
+    };
+    // dir is a URL: URL's own method. name is a String: the repo's.
+    const r = graph.build({ files: Object.entries(files).map(([path, source]) => ({ path, source })), changedIds: ["App/String+Path.swift#String.appendingPathComponent(_:)"], removed: [], depth: 1 });
+    expect(r.edges.filter((e) => e.kind === "calls").map((e) => `${e.from} ${e.sites?.map((s) => s.line).join(",") ?? ""}`)).toEqual(["App/Files.swift#Files.path(dir:name:) 4"]);
+  });
+});
+
+describe("Objective-C's self reaches the class's Swift extensions (roadmap 54)", () => {
+  const files = {
+    "Kit/Calls/TSCall.m": "@implementation TSCall\n- (void)didInsert:(id)tx\n{\n    [self ensureExpirationStartedWithTransaction:tx];\n}\n@end\n",
+    "Kit/Calls/TSCall.swift": "extension TSCall {\n  @objc\n  func ensureExpirationStarted(transaction tx: Tx) {}\n}\n",
+    "Kit/Group/GroupCall.swift": "extension GroupCall {\n  @objc\n  func ensureExpirationStarted(transaction tx: Tx) {}\n}\n",
+    "Kit/Main.swift": "import Kit\n",
+  };
+  it("links to the method of its own class, not another class's of that name", () => {
+    expect(callersOf(files, "Kit/Calls/TSCall.swift#TSCall.ensureExpirationStarted(transaction:)")).toEqual(["Kit/Calls/TSCall.m#TSCall.didInsert(_:)"]);
+    expect(callersOf(files, "Kit/Group/GroupCall.swift#GroupCall.ensureExpirationStarted(transaction:)")).toEqual([]);
+  });
+});
+
+describe("Swift calls Objective-C by the name Swift imports it under (roadmap 54)", () => {
+  const files = {
+    "Kit/TSYapDatabaseObject.h": [
+      "@interface TSYapDatabaseObject : NSObject",
+      "- (void)anyDidInsertWithTransaction:(DBWriteTransaction *)transaction;",
+      "@end",
+      "",
+    ].join("\n"),
+    "Kit/TSYapDatabaseObject.m": "@implementation TSYapDatabaseObject\n- (void)anyDidInsertWithTransaction:(DBWriteTransaction *)transaction {}\n@end\n",
+    "Kit/TSInteraction.h": [
+      "@protocol OWSPreviewText <NSObject>",
+      "- (NSString *)previewTextWithTransaction:(DBReadTransaction *)transaction NS_SWIFT_NAME(previewText(transaction:));",
+      "@end",
+      "/* @interface NotAClass : Nothing */",
+      "@interface TSInteraction : TSYapDatabaseObject <OWSPreviewText>",
+      "- (void)markAsViewedAtTimestamp:(uint64_t)timestamp",
+      "                         thread:(TSThread *)thread;",
+      "@end",
+      "@interface TSInfoMessage : TSInteraction",
+      "@end",
+      "",
+    ].join("\n"),
+    "Kit/TSInteraction.m": [
+      "@implementation TSInteraction",
+      "- (NSString *)previewTextWithTransaction:(DBReadTransaction *)transaction { return @\"\"; }",
+      "- (void)markAsViewedAtTimestamp:(uint64_t)timestamp thread:(TSThread *)thread {}",
+      "@end",
+      "",
+    ].join("\n"),
+    "Kit/TSInfoMessage.m": "@implementation TSInfoMessage\n- (void)anyDidInsertWithTransaction:(DBWriteTransaction *)transaction\n{\n    [super anyDidInsertWithTransaction:transaction];\n}\n@end\n",
+    "Kit/Typing.swift": [
+      "class TypingMessage: TSInfoMessage {",
+      "  override func anyDidInsert(with transaction: DBWriteTransaction) {",
+      "    super.anyDidInsert(with: transaction)",
+      "  }",
+      "  func show(message: TSInteraction, tx: DBReadTransaction) {",
+      "    _ = message.previewText(transaction: tx)",
+      "    message.markAsViewed(atTimestamp: 1, thread: thread)",
+      "  }",
+      "}",
+      "",
+    ].join("\n"),
+  };
+
+  it("names a method the way Swift imports it, by its own rules or NS_SWIFT_NAME", async () => {
+    const engine = await TreeSitterEngine.load();
+    expect(engine.symbols("Kit/TSInteraction.m", files["Kit/TSInteraction.m"]).map((s) => `${s.name} ${(s.swiftNames ?? []).join(",")}`)).toEqual([
+      "TSInteraction ",
+      "TSInteraction.previewTextWithTransaction(_:) previewText(with:)", // NS_SWIFT_NAME, in the header, wins (below)
+      "TSInteraction.markAsViewedAtTimestamp(_:thread:) markAsViewed(atTimestamp:thread:)",
+    ]);
+  });
+
+  it("links Swift calls by those names", () => {
+    const show = "Kit/Typing.swift#TypingMessage.show(message:tx:)";
+    expect(callersOf(files, "Kit/TSInteraction.m#TSInteraction.previewTextWithTransaction(_:)")).toEqual([show]);
+    expect(callersOf(files, "Kit/TSInteraction.m#TSInteraction.markAsViewedAtTimestamp(_:thread:)")).toEqual([show]);
+  });
+
+  it("reads the parents a header gives: super, and what a Swift override implements", () => {
+    expect(callersOf(files, "Kit/TSYapDatabaseObject.m#TSYapDatabaseObject.anyDidInsertWithTransaction(_:)")).toEqual(["Kit/TSInfoMessage.m#TSInfoMessage.anyDidInsertWithTransaction(_:)"]);
+    expect(callersOf(files, "Kit/TSInfoMessage.m#TSInfoMessage.anyDidInsertWithTransaction(_:)")).toEqual(["Kit/Typing.swift#TypingMessage.anyDidInsert(with:)"]);
+    const r = graph.build({ files: Object.entries(files).map(([path, source]) => ({ path, source })), changedIds: ["Kit/Typing.swift#TypingMessage.anyDidInsert(with:)"], removed: [], depth: 1 });
+    expect(r.edges.filter((e) => e.kind === "implements" && e.from === "Kit/Typing.swift#TypingMessage.anyDidInsert(with:)").map((e) => e.to).sort()).toEqual([
+      "Kit/TSInfoMessage.m#TSInfoMessage.anyDidInsertWithTransaction(_:)",
+      "Kit/TSYapDatabaseObject.m#TSYapDatabaseObject.anyDidInsertWithTransaction(_:)",
+    ]);
+  });
+
+  it("Objective-C still calls them by their own names only", () => {
+    const m = { "Kit/A.m": "@implementation A\n- (void)run:(TSInteraction *)i\n{\n    [i markAsViewed];\n}\n@end\n", "Kit/TSInteraction.m": files["Kit/TSInteraction.m"] };
+    expect(callersOf(m, "Kit/TSInteraction.m#TSInteraction.markAsViewedAtTimestamp(_:thread:)")).toEqual([]);
+  });
+});
+
+describe("Objective-C methods Swift imports under one name (roadmap 54)", () => {
+  const files = {
+    "Kit/TSMessage.m": [
+      "@implementation TSMessage",
+      "- (void)updateWithLinkPreview:(OWSLinkPreview *)linkPreview transaction:(DBWriteTransaction *)tx {}",
+      "- (void)updateWithMessageSticker:(MessageSticker *)sticker transaction:(DBWriteTransaction *)tx {}",
+      "@end",
+      "",
+    ].join("\n"),
+    "Kit/Edit.swift": [
+      "class Edit {",
+      "  func apply(message: TSMessage, tx: DBWriteTransaction) {",
+      "    message.update(with: linkPreviewPriorToEdit, transaction: tx)",
+      "  }",
+      "  func other(message: TSMessage, tx: DBWriteTransaction) {",
+      "    message.update(with: value, transaction: tx)",
+      "  }",
+      "}",
+      "",
+    ].join("\n"),
+  };
+  it("the one whose type the argument names, else all of them", () => {
+    expect(callersOf(files, "Kit/TSMessage.m#TSMessage.updateWithLinkPreview(_:transaction:)")).toEqual(["Kit/Edit.swift#Edit.apply(message:tx:)", "Kit/Edit.swift#Edit.other(message:tx:)"]);
+    expect(callersOf(files, "Kit/TSMessage.m#TSMessage.updateWithMessageSticker(_:transaction:)")).toEqual(["Kit/Edit.swift#Edit.other(message:tx:)"]);
+  });
+});

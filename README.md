@@ -640,9 +640,11 @@ Swift has no indexer to give exact calls, so name matching does more for it:
   (`class Cell: UITableViewCell` calling `pin()` from `extension UIView`).
 
 Left out on purpose, because a name alone is not enough: a method called on something
-whose type is not written down, when several types have one (`items.map { }`);
-`.success(x)` and other members of a type only the compiler knows, unless the type is
-written nearby.
+whose type is not written down, when several types have one (`items.map { }`), or when
+the standard library's own method of that name could take the call (`ids.contains(x)`,
+`ids.compactMap { }`, `container.encode(x)`, `url.appendingPathComponent(..)`), even if the
+repo has one such method somewhere; `.success(x)` and other members of a type only the
+compiler knows, unless the type is written nearby.
 
 **Objective-C and Swift together.** Objective-C methods are named the way Swift sees them,
 so the two meet on one name: `- saveItem:(Item *)item completion:(Block)done` is
@@ -657,10 +659,20 @@ an `@objcMembers` class or an `@objc extension`) by the selector Swift makes for
 `present(view:)` is `presentWithView:`, `move(to:)` `moveTo:`, `init(name:)` `initWithName:`, and a
 `throws` method gets an `error:` piece, before any closures at its end; a property by its getter
 and `setName:`; and
-`@objc(MYStore) class Store` is `MYStore`. Not followed: the further renaming Swift does when it
-imports Objective-C (`saveItem:` as `save(_:)`, `NS_SWIFT_NAME`), the selector of an `override`
-or of a method that is `@objc` only because it fulfils an `@objc` protocol, and headers (`.h`),
-which are still read as C.
+`@objc(MYStore) class Store` is `MYStore`. Swift calls Objective-C by the names it imports it
+under, too: `anyDidInsertWithTransaction:(DBWriteTransaction *)` is `anyDidInsert(with:)`,
+`markAsViewedAtTimestamp:thread:` is `markAsViewed(atTimestamp:thread:)`, `saveItem:(Item *)` is
+`save(_:)`, and `NS_SWIFT_NAME(previewText(transaction:))` in a header says the name outright;
+a Swift `override func encode(with:)` implements `encodeWithCoder:`. When several methods share
+such a name (`updateWithLinkPreview:` and `updateWithMessageSticker:` are both
+`update(with:transaction:)`), the one whose type the argument names is taken
+(`update(with: linkPreview, ...)`). Headers give what only they write: a class's parent
+(`@interface TSInfoMessage : TSMessage`, for `[super ...]` and for Swift classes built on it) and
+`NS_SWIFT_NAME`. An Objective-C category (`@implementation UIButton (Extras)`) adds methods to a
+class, like a Swift extension; it is no class of its own, so `UIButton(...)` is not a call into it.
+In Objective-C, `[self m]` also reaches `m` in the class's Swift extensions. Not followed: the
+selector of an `override` or of a method that is `@objc` only because it fulfils an `@objc`
+protocol, the rarer parts of Swift's renaming, and the rest of a header, which is still read as C.
 
 ### Angular
 

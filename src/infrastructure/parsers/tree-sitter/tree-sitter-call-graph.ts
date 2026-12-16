@@ -2,7 +2,7 @@ import type { CallGraphInput, CallGraphPort, CallGraphResult } from "../../../ap
 import { CallCollector, walkNeighbourhood } from "../../../application/call-graph-walk.js";
 import type { GraphNode } from "../../../domain/graph.js";
 import type { FoundCall, Outline, TreeSitterEngine, TypeParents } from "./engine.js";
-import type { LanguageSpec, Param } from "./languages.js";
+import type { HeaderFacts, LanguageSpec, Param } from "./languages.js";
 import { posix } from "node:path";
 import { Visibility, typeOfVariable } from "./visibility.js";
 
@@ -39,6 +39,22 @@ function objcWords(name: string, aliases: string[], isType: boolean): string[] {
     return simple(a) === "init" && first && first !== "_" ? `initWith${first[0].toUpperCase()}${first.slice(1)}` : simple(a);
   });
   return [...new Set(words)].filter((w) => w !== simple(name));
+}
+
+/**
+ * What Swift's importer left out of an Objective-C method's name, of the names a call reaches it by:
+ * `updateWithLinkPreview(_:transaction:)` called as `update(with:transaction:)` -> "LinkPreview". Null
+ * when the call uses its own name, or nothing was left out.
+ */
+function droppedWords(own: string, names: string[]): string | null {
+  const first = simple(own);
+  for (const name of names) {
+    if (name === own) continue;
+    const label = labelsOf(name)[0];
+    const kept = simple(name) + (label && label !== "_" ? label[0].toUpperCase() + label.slice(1) : "");
+    if (first.length > kept.length && first.startsWith(kept)) return first.slice(kept.length);
+  }
+  return null;
 }
 
 /**
@@ -132,8 +148,11 @@ export class TreeSitterCallGraph implements CallGraphPort {
     const statics = new Set<string>(); // ids of static functions
     const signatures = new Map<string, Param[]>(); // symbol id -> its parameters one by one (Swift)
     const objcAliases = new Map<string, string[]>(); // symbol id -> the names Objective-C calls it by (Swift)
+    const swiftAliases = new Map<string, string[]>(); // symbol id -> the names Swift calls it by (Objective-C)
+    const bySwiftName = new Map<string, string[]>(); // ...by those names without labels
     const outlines = new Map<string, Outline>();
     const typeRefs: { file: string; from: string; name: string; line: number }[] = [];
+    const headers: (HeaderFacts & { file: string })[] = [];
     for (const f of files) {
       const outline = this.engine.outline(f.path, f.source);
       // Kept for the second look below, so that it need not find the symbols again.
@@ -150,13 +169,61 @@ export class TreeSitterCallGraph implements CallGraphPort {
         const id = `${f.path}#${s.name}`;
         if (meta.has(id)) continue; // overloads: keep the first
         if (s.objcNames) objcAliases.set(id, s.objcNames);
-        const written = s.objcNames ? objcWords(s.name, s.objcNames, TYPE_KINDS.has(s.kind)) : [];
+        if (s.swiftNames) {
+          const aliases = s.swiftNames.map((a) => [owner(s.name), a].filter(Boolean).join("."));
+          swiftAliases.set(id, aliases);
+          for (const key of new Set(aliases.map(simple))) bySwiftName.set(key, [...(bySwiftName.get(key) ?? []), id]);
+        }
+        const written = [
+          ...(s.objcNames ? objcWords(s.name, s.objcNames, TYPE_KINDS.has(s.kind)) : []),
+          ...(s.swiftNames ?? []).map(simple).filter((w) => w !== simple(s.name)),
+        ];
         meta.set(id, { id, file: f.path, name: s.name, kind: s.kind, changed: false, line: s.range.start, endLine: s.range.end, ...(s.range.name ? { nameAt: s.range.name } : {}), labels: [], ...(written.length ? { objcNames: written } : {}) });
         const key = simple(s.name);
         byName.set(key, [...(byName.get(key) ?? []), id]);
       }
       for (const c of found) calls.push({ file: f.path, ...c });
       for (const t of outline.typeRefs) typeRefs.push({ file: f.path, ...t });
+      const header = this.engine.header(f.path, f.source);
+      if (header) headers.push({ file: f.path, ...header });
+    }
+    // Objective-C headers: a class's parents (`@interface TSInfoMessage : TSMessage`), and the names
+    // Swift calls its methods by (`NS_SWIFT_NAME`), for the methods its `.m` files write, and those of
+    // its subclasses and of classes that adopt the protocol that names them.
+    for (const h of headers) for (const p of h.parents) typeParents.push({ file: h.file, ...p });
+    const named = headers.flatMap((h) => h.swiftNames);
+    if (named.length) {
+      const parentsOf = new Map<string, string[]>();
+      for (const t of typeParents) parentsOf.set(simple(t.type), [...(parentsOf.get(simple(t.type)) ?? []), ...t.parents]);
+      const isA = (type: string, ancestor: string): boolean => {
+        const seen = new Set<string>();
+        for (let level = [type]; level.length; ) {
+          if (level.includes(ancestor)) return true;
+          level = level.flatMap((t) => parentsOf.get(t) ?? []).filter((t) => !seen.has(t) && seen.add(t));
+        }
+        return false;
+      };
+      for (const { type, name, swiftName } of named) {
+        for (const id of byName.get(simple(name)) ?? []) {
+          const n = meta.get(id)!;
+          if (member(n.name) !== name || !isA(ownerSimple(n.name), type) || this.engine.spec(n.file)?.id !== "objc") continue;
+          // The name it gives is the only one Swift has for it: it replaces the one the importer's rules make.
+          const alias = [owner(n.name), swiftName].filter(Boolean).join(".");
+          for (const old of swiftAliases.get(id) ?? []) {
+            const left = (bySwiftName.get(simple(old)) ?? []).filter((x) => x !== id);
+            if (left.length) bySwiftName.set(simple(old), left);
+            else bySwiftName.delete(simple(old));
+            n.objcNames = n.objcNames?.filter((w) => w !== simple(old));
+          }
+          swiftAliases.delete(id);
+          if (alias === n.name) continue;
+          swiftAliases.set(id, [alias]);
+          bySwiftName.set(simple(alias), [...(bySwiftName.get(simple(alias)) ?? []), id]);
+          const word = simple(alias);
+          if (word !== simple(n.name)) n.objcNames = [...(n.objcNames ?? []).filter((w) => w !== word), word];
+          if (!n.objcNames?.length) delete n.objcNames;
+        }
+      }
     }
     // A second look (Swift): reads of properties with code, and functions passed by name.
     const names = { properties: new Set<string>(), functions: new Set<string>() };
@@ -208,7 +275,9 @@ export class TreeSitterCallGraph implements CallGraphPort {
       const key = `${family}\n${name}`;
       let list = inFamilyByName.get(key);
       if (!list) {
-        list = (byName.get(name) ?? []).filter((id) => familyOf(node(id).file) === family);
+        // Objective-C methods also by the names Swift imports them under (`anyDidInsert(with:)`).
+        const all = bySwiftName.has(name) ? [...new Set([...(byName.get(name) ?? []), ...bySwiftName.get(name)!])] : byName.get(name) ?? [];
+        list = all.filter((id) => familyOf(node(id).file) === family);
         inFamilyByName.set(key, list);
       }
       return list;
@@ -219,16 +288,29 @@ export class TreeSitterCallGraph implements CallGraphPort {
       let list = inFamilyByName.get(key);
       if (!list) {
         const renamed = (byObjcName.get(name) ?? []).filter((id) => familyOf(node(id).file) === family);
-        list = [...new Set([...candidates(family, name).filter((id) => !renamedForObjc(id)), ...renamed])];
+        // (Objective-C writes its own methods by their own names, never by the ones Swift gives them.)
+        list = [...new Set([...candidates(family, name).filter((id) => !renamedForObjc(id) && simple(node(id).name) === name), ...renamed])];
         inFamilyByName.set(key, list);
       }
       return list;
+    };
+    // The names a call can reach a symbol by: its own, and (Objective-C, from Swift) those Swift imports it under.
+    const calledAs = (id: string, called: string): string[] => {
+      const own = node(id).name;
+      const aliases = swiftAliases.get(id)?.filter((a) => simple(a) === called) ?? [];
+      return simple(own) === called ? [own, ...aliases] : aliases.length ? aliases : [own];
+    };
+    // Its parameters under such a name: the same ones, with the labels Swift gives them.
+    const paramsAs = (id: string, name: string): Param[] => {
+      const params = signatures.get(id)!;
+      const labels = labelsOf(name);
+      return name === node(id).name || labels.length !== params.length ? params : params.map((p, i) => ({ ...p, label: labels[i] }));
     };
     // Does a symbol answer to a call's labels? Swift code renamed for Objective-C (see above) by one of those names.
     const labelsFit = (id: string, c: FoundCall, byObjc: boolean): boolean => {
       const labels = c.labels!.join(":");
       if (byObjc && renamedForObjc(id)) return objcAliases.get(id)!.some((a) => simple(a) === c.name && labelsOf(a).join(":") === labels);
-      return labelsOf(node(id).name).join(":") === labels;
+      return calledAs(id, c.name).some((name) => labelsOf(name).join(":") === labels);
     };
     // The same for the candidates that accept a call's argument labels (Swift).
     const fittingByLabels = new Map<string, readonly string[]>();
@@ -291,7 +373,7 @@ export class TreeSitterCallGraph implements CallGraphPort {
         if (!fits) {
           fits = inFamily.filter((id) =>
             byObjc && renamedForObjc(id) ? labelsFit(id, c, true)
-            : signatures.has(id) ? acceptsLabels(signatures.get(id)!, c.labels!, c.closures)
+            : signatures.has(id) ? calledAs(id, c.name).some((name) => acceptsLabels(paramsAs(id, name), c.labels!, c.closures))
             : !(labelled && properties.has(id)),
           );
           fittingByLabels.set(key, fits);
@@ -309,6 +391,17 @@ export class TreeSitterCallGraph implements CallGraphPort {
           return !r || (r[0] <= c.args! && c.args! <= r[1]);
         });
         if (fits.length) targets = fits;
+      }
+      // Several Objective-C methods Swift imports under one name, told apart only by the type they take
+      // (`updateWithLinkPreview:` and `updateWithMessageSticker:` are both `update(with:transaction:)`): the
+      // one whose dropped words the call's line writes (`update(with: linkPreviewPriorToEdit, ...)`).
+      if (targets.length > 1) {
+        const lower = text.toLowerCase();
+        const written = targets.filter((id) => {
+          const dropped = droppedWords(node(id).name, calledAs(id, c.name));
+          return dropped !== null && lower.includes(dropped.toLowerCase());
+        });
+        if (written.length && written.length < targets.length) targets = written;
       }
       // Several left (two classes named Order): the one the file imports. In a module (Swift), of
       // top-level names the nearest; methods of one type in several files are overloads, all kept.
@@ -367,7 +460,7 @@ export class TreeSitterCallGraph implements CallGraphPort {
       if (targets.length > MAX_TARGETS) continue;
       for (const to of targets) collector.add(from, to, "uses-type", t.line, text);
     }
-    stats.implementsLinks = this.linkImplementations(typeParents, meta, linesOf, scope, visibility, collector);
+    stats.implementsLinks = this.linkImplementations(typeParents, meta, linesOf, scope, visibility, collector, swiftAliases);
     return { meta, linesOf, collector, stats };
   }
 
@@ -383,7 +476,10 @@ export class TreeSitterCallGraph implements CallGraphPort {
     scope: TypeScope,
     visibility: Visibility,
     collector: CallCollector,
+    /** Objective-C methods by the names Swift imports them under: Swift's `override func anyDidInsert(with:)` implements `anyDidInsertWithTransaction:`. */
+    swiftAliases: ReadonlyMap<string, string[]> = new Map(),
   ): number {
+    const answersTo = (p: GraphNode, name: string): boolean => member(p.name) === name || !!swiftAliases.get(p.id)?.some((a) => member(a) === name);
     const methodsOf = new Map<string, GraphNode[]>(); // owner's simple name -> its methods
     for (const n of meta.values()) {
       const o = owner(n.name);
@@ -401,7 +497,7 @@ export class TreeSitterCallGraph implements CallGraphPort {
         const name = member(m.name); // with Swift's labels: save(_:) implements save(_:), not save(_:force:)
         if (CONSTRUCTORS.has(simple(m.name)) || simple(m.name) === simple(t.type)) continue;
         for (const a of ancestors) {
-          const candidates = (methodsOf.get(a) ?? []).filter((p) => member(p.name) === name && p.id !== m.id);
+          const candidates = (methodsOf.get(a) ?? []).filter((p) => answersTo(p, name) && p.id !== m.id);
           const visible = candidates.filter((p) => visibility.canSee(m.file, p.file));
           for (const p of visible.length ? visible : candidates.length === 1 ? candidates : []) {
             const key = `${m.id}>${p.id}`;
@@ -536,7 +632,9 @@ export class TreeSitterCallGraph implements CallGraphPort {
 
     // self.x() / this.x(): the caller's own class (or, if it isn't there, an inherited one it can see)
     if (receiver === "self" && caller) {
-      const own = spec?.implicitSelf ? ownMembers() : all.filter((id) => node(id).file === c.file && scope.ownerOf(id) === cls);
+      // In a module (Swift, Objective-C) also from the type's extensions and categories in other files:
+      // `[self ensureExpirationStarted...]` in TSCall.m reaches `extension TSCall { @objc func .. }`.
+      const own = spec?.implicitSelf || spec?.moduleScope ? ownMembers() : all.filter((id) => node(id).file === c.file && scope.ownerOf(id) === cls);
       if (own.length) return { ids: own };
       const inherited = scope.inAncestors(all, simple(cls), c.file);
       if (inherited.length) return { ids: inherited };
@@ -569,12 +667,27 @@ export class TreeSitterCallGraph implements CallGraphPort {
     // Svc.x() or v.x() where v's type is written down: that class's x
     // ...also through calls and fields: repo.find(id).total() -> find's return type
     const typeName = receiver && caller ? scope.typeOfExpr(receiver, caller) : null;
+    // A name the standard library gives nearly every type (Swift's `contains`, `filter`, `encode`), called
+    // the library's way: the repo's own method of that name is meant only when the type says so.
+    const libraryName =
+      receiver !== "" &&
+      receiver !== "self" &&
+      (!!spec?.everyTypeHas?.has(c.name) ||
+        (!!spec?.libraryMethods && Object.hasOwn(spec.libraryMethods, c.name) && spec.libraryMethods[c.name].some((params) => acceptsLabels(params, c.labels ?? [], c.closures))));
+    // What the repo adds to library types and protocols (`extension View { func card() }`), for a call on
+    // `typeName`, which only the compiler can tell adopts them. Not for a library name added to another
+    // type: `url.appendingPathComponent(..)` is URL's own, not that of `extension String`.
+    const addedTo = (type: string | null) =>
+      all.filter((id) => {
+        const o = scope.ownerSimpleOf(id);
+        return scope.isExtendedOnly(o) && (!libraryName || (type !== null && (o === type || scope.ancestorsOf(type).includes(o))));
+      });
     if (typeName) {
       // A type the repo doesn't define or add to (String, List, a library class): not a call into repo code...
       if (!scope.isRepoType(typeName) && !scope.ancestorsOf(typeName).some((t) => scope.isRepoType(t))) {
         // ...unless the repo adds the method to a library protocol that type adopts, which only the
         // compiler knows: Text("a").card() with `extension View { func card() }`. Trusted when one fits.
-        const added = spec?.moduleScope ? all.filter((id) => scope.isExtendedOnly(scope.ownerSimpleOf(id))) : [];
+        const added = spec?.moduleScope ? addedTo(typeName) : [];
         return added.length ? { ids: added, unsure: true } : null;
       }
       let typed = all.filter((id) => scope.ownerSimpleOf(id) === typeName || simple(node(id).name) === typeName);
@@ -595,13 +708,13 @@ export class TreeSitterCallGraph implements CallGraphPort {
       // the methods it adds: the library's own `signal.observe(..)` or `signal.filter { }`. As for
       // any library type, only a method the repo adds to a library protocol can still be meant.
       if (spec?.moduleScope && scope.isExtendedOnly(typeName)) {
-        const added = all.filter((id) => scope.isExtendedOnly(scope.ownerSimpleOf(id)));
+        const added = addedTo(typeName);
         return added.length ? { ids: added, unsure: true } : null;
       }
     }
     // Nobody wrote the type down. A name nearly every type has (Rust's `clone`, `into`, `iter`)
     // says nothing about whose it is.
-    if (receiver !== "" && receiver !== "self" && spec?.everyTypeHas?.has(c.name)) return null;
+    if (libraryName) return null;
 
     // Same file first, then files the caller imports or shares a folder with.
     const local = all.filter((id) => node(id).file === c.file);

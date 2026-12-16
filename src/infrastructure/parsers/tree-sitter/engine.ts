@@ -5,7 +5,7 @@ import { basename, dirname, extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { Language, Parser } from "web-tree-sitter";
 import type { SymbolInfo, SymbolKind } from "../../../domain/symbol.js";
-import { LANGUAGES, callRule, defRule, firstIdent, useRule, type CallShape, type DefRule, type LanguageSpec, type Param, type UseNames } from "./languages.js";
+import { LANGUAGES, callRule, defRule, firstIdent, useRule, type CallShape, type DefRule, type HeaderFacts, type LanguageSpec, type Param, type UseNames } from "./languages.js";
 import type { Node } from "./node.js";
 import { outlineKey, type OutlineCache } from "./outline-cache.js";
 
@@ -172,6 +172,19 @@ export class TreeSitterEngine {
   }
 
   /**
+   * What a header (`.h`, read as C) says that only another language's rules read: an Objective-C
+   * class's parents and the Swift names of its methods (LanguageSpec.header). Null for other files.
+   */
+  header(path: string, source: string): HeaderFacts | null {
+    if (extname(path).toLowerCase() !== ".h") return null;
+    for (const spec of new Set([...this.byExt.values()].map((l) => l.spec))) {
+      const facts = spec.header?.(source);
+      if (facts) return facts;
+    }
+    return null;
+  }
+
+  /**
    * Parse a file and hand the tree to `use`; returns null for an unknown extension.
    * `asWritten`: parse the text exactly as it is (for colours), without the language's `prepare`.
    */
@@ -241,7 +254,8 @@ export class TreeSitterEngine {
         const found: Found[] = outline
           ? outline.symbols.map((info, i) => ({ info, start: outline.spans[i][0], end: outline.spans[i][1] }))
           : listSymbols(root, spec);
-        return listCalls(root, spec, found, names);
+        const calls = listCalls(root, spec, found, names);
+        return spec.restore ? restored(calls, spec.restore) : calls;
       }) ?? []
     );
   }
@@ -305,11 +319,12 @@ function listSymbols(
           }
           const last = rule.extendTo?.(node) ?? node;
           const objc = rule.objcNames?.(node);
+          const swift = rule.swiftNames?.(node).filter((n) => n !== name);
           // Where the name is written: after any attributes and annotations the definition starts with.
           const at = nameNode(node, name);
           const written = at ? { name: { line: at.startPosition.row + 1, column: at.startPosition.column } } : {};
           out.push({
-            info: { name: qualified, kind, range: { start: node.startPosition.row + 1, end: endLine(last), ...written }, ...(objc?.length ? { objcNames: objc } : {}) },
+            info: { name: qualified, kind, range: { start: node.startPosition.row + 1, end: endLine(last), ...written }, ...(objc?.length ? { objcNames: objc } : {}), ...(swift?.length ? { swiftNames: swift } : {}) },
             start: node.startIndex,
             end: last.endIndex,
           });

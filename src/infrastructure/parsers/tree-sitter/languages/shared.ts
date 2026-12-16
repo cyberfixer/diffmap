@@ -121,3 +121,10 @@ export const inStandardLibrary = (n: Node): boolean => {
 export const capitalised = (n: Node | null | undefined): string | null => (n && /^[A-Z][A-Za-z0-9_]*$/.test(n.text) ? n.text : null);
 
 export const blank = (m: string): string => m.replace(/[^\n]/g, " ");
+
+/** Prepositions, as lib/Basic/PartsOfSpeech.def in the Swift compiler lists them (Swift and Objective-C names). */
+export const PREPOSITIONS = new Set([
+  "above", "after", "along", "alongside", "as", "at", "before", "below", "by", "following", "for", "from", "given", "in",
+  "including", "inside", "into", "matching", "of", "on", "passing", "preceding", "since", "to", "until", "using", "via",
+  "when", "with", "within",
+]);

@@ -57,4 +57,9 @@ export interface SymbolInfo {
   range: LineRange;
   /** Swift: the names Objective-C calls it by, as an Objective-C call reads them (`presentThread(_:)`). */
   objcNames?: string[];
+  /**
+   * Objective-C: the names Swift calls it by where they are not its own, as Swift imports it:
+   * `- anyDidInsertWithTransaction:(DBWriteTransaction *)tx` is `anyDidInsert(with:)`.
+   */
+  swiftNames?: string[];
 }

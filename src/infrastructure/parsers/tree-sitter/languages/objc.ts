@@ -1,7 +1,7 @@
 /** Objective-C. Rules for this language only: changing them changes no other language. */
 import type { Node } from "../node.js";
-import type { CallRule, CallShape, LanguageSpec, Param } from "./spec.js";
-import { field, typeIdentifier } from "./shared.js";
+import type { CallRule, CallShape, HeaderFacts, LanguageSpec, Param } from "./spec.js";
+import { PREPOSITIONS, field, typeIdentifier } from "./shared.js";
 import { declaratorName } from "./c.js";
 
 /**
@@ -51,6 +51,69 @@ function methodSignature(method: Node): Param[] {
   return labels.map((label, i) => ({ label, optional: false, variadic: false, closure: (parameters[i]?.text ?? "").includes("^") }));
 }
 
+/** The words of a camel-case name: `anyDidInsertWithTransaction` -> any, Did, Insert, With, Transaction; `loadURL` -> load, URL. */
+const camelWords = (s: string): string[] => s.match(/[A-Z]+(?![a-z])|[A-Z]?[a-z0-9]+|_+/g) ?? [s];
+
+/** The type an argument takes, by name: `(nullable DBWriteTransaction *)` -> "DBWriteTransaction"; null for `id`, `int`, a block. */
+function parameterType(parameter: Node | undefined): string | null {
+  const type = parameter?.namedChildren.find((c) => c.type === "method_type");
+  if (!type || type.text.includes("^")) return null;
+  return type.descendantsOfType("type_identifier")[0]?.text ?? null;
+}
+
+/** `words` without the words its end shares with the end of `type`'s name, keeping at least `keep`. */
+function pruned(words: string[], type: string | null, keep: number): string[] {
+  if (!type) return words;
+  const out = [...words];
+  const typeWords = camelWords(type);
+  while (out.length > keep && typeWords.length && out[out.length - 1].toLowerCase() === typeWords[typeWords.length - 1].toLowerCase()) {
+    out.pop();
+    typeWords.pop();
+  }
+  // Only whole words of the type's name go, and a lone preposition stays (`anyDidInsert(with:)`).
+  return out;
+}
+
+/**
+ * The name Swift gives an Objective-C method when it imports it, where it is not the one diffmap reads
+ * it under (see swiftStyle), following the importer's rules (omitNeedlessWords in lib/Basic/StringExtras.cpp
+ * of the Swift compiler) for the common cases:
+ * - the first piece is split at its last preposition, which starts the first label:
+ *   `markAsViewedAtTimestamp:thread:` -> `markAsViewed(atTimestamp:thread:)`;
+ * - words that repeat the end of the first argument's type are left out, of the label so made, else
+ *   of the name: `anyDidInsertWithTransaction:(DBWriteTransaction *)` -> `anyDidInsert(with:)`,
+ *   `saveItem:(Item *)` -> `save(_:)`.
+ * `init...` (see swiftStyle) and methods without arguments keep their name. `NS_SWIFT_NAME` in a header
+ * says the name outright (see objcHeader).
+ */
+export function swiftImportedName(pieces: string[], types: (string | null)[]): string | null {
+  const first = pieces[0];
+  if (!first || !types.length || /^init([A-Z]|$)/.test(first)) return null;
+  const words = camelWords(first);
+  let base = words;
+  let label: string[] | null = null;
+  for (let i = words.length - 2; i >= 1; i--) {
+    if (PREPOSITIONS.has(words[i].toLowerCase()) && /^[A-Z]/.test(words[i])) {
+      base = words.slice(0, i);
+      label = words.slice(i);
+      break;
+    }
+  }
+  if (label) label = pruned(label, types[0], 1);
+  else base = pruned(base, types[0], 1);
+  const lowerFirst = (w: string[]) => (w.length ? w[0].toLowerCase() + w.slice(1).join("") : "_");
+  const name = base.join("");
+  const labels = [label ? lowerFirst(label) : "_", ...pieces.slice(1)];
+  return labelled(name, labels);
+}
+
+/** The Swift name of a method as written (see swiftImportedName), when it is not the one diffmap reads it under. */
+function methodSwiftNames(method: Node): string[] {
+  const parameters = methodParameters(method);
+  const imported = swiftImportedName(selectorPieces(method), parameters.map(parameterType));
+  return imported && imported !== methodName(method) ? [imported] : [];
+}
+
 /** `@interface Store : NSObject <StoreDelegate>` -> NSObject, StoreDelegate. A category (`Store (Extras)`) has none. */
 function parentsOf(n: Node): string[] {
   const head = n.text.slice(0, 400).split("\n")[0];
@@ -92,6 +155,46 @@ const selector: CallRule = (n): CallShape | null => {
   return { name, receiver: "", labels, use: "ref" };
 };
 
+/** The text with every bracketed part blanked: `- (void)save:(Item *)item` -> `- save: item`. Nested brackets too. */
+function withoutBrackets(text: string): string {
+  let out = "";
+  let depth = 0;
+  for (const ch of text) {
+    if (ch === "(") depth++;
+    else if (ch === ")") depth = Math.max(0, depth - 1);
+    else if (!depth) out += ch;
+  }
+  return out;
+}
+
+/**
+ * What an Objective-C header says: each class's or protocol's parents, and the Swift names its methods
+ * are given (`NS_SWIFT_NAME(previewText(transaction:))`). Read from the text: the C grammar headers
+ * are parsed with cannot read `@interface`. Comments are left out first.
+ */
+export function objcHeader(source: string): HeaderFacts | null {
+  if (!/@(interface|protocol)\b/.test(source)) return null;
+  const text = source.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, (c) => c.replace(/[^\n]/g, " "));
+  const facts: HeaderFacts = { parents: [], swiftNames: [] };
+  const block = /^[ \t]*@(interface|protocol)[ \t]+(\w+)([^\n;]*)\n([\s\S]*?)^[ \t]*@end\b/gm;
+  for (const m of text.matchAll(block)) {
+    const [, kind, type, head, body] = m;
+    const superclass = kind === "interface" ? /^\s*:\s*(\w+)/.exec(head)?.[1] : undefined;
+    const protocols = /<([^>]*)>/.exec(head)?.[1].split(",").map((p) => p.trim()).filter((p) => /^\w+$/.test(p)) ?? [];
+    const parents = [...(superclass ? [superclass] : []), ...protocols].filter((p) => p !== type);
+    if (parents.length) facts.parents.push({ type, parents });
+    for (const d of body.matchAll(/^[ \t]*[-+][ \t]*\([^;]*?;/gm)) {
+      const swiftName = /\bNS_SWIFT_NAME\s*\(\s*([\w.]+\s*\([\w:\s]*\)|[\w.]+)\s*\)/.exec(d[0])?.[1].replace(/\s+/g, "");
+      if (!swiftName) continue;
+      const plain = withoutBrackets(d[0].replace(/\b(NS_\w+|API_\w+|__attribute__)\b/g, ""));
+      const pieces = [...plain.matchAll(/(\w+)\s*:/g)].map((p) => p[1]);
+      const selector = pieces.length ? pieces.map((p) => `${p}:`).join("") : /[-+]\s*(\w+)/.exec(plain)?.[1];
+      if (selector) facts.swiftNames.push({ type, name: selectorName(selector), swiftName: swiftName.split(".").pop()! });
+    }
+  }
+  return facts.parents.length || facts.swiftNames.length ? facts : null;
+}
+
 export const objc: LanguageSpec = {
   id: "objc",
   extensions: [".m", ".mm"],
@@ -102,14 +205,17 @@ export const objc: LanguageSpec = {
   moduleScope: true,
   // Swift code that Objective-C sees under another name (`@objc(presentThread:)`) is called by that name.
   callsByObjcName: true,
+  header: objcHeader,
   defs: {
-    class_implementation: { kind: "class" },
+    // A category (`@implementation UIButton (Extras)`) adds to a class, often UIKit's, like a Swift
+    // extension: it names what is in it (`UIButton.ows_inset`) and is no class of its own.
+    class_implementation: { kind: "class", containerOnly: (n) => !!n.childForFieldName("category") },
     // In a .m file: the class extension `@interface Store () <StoreDelegate>`. It names what is in it.
     class_interface: { kind: "class", containerOnly: true, supers: parentsOf },
     protocol_declaration: { kind: "interface" },
-    method_definition: { kind: "method", name: methodName, signature: methodSignature, isStatic: (n) => n.text.startsWith("+") },
+    method_definition: { kind: "method", name: methodName, signature: methodSignature, isStatic: (n) => n.text.startsWith("+"), swiftNames: methodSwiftNames },
     // A protocol's requirement, so that implementations link to it.
-    method_declaration: { kind: "method", name: methodName, signature: methodSignature, when: (n) => n.parent?.type === "protocol_declaration" },
+    method_declaration: { kind: "method", name: methodName, signature: methodSignature, when: (n) => n.parent?.type === "protocol_declaration", swiftNames: methodSwiftNames },
     function_definition: { kind: "function", name: declaratorName },
   },
   typeName: typeIdentifier,

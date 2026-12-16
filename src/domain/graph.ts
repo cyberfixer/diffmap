@@ -12,7 +12,10 @@ export interface GraphNode {
   endLine?: number;        // last line of the symbol, when known
   nameAt?: NamePosition;   // where its name is written (head, or base if removed), when known
   labels: string[];        // e.g. decorators such as "@Patch(':id')"
-  /** Swift: the other words Objective-C writes for it (`presentThread`, `setTitle`, `MYStore`). */
+  /**
+   * The other words the other language writes for it: Objective-C for Swift code (`presentThread`,
+   * `setTitle`, `MYStore`), Swift for Objective-C code (`anyDidInsert` for `anyDidInsertWithTransaction:`).
+   */
   objcNames?: string[];
   /** Whole source of an unchanged symbol (head), so callers outside the diff can be shown in full. */
   code?: string[];

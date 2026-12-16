@@ -25,6 +25,11 @@ export interface DefRule {
    * seen to reach it; then it is called by its own name, as before.
    */
   objcNames?: (n: Node) => string[];
+  /**
+   * Objective-C: the names Swift calls this by where they are not its own (see SymbolInfo.swiftNames),
+   * written like its own name (`anyDidInsert(with:)`).
+   */
+  swiftNames?: (n: Node) => string[];
   /** The declared return type of a function or method (`Order find()` -> "Order"). */
   returns?: (n: Node) => string | null;
   /** A property with code (Swift `var total: Int { ... }`): reading it counts as a use, like a call. */
@@ -99,6 +104,18 @@ export type UseRule = (n: Node, names: UseNames) => CallShape | null;
  */
 export type VariableForm = "cast" | "environment" | "typeFirst" | "loopVariable" | "objcParameter" | "colonType" | "constructed" | "goParam" | "rubyNew" | "genericCall";
 
+/** What an Objective-C header says that its `.m` file does not (see LanguageSpec.header). */
+export interface HeaderFacts {
+  /** `@interface TSInfoMessage : TSMessage <OWSReadTracking>` -> TSInfoMessage: TSMessage, OWSReadTracking. */
+  parents: { type: string; parents: string[] }[];
+  /**
+   * `- (NSString *)previewTextWithTransaction:(Tx *)tx NS_SWIFT_NAME(previewText(transaction:));` in
+   * `@interface TSInteraction`: the method's name as diffmap reads it (`previewTextWithTransaction(_:)`)
+   * and the one Swift calls it by.
+   */
+  swiftNames: { type: string; name: string; swiftName: string }[];
+}
+
 export interface LanguageSpec {
   id: string; // grammar name in tree-sitter-wasms: tree-sitter-<id>.wasm
   /** A grammar file in diffmap's own grammars/ folder, used instead of the one in tree-sitter-wasms. */
@@ -163,6 +180,12 @@ export interface LanguageSpec {
   methodsAreWritten?: boolean;
   /** Method names the standard library gives nearly every type: never linked on a receiver of unknown type. */
   everyTypeHas?: ReadonlySet<string>;
+  /**
+   * Swift: the standard library's own methods, by name, with their parameters. A call on something of
+   * unknown type that one of them can take (`items.contains(x)`, `ids.compactMap { }`) is the library's,
+   * and is not linked to the repo's method of that name. One none of them can take still links.
+   */
+  libraryMethods?: Record<string, Param[][]>;
   /** Words the grammar reads as names or types but the language keeps for itself (Objective-C `self`, `YES`, `@end`): coloured as keywords. */
   keywords?: ReadonlySet<string>;
   /** A value is made by calling its type (Swift `Store()`), and only types start with a capital: such a call is coloured as a type. */
@@ -172,6 +195,12 @@ export interface LanguageSpec {
    * names only, and a type by its Objective-C name (`@objc(MYStore) class Store` is MYStore).
    */
   callsByObjcName?: boolean;
+  /**
+   * Objective-C: headers (`.h`) are read as C, which other C and C++ code needs; what only an
+   * Objective-C header says (a class's parent, the name Swift calls a method by) is read from its
+   * text by this, for headers with `@interface` or `@protocol`.
+   */
+  header?: (source: string) => HeaderFacts | null;
 }
 
 const own = Object.prototype.hasOwnProperty;

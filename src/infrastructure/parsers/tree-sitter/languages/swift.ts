@@ -1,7 +1,7 @@
 /** Swift and iOS code. Rules for this language only: changing them changes no other language. */
 import type { Node } from "../node.js";
 import type { Param, CallShape, UseNames, LanguageSpec } from "./spec.js";
-import { blank, capitalised, lastName, parentsIn, returnsAfter, typeIdentifier } from "./shared.js";
+import { PREPOSITIONS, blank, capitalised, lastName, parentsIn, returnsAfter, typeIdentifier } from "./shared.js";
 import { selectorName } from "./objc.js";
 
 /**
@@ -75,10 +75,18 @@ function swiftOneCatchPattern(source: string): string {
  * - `unsafe` before an expression (Swift 6.2): blanked.
  * - `catch A.x, B.y {`: only the first pattern is left.
  * - `{ (self: Self, _) in`: a closure parameter called self gets another name.
+ * - `prefix`, `postfix` or `infix` as a name (`guard let prefix else`, `return prefix.appending(x)`): in a
+ *   `case` of a `switch` the grammar takes it for the modifier of `prefix func`, and the rest of the type is
+ *   lost (all of `public extension TSMessage` in Signal-iOS). It is written `prefi_` (and back, by swiftRestore).
+ * - `()` passed as a value (`.success(())`, `f((), x)`, `g(a: ())`): read as `0`.
+ * - `nonisolated(unsafe)` (a local `nonisolated(unsafe) var x` is not read at all): blanked.
  */
 const swiftPrepare = (source: string): string =>
   swiftOneCatchPattern(
     source
+      .replace(SWIFT_FIX_NAME, (m) => m.slice(0, -1) + "_")
+      .replace(/(?<=[(,:][ \t]*)\(\)(?=[ \t]*[),])/g, "0 ")
+      .replace(/\bnonisolated\(unsafe\)/g, blank)
       .replace(/\btry[?!]?(?=\s)/g, blank)
       .replace(/^[ \t]*#(?:if|elseif|else|endif)\b[^\n]*/gm, blank)
       .replace(/(\bas[?!]?\s[^\n?]*?)\?\?/g, "$1||")
@@ -86,6 +94,11 @@ const swiftPrepare = (source: string): string =>
       .replace(/(?<=^|[\s=(,{:[])unsafe(?=[ \t]+[A-Za-z_.([&"])(?![ \t]+(?:in|as|is)\b)/gm, blank)
       .replace(/(\(\s*)self(?=\s*:\s*Self\b)/g, "$1this"),
   );
+
+/** `prefix`, `postfix`, `infix` used as a name: not after `.` or `@`, not before `func` or `operator`. */
+const SWIFT_FIX_NAME = /(?<![.@\w$`])(?:prefix|postfix|infix)\b(?![ \t]+(?:func|operator|static|class|public|internal|private|fileprivate|package|open|final|nonisolated)\b)/g;
+/** The names swiftPrepare changed, as the file writes them. */
+const swiftRestore = (text: string): string => (text.includes("fi_") ? text.replace(/\b(prefi|postfi|infi)_(?!\w)/g, "$1x") : text);
 
 /** `static func make()` / `class func make()`. */
 const swiftIsStatic = (n: Node): boolean =>
@@ -339,12 +352,7 @@ function swiftIsObjc(n: Node): boolean {
   return false;
 }
 
-/** Prepositions, as lib/Basic/PartsOfSpeech.def in the Swift compiler lists them. */
-const PREPOSITIONS = new Set([
-  "above", "after", "along", "alongside", "as", "at", "before", "below", "by", "following", "for", "from", "given", "in",
-  "including", "inside", "into", "matching", "of", "on", "passing", "preceding", "since", "to", "until", "using", "via",
-  "when", "with", "within",
-]);
+
 /** The first and last words of a camel-case name (`moveTo` -> "move", "To"; `loadURL` -> "URL"). */
 const firstWord = (s: string): string => /^(?:[a-z0-9]+|[A-Z]+(?![a-z])|[A-Z][a-z0-9]*)/.exec(s)?.[0] ?? s;
 const lastWord = (s: string): string => /(?:[A-Z]?[a-z0-9]+|[A-Z]+)$/.exec(s)?.[0] ?? s;
@@ -437,6 +445,50 @@ function swiftObjcNames(n: Node): string[] {
   return [];
 }
 
+/**
+ * Methods the standard library and Foundation give collections, strings, sets, URLs and coders, as
+ * their callers write them: `label:` for a labelled argument, `_:` for none, `^` for one that takes a
+ * closure (so a trailing closure fills it), `=` for one with a default. On something whose type nobody
+ * wrote down, a call that fits one of these is the library's (`items.contains(x)`, `ids.compactMap { }`,
+ * `container.encode(x)`, `url.appendingPathComponent(..)`), even when the repo has one method of that
+ * name somewhere (`MediaTileViewController.filter(_:)`, `extension CharacterSet { func contains }`).
+ * A call the library's method cannot take is still the repo's: `items.removeFirst { }` is an
+ * `extension Array { func removeFirst(where:) }`. Names a repo's own types often have (`update`,
+ * `read`, `start`, `send`) are not here.
+ */
+const SWIFT_LIBRARY_METHODS: Record<string, Param[][]> = librarySignatures(
+  "map(_^:) flatMap(_^:) compactMap(_^:) filter(_^:) reduce(_:_^:) reduce(into:_^:) forEach(_^:) " +
+    "contains(_:) contains(where^:) allSatisfy(_^:) first(where^:) last(where^:) firstIndex(of:) firstIndex(where^:) " +
+    "lastIndex(of:) lastIndex(where^:) sorted() sorted(by^:) sort() sort(by^:) reversed() enumerated() " +
+    "joined() joined(separator:) split(separator:maxSplits=:omittingEmptySubsequences=:) split(maxSplits=:omittingEmptySubsequences=:whereSeparator^:) " +
+    "prefix(_:) prefix(upTo:) prefix(through:) prefix(while^:) suffix(_:) suffix(from:) dropFirst(_=:) dropLast(_=:) drop(while^:) " +
+    "min() min(by^:) max() max(by^:) min(_:_:) max(_:_:) " +
+    "append(_:) append(contentsOf:) insert(_:at:) insert(contentsOf:at:) insert(_:) remove(at:) remove(_:) removeAll() removeAll(keepingCapacity:) " +
+    "removeAll(where^:) removeFirst() removeFirst(_:) removeLast() removeLast(_:) popLast() removeValue(forKey:) updateValue(_:forKey:) " +
+    "index(of:) index(_:offsetBy:) index(after:) index(before:) distance(from:to:) shuffled() " +
+    "union(_:) intersection(_:) subtracting(_:) symmetricDifference(_:) formUnion(_:) formIntersection(_:) subtract(_:) " +
+    "isSubset(of:) isSuperset(of:) isDisjoint(with:) merge(_:uniquingKeysWith^:) merging(_:uniquingKeysWith^:) mapValues(_^:) compactMapValues(_^:) " +
+    "encode(_:) encode(_:forKey:) encode(to:) encodeIfPresent(_:forKey:) decode(_:) decode(_:forKey:) decode(_:from:) decodeIfPresent(_:forKey:) " +
+    "hasPrefix(_:) hasSuffix(_:) lowercased() uppercased() trimmingCharacters(in:) replacingOccurrences(of:with:) components(separatedBy:) " +
+    "appending(_:) appendingPathComponent(_:) appendingPathComponent(_:isDirectory:) appendingPathExtension(_:) " +
+    "deletingLastPathComponent() deletingPathExtension() isEqual(_:) isEqual(to:) copy() mutableCopy()",
+);
+
+/** `contains(where^:) sorted()` -> the parameters of each, by name. */
+function librarySignatures(list: string): Record<string, Param[][]> {
+  const out: Record<string, Param[][]> = {};
+  for (const sig of list.split(/\s+/)) {
+    const m = /^(\w+)\(([^)]*)\)$/.exec(sig);
+    if (!m) continue;
+    const params = m[2]
+      .split(":")
+      .filter(Boolean)
+      .map((p) => ({ label: p.replace(/[=^]/g, ""), optional: p.includes("="), variadic: false, closure: p.includes("^") }));
+    (out[m[1]] ??= []).push(params);
+  }
+  return out;
+}
+
 export const swift: LanguageSpec = {
   id: "swift",
   wasm: "tree-sitter-swift.wasm", // newer than tree-sitter-wasms has; see grammars/README.md
@@ -445,11 +497,13 @@ export const swift: LanguageSpec = {
   family: "apple",
   variableTypes: ["cast", "environment", "colonType", "constructed", "genericCall"],
   prepare: swiftPrepare,
+  restore: swiftRestore,
   implicitSelf: true,
   constructorName: "init",
   enumCases: true,
   moduleScope: true,
   knownParents: UIKIT_PARENTS,
+  libraryMethods: SWIFT_LIBRARY_METHODS,
   typesAreCalled: true,
   defs: {
     // class, struct, enum, actor; an extension only names what is inside it (Order.total)
